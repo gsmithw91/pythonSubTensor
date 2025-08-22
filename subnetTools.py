@@ -1,0 +1,245 @@
+# subnet_tools.py (lean)
+from __future__ import annotations
+
+import os
+import time
+import csv
+from typing import List, Dict, Any, Optional, Tuple
+
+from config import SUBNET_LIVE_URL, SUBNET_UDF_URL, SUBNET_HIST_URL, HEADER
+from utils import (
+    to_iso,
+    _ensure_parent_dir,
+    _to_int,
+    _to_float,
+    _safe_rao_to_tao,
+    _get_with_backoff,
+    _extract_list,
+    _extract_obj,
+    _paged_before_block_fetch,
+)
+
+# ---------------------------
+# Low-level fetchers (keep)
+# ---------------------------
+
+def fetch_subnets_live() -> List[Dict[str, Any]]:
+    r = _get_with_backoff(SUBNET_LIVE_URL, headers=HEADER, timeout=20)
+    r.raise_for_status()
+    return _extract_list(r.json())
+
+def fetch_subnet_pool_history(
+    netuid: int, limit: int = 200, before_block: Optional[int] = None
+) -> List[Dict[str, Any]]:
+    q: Dict[str, Any] = {"netuid": int(netuid), "limit": int(limit)}
+    if before_block is not None:
+        q["before_block"] = int(before_block)
+    r = _get_with_backoff(SUBNET_HIST_URL, headers=HEADER, params=q, timeout=30)
+    r.raise_for_status()
+    return _extract_list(r.json())
+
+def fetch_subnet_ohlc(
+    netuid: int, start_unix: int, end_unix: int, res: str = "60"
+) -> Tuple[Dict[str, Any], str]:
+    if int(start_unix) >= int(end_unix):
+        raise ValueError(f"'from' ({start_unix}) must be < 'to' ({end_unix})")
+    symbol = f"SUB-{int(netuid)}"
+    r = _get_with_backoff(
+        SUBNET_UDF_URL,
+        headers=HEADER,
+        params={"symbol": symbol, "from": int(start_unix), "to": int(end_unix), "resolution": str(res)},
+        timeout=30,
+    )
+    if r.status_code != 200:
+        print("OHLC Error:", r.status_code, r.text)
+        r.raise_for_status()
+    payload = r.json()
+    return (_extract_obj(payload) if isinstance(payload, dict) else payload), symbol
+
+# ---------------------------
+# AMM math (keep)
+# ---------------------------
+
+def quote_from_reserves_stake(
+    tao_in: float, T: float, A: float, fee: float = 0.0
+) -> Tuple[float, float]:
+    """Stake TAO → get α, constant-product reserves."""
+    k = T * A
+    tao_eff = tao_in * (1 - fee)
+    alpha_out = A - (k / (T + tao_eff))
+    alpha_expected = tao_in * (A / T) if T > 0 else 0.0
+    slip_pct = ((alpha_expected - alpha_out) / alpha_expected) if alpha_expected > 0 else 0.0
+    return alpha_out, slip_pct
+
+def quote_from_reserves_unstake(
+    alpha_in: float, T: float, A: float, fee: float = 0.0
+) -> Tuple[float, float]:
+    """Unstake α → get TAO, constant-product reserves."""
+    k = T * A
+    a_eff = alpha_in * (1 - fee)
+    tao_out = T - (k / (A + a_eff))
+    tao_expected = alpha_in * (T / A) if A > 0 else 0.0
+    slip_pct = ((tao_expected - tao_out) / tao_expected) if tao_expected > 0 else 0.0
+    return tao_out, slip_pct
+
+# ---------------------------
+# Normalizers (keep)
+# ---------------------------
+
+def normalize_subnet_live_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    ts = _to_int(row.get("timestamp"))
+    return {
+        "netuid": _to_int(row.get("netuid")),
+        "block_number": _to_int(row.get("block_number")),
+        "timestamp_unix": ts,
+        "timestamp_iso": to_iso(ts) if ts is not None else None,
+        "price_tao_per_alpha": _to_float(row.get("price")),
+        "tao_reserve": _safe_rao_to_tao(row.get("total_tao")),
+        "alpha_reserve": _safe_rao_to_tao(row.get("alpha_in_pool")),
+        "_fetched_at": to_iso(int(time.time())),
+    }
+
+def normalize_subnet_hist_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    ts = _to_int(row.get("timestamp"))
+    return {
+        "netuid": _to_int(row.get("netuid")),
+        "block_number": _to_int(row.get("block_number")),
+        "timestamp_unix": ts,
+        "timestamp_iso": to_iso(ts) if ts is not None else None,
+        "price_tao_per_alpha": _to_float(row.get("price")),
+        "tao_reserve": _safe_rao_to_tao(row.get("total_tao")),
+        "alpha_reserve": _safe_rao_to_tao(row.get("alpha_in_pool")),
+        "_fetched_at": to_iso(int(time.time())),
+    }
+
+def normalize_subnet_ohlc_row(
+    netuid: int, symbol: str, t: int, o: Any, h: Any, l: Any, c: Any, v: Any
+) -> Dict[str, Any]:
+    return {
+        "netuid": int(netuid),
+        "symbol": symbol,
+        "timestamp_unix": int(t),
+        "timestamp_iso": to_iso(int(t)),
+        "open": _to_float(o),
+        "high": _to_float(h),
+        "low": _to_float(l),
+        "close": _to_float(c),
+        "volume": _to_float(v),
+        "_fetched_at": to_iso(int(time.time())),
+    }
+
+# ---------------------------
+# High-level utilities (keep)
+# ---------------------------
+
+def fetch_subnet_ohlc_windowed(
+    netuid: int,
+    start_unix: int,
+    end_unix: int,
+    res: str = "60",
+    window_seconds: int = 7 * 24 * 3600,
+) -> Dict[str, Any]:
+    """Walks the time range in windows and merges UDF payloads."""
+    merged: Dict[str, Any] = {"s": "ok", "t": [], "o": [], "h": [], "l": [], "c": [], "v": []}
+    cursor = int(start_unix)
+    while cursor < end_unix:
+        window_end = min(end_unix, cursor + window_seconds)
+        part, _ = fetch_subnet_ohlc(netuid, cursor, window_end, res=res)
+        status = part.get("s")
+        if status == "ok":
+            for k in ("t", "o", "h", "l", "c", "v"):
+                merged[k].extend(part.get(k, []))
+        # 'no_data' or other statuses: just advance
+        cursor = window_end
+        time.sleep(0.2)
+    return merged
+
+def fetch_subnet_ohlc_windowed_to_csv(
+    netuid: int,
+    start_unix: int,
+    end_unix: int,
+    res: str = "60",
+    window_seconds: int = 7 * 24 * 3600,
+    out_name: Optional[str] = None,
+) -> int:
+    merged = fetch_subnet_ohlc_windowed(netuid, start_unix, end_unix, res=res, window_seconds=window_seconds)
+    T = merged.get("t", [])
+    if not T:
+        out_path = os.path.join("data", "subnetOHLC", out_name or f"subnet{int(netuid)}_ohlc_windowed.csv")
+        _ensure_parent_dir(out_path)
+        open(out_path, "w").close()
+        print(f"[INFO] no candles for subnet {netuid} -> {out_path}")
+        return 0
+
+    O, H, L, C = merged.get("o", []), merged.get("h", []), merged.get("l", []), merged.get("c", [])
+    V = merged.get("v", []) or [None] * len(T)
+    rows = [normalize_subnet_ohlc_row(int(netuid), f"SUB-{int(netuid)}", T[i], O[i], H[i], L[i], C[i], V[i]) for i in range(len(T))]
+    rows.sort(key=lambda r: r["timestamp_unix"])
+    out = out_name or f"subnet{int(netuid)}_ohlc_windowed.csv"
+    out_path = os.path.join("data", "subnetOHLC", out)
+    return _write_csv(rows, out_path)
+
+def page_pool_history_normalized(
+    netuid: int,
+    per_page: int = 200,
+    max_pages: int = 50,
+    start_before_block: Optional[int] = None,
+    per_call_delay: float = 0.25,
+) -> List[Dict[str, Any]]:
+    """
+    Pager that returns **normalized** pool history rows in-memory (no CSV).
+    Use this in backtests to get reserves (T, A) around rebalance timestamps.
+    """
+    raw_rows = _paged_before_block_fetch(
+        fetch_fn=fetch_subnet_pool_history,
+        subnet_id=int(netuid),
+        per_page=per_page,
+        max_pages=max_pages,
+        start_before_block=start_before_block,
+        per_call_delay=per_call_delay,
+    )
+    norm = [normalize_subnet_hist_row(r) for r in raw_rows]
+    norm.sort(key=lambda r: (r.get("block_number") or 0))
+    return norm
+
+def fetch_subnet_pool_history_paged_to_csv(
+    subnet_id: int,
+    path: str,
+    per_page: int = 200,
+    max_pages: int = 50,
+    start_before_block: Optional[int] = None,
+    per_call_delay: float = 0.25,
+) -> int:
+    norm = page_pool_history_normalized(
+        netuid=int(subnet_id),
+        per_page=per_page,
+        max_pages=max_pages,
+        start_before_block=start_before_block,
+        per_call_delay=per_call_delay,
+    )
+    out_path = os.path.join("data", "subnetPoolHistPaged", path)
+    return _write_csv(norm, out_path)
+
+def write_subnets_live_snapshot(csv_path: str) -> int:
+    """Optional: persist a live snapshot for liquidity screening."""
+    rows = [normalize_subnet_live_row(p) for p in fetch_subnets_live()]
+    rows.sort(key=lambda x: (x.get("netuid") or 0))
+    out = os.path.join("data", "subnetsCurrent", csv_path)
+    return _write_csv(rows, out)
+
+# ---------------------------
+# Internal CSV helper
+# ---------------------------
+
+def _write_csv(rows: List[Dict[str, Any]], path: str) -> int:
+    _ensure_parent_dir(path)
+    if not rows:
+        open(path, "w").close()
+        print(f"Wrote 0 rows to {path}")
+        return 0
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        w.writeheader()
+        w.writerows(rows)
+    print(f"Wrote {len(rows)} rows to {path}")
+    return len(rows)
