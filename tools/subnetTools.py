@@ -6,7 +6,7 @@ import time
 import csv
 from typing import List, Dict, Any, Optional, Tuple
 
-from config import SUBNET_LIVE_URL, SUBNET_UDF_URL, SUBNET_HIST_URL, HEADER
+from config.config import SUBNET_LIVE_URL, SUBNET_UDF_URL, SUBNET_HIST_URL, HEADER
 from utils import (
     to_iso,
     _ensure_parent_dir,

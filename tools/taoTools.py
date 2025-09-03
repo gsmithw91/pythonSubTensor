@@ -5,7 +5,7 @@ import time
 import csv
 from typing import List, Dict, Any, Optional, Tuple
 
-from config import HEADER, TAO_LIVE_URL, TAO_HISTORY_URL, TAO_OHLC_URL
+from config.config import HEADER, TAO_LIVE_URL, TAO_HISTORY_URL, TAO_OHLC_URL
 from utils import (
     to_iso,
     _to_float,
