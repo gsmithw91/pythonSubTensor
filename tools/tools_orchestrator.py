@@ -167,6 +167,17 @@ AGENT_REGISTRY = {
         "output_types": ["file_lists", "metadata_reports", "data_catalogs", "validation_results", "cleanup_suggestions"],
         "description": "Centralized data folder management and file operations with comprehensive metadata services"
     }
+    ,
+    "alert_agent": {
+        "module": "agents.alert_agent",
+        "build_function": "build_alert_agent",
+        "capabilities": [
+            "alert_consumption", "alert_routing", "quick_returns", "embed_formatting"
+        ],
+        "input_types": ["alert_payloads", "netuids", "timeframes"],
+        "output_types": ["formatted_messages", "analysis_summaries"],
+        "description": "Consumes alerts, generates summaries via analysis, and formats messages for Discord"
+    }
 }
 
 # Enhanced Workflow Templates with state tracking and JSON output
@@ -351,7 +362,7 @@ def list_available_agents() -> Dict[str, Any]:
         return {"error": error_msg}
 
 
-@tool  
+@tool
 def get_agent_registry() -> Dict[str, Any]:
     """
     Get the complete agent registry for orchestrator initialization.
@@ -359,7 +370,21 @@ def get_agent_registry() -> Dict[str, Any]:
     Returns:
         Dict containing the agent registry information
     """
-    return list_available_agents()
+    try:
+        if orchestrator_logger:
+            orchestrator_logger.info("Getting full agent registry")
+        return {
+            "agents": AGENT_REGISTRY,
+            "total_agents": len(AGENT_REGISTRY),
+            "capabilities_summary": {
+                agent_name: info["capabilities"]
+                for agent_name, info in AGENT_REGISTRY.items()
+            }
+        }
+    except Exception as e:
+        if orchestrator_logger:
+            orchestrator_logger.error(f"Error getting agent registry: {e}")
+        return {"error": str(e)}
 
 
 @tool
@@ -1104,6 +1129,8 @@ def execute_agent_command(
             exec_result = _execute_data_loader_agent_direct(command, parameters)
         elif agent_name == "analysis_agent":
             exec_result = _execute_analysis_agent_direct(command, parameters)
+        elif agent_name == "alert_agent":
+            exec_result = _execute_alert_agent_direct(command, parameters)
         elif agent_name == "strategy_agent":
             exec_result = _execute_strategy_agent_direct(command, parameters)
         elif agent_name == "decision_agent":
@@ -2084,6 +2111,67 @@ def create_workflow_state(
         if orchestrator_logger:
             orchestrator_logger.error(error_msg)
         return {"error": error_msg}
+
+
+def _execute_alert_agent_direct(command: str, parameters: Dict[str, Any]) -> Dict[str, Any]:
+    """Execute alert agent commands (fast path for common operations)."""
+    try:
+        cmd = (command or "").strip().lower()
+        if cmd in {"quick_returns_summary", "returns_summary"}:
+            from tools.tools_returns_quick import quick_returns_summary
+            res = quick_returns_summary.invoke(parameters) if hasattr(quick_returns_summary, 'invoke') else quick_returns_summary(**parameters)
+            return {
+                "agent": "alert_agent",
+                "command": command,
+                "status": "completed" if res.get("success", True) else "failed",
+                "success": bool(res.get("success", True)),
+                "timestamp": datetime.now().isoformat(),
+                "result": res
+            }
+        if cmd in {"alert_format_embed", "format_alert_embed"}:
+            from tools.tools_alert_bridge import alert_format_embed
+            res = alert_format_embed.invoke(parameters) if hasattr(alert_format_embed, 'invoke') else alert_format_embed(**parameters)
+            return {
+                "agent": "alert_agent",
+                "command": command,
+                "status": "completed",
+                "success": True,
+                "timestamp": datetime.now().isoformat(),
+                "result": res
+            }
+        # Fallback to LLM agent
+        from agents.alert_agent import build_alert_agent
+        from langchain_core.messages import HumanMessage
+        agent = build_alert_agent()
+        formatted_command = f"{command}"
+        if parameters:
+            formatted_command += f" with parameters: {parameters}"
+        result = agent.invoke({"messages": [HumanMessage(content=formatted_command)]})
+        if result.get("messages"):
+            last_message = result["messages"][-1]
+            return {
+                "agent": "alert_agent",
+                "command": command,
+                "status": "completed",
+                "timestamp": datetime.now().isoformat(),
+                "result": getattr(last_message, 'content', str(last_message)),
+                "message": "Alert agent executed successfully"
+            }
+        return {
+            "agent": "alert_agent",
+            "command": command,
+            "status": "failed",
+            "timestamp": datetime.now().isoformat(),
+            "error": "No response from alert agent"
+        }
+    except Exception as e:
+        return {
+            "agent": "alert_agent",
+            "command": command,
+            "status": "failed",
+            "timestamp": datetime.now().isoformat(),
+            "error": str(e)
+        }
 
 
 @tool

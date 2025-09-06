@@ -85,9 +85,68 @@ class DiscordBotService:
         # Admin gating for all commands/messages and DM-only for sensitive
         self._admin_user_ids = _parse_int_list(os.getenv("DISCORD_ADMIN_USER_IDS", ""))
         self._sensitive_dm_only = os.getenv("DISCORD_SENSITIVE_DM_ONLY", "1") in ("1","true","True")
+        # Stake permissions: who can perform write/balance actions
+        self._stake_write_admin_ids = _parse_int_list(os.getenv("DISCORD_STAKE_WRITE_ADMIN_USER_IDS", "")) or self._admin_user_ids
         # Session persistence
         self._session_file = os.getenv("DISCORD_SESSION_PATH", "data/bot_sessions.json")
         self._load_sessions()
+
+    # --- Standard card helper for consistent embeds ---
+    def _make_card(self, title: str, description: str = "", color: int = 0x2563EB, fields: Optional[List[Dict[str, Any]]] = None, buttons: Optional[List[Dict[str, str]]] = None):
+        try:
+            import discord
+            embed = discord.Embed(title=title or "", description=description or "", color=int(color))
+            for f in fields or []:
+                if not isinstance(f, dict):
+                    continue
+                embed.add_field(
+                    name=str(f.get("name", ""))[:256],
+                    value=str(f.get("value", ""))[:1024],
+                    inline=bool(f.get("inline", False))
+                )
+            view = None
+            if buttons:
+                view = discord.ui.View()
+                for b in buttons[:3]:
+                    try:
+                        view.add_item(discord.ui.Button(label=str(b.get("label","Open"))[:80], url=str(b.get("url"))))
+                    except Exception:
+                        continue
+            return embed, view
+        except Exception:
+            return None, None
+
+    def _is_stake_write_command(self, agent_name: str, command: str) -> bool:
+        try:
+            a = (agent_name or "").strip().lower()
+            c = (command or "").strip().lower()
+            if a != "stake_agent":
+                return False
+            blocked = {
+                "stake", "stake_add", "stake_remove", "unstake",
+                "execute_staking_actions", "auto_rebalance_portfolio",
+                "btcli_stake_add", "btcli_stake_remove", "btcli_stake_transfer", "btcli_stake_move",
+                "stake_transfer", "stake_move",
+                "wallet_balance", "btcli_wallet_balance",
+            }
+            # Also block any obvious batch/move/transfer variants
+            if c in blocked:
+                return True
+            for token in ("stake_add", "stake_remove", "unstake", "transfer", "move"):
+                if token in c:
+                    return True
+            return False
+        except Exception:
+            return False
+
+    def _agent_command_allowed(self, user_id: int, agent_name: str, command: str) -> bool:
+        # Allow all if no special stake admin list defined
+        if not self._is_stake_write_command(agent_name, command):
+            return True
+        try:
+            return int(user_id) in self._stake_write_admin_ids
+        except Exception:
+            return False
 
     def _build_bot(self):
         if discord is None:
@@ -240,6 +299,10 @@ class DiscordBotService:
         async def agent_cmd(ctx, agent_name: str, command: str, *, params: str = ""):
             """Run an agent command. Usage: !agent stake_agent get_portfolio_status {""}"""
             try:
+                # Permission gate for stake write/balance operations
+                if not self._agent_command_allowed(ctx.author.id, agent_name, command):
+                    await ctx.send("Not authorized to run this agent command.")
+                    return
                 # Resolve tool
                 tool = None
                 if self.orchestrator is None:
@@ -278,7 +341,8 @@ class DiscordBotService:
 
         @bot.tree.command(name="status", description="Bot status")
         async def status_slash(interaction: discord.Interaction):
-            await interaction.response.send_message("Bot is running. Use /portfolio or /agent.")
+            embed, view = self._make_card("Bot Status", "Bot is running. Use /portfolio or /agent.", 0x4ade80, [], [])
+            await interaction.response.send_message(embed=embed, view=view)
 
         @bot.tree.command(name="portfolio", description="Get portfolio status via stake_agent")
         async def portfolio_slash(interaction: discord.Interaction):
@@ -314,13 +378,33 @@ class DiscordBotService:
                 except Exception:
                     summary = None
 
-                if ok and summary:
-                    await interaction.followup.send(f"Portfolio fetched. {summary}")
-                elif ok:
-                    await interaction.followup.send("Portfolio fetched.")
+                if ok:
+                    # Build card with core metrics and link to returns explorer (staked)
+                    data = result.get("data", {}) if isinstance(result, dict) else {}
+                    port = data.get("portfolio", {})
+                    psum = port.get("portfolio_summary", {})
+                    fields = []
+                    try:
+                        fields = [
+                            {"name": "Staked", "value": f"{float(psum.get('total_staked',0.0)):.6f} TAO", "inline": True},
+                            {"name": "Free", "value": f"{float(psum.get('available_balance',0.0)):.6f} TAO", "inline": True},
+                            {"name": "Total", "value": f"{float(psum.get('total_value',0.0)):.6f} TAO", "inline": True},
+                            {"name": "Positions", "value": str(int(psum.get('position_count',0))), "inline": True},
+                        ]
+                    except Exception:
+                        pass
+                    # Button to open returns explorer for staked
+                    try:
+                        base = self._backend_base.rstrip('/')
+                        url = f"{base}/returns?scope=staked&timeframe=1h&res_hint=1m&mode=all&top_n=10"
+                        embed, view = self._make_card("Portfolio", summary or "Portfolio fetched.", 0x22c55e, fields, [{"label":"Open Returns","url":url}])
+                    except Exception:
+                        embed, view = self._make_card("Portfolio", summary or "Portfolio fetched.", 0x22c55e, fields, [])
+                    await interaction.followup.send(embed=embed, view=view)
                 else:
                     err = result.get("error") if isinstance(result, dict) else None
-                    await interaction.followup.send(f"Failed to fetch portfolio.{f' Error: {err}' if err else ''}")
+                    embed, view = self._make_card("Portfolio Error", f"Failed to fetch portfolio.{f' Error: {err}' if err else ''}", 0xef4444, [], [])
+                    await interaction.followup.send(embed=embed, view=view)
 
                 self._metrics["commands"] += 1
                 await self._post_log("/portfolio", f"ok={ok}", ok=ok)
@@ -330,13 +414,32 @@ class DiscordBotService:
                 self._metrics["errors"] += 1
                 await self._post_log("/portfolio_error", str(e), ok=False)
 
+        # (help command defined later; avoid duplicate)
+
         @bot.tree.command(name="returns", description="Quick returns summary (last hour) for subnets")
+        @app_commands.choices(
+            scope=[app_commands.Choice(name="staked", value="staked"), app_commands.Choice(name="all", value="all")],
+            mode=[
+                app_commands.Choice(name="gainers", value="gainers"),
+                app_commands.Choice(name="decliners", value="decliners"),
+                app_commands.Choice(name="volatility", value="volatility"),
+                app_commands.Choice(name="all", value="all"),
+            ],
+            res_hint=[
+                app_commands.Choice(name="1m", value="1m"),
+                app_commands.Choice(name="5m", value="5m"),
+                app_commands.Choice(name="15m", value="15m"),
+                app_commands.Choice(name="1h", value="1h"),
+                app_commands.Choice(name="4h", value="4h"),
+                app_commands.Choice(name="1d", value="1d"),
+            ],
+        )
         async def returns_slash(
             interaction: discord.Interaction,
-            scope: str = "staked",  # staked|all
-            res_hint: str = "1m",
+            scope: app_commands.Choice[str],  # staked|all
+            res_hint: app_commands.Choice[str],
             top_n: int = 10,
-            mode: str = "gainers",  # gainers|decliners|volatility|all
+            mode: app_commands.Choice[str] = None,  # gainers|decliners|volatility|all
         ):
             await interaction.response.defer()
             try:
@@ -346,7 +449,8 @@ class DiscordBotService:
 
                 # Resolve netuids based on scope
                 netuids: List[int] = []
-                if scope.lower() == "staked":
+                scope_val = (scope.value if isinstance(scope, app_commands.Choice) else str(scope)).lower()
+                if scope_val == "staked":
                     try:
                         from tools.tools_stake_enhanced import get_portfolio_status as _get_portfolio
                         port = await asyncio.to_thread(lambda: _get_portfolio.invoke({}))
@@ -364,7 +468,8 @@ class DiscordBotService:
                 # Call quick returns summary tool
                 def _returns():
                     from tools.tools_returns_quick import quick_returns_summary
-                    payload = {"timeframe": "1h", "res_hint": res_hint, "top_n": int(top_n), "mode": mode}
+                    mode_val = (mode.value if isinstance(mode, app_commands.Choice) and mode else str(mode or 'gainers'))
+                    payload = {"timeframe": "1h", "res_hint": (res_hint.value if isinstance(res_hint, app_commands.Choice) else str(res_hint)), "top_n": int(top_n), "mode": mode_val}
                     if netuids:
                         payload["netuids"] = netuids
                     return quick_returns_summary.invoke(payload) if hasattr(quick_returns_summary, 'invoke') else quick_returns_summary(**payload)
@@ -374,12 +479,210 @@ class DiscordBotService:
 
                 if ok:
                     msg = result.get("message") or "Quick returns summary ready."
-                    # keep message concise for Discord
-                    await interaction.followup.send(msg[:1900])
-                    await self._post_log("/returns", f"ok=True scope={scope} res={res_hint} top_n={top_n} mode={mode}", ok=True)
+                    # Build fields from sections
+                    try:
+                        summary = (result.get("summary") or {}) if isinstance(result, dict) else {}
+                        sections = (summary.get("sections") or {})
+                        tg = sections.get("top_gainers") or []
+                        td = sections.get("top_decliners") or []
+                        mv = sections.get("most_volatile") or []
+                        def fmt(rows, key):
+                            out = []
+                            for r in rows[:min(int(top_n), 10)]:
+                                if key == "return_pct":
+                                    out.append(f"{r.get('netuid')} — {r.get('return_pct',0):+.2f}%")
+                                else:
+                                    out.append(f"{r.get('netuid')} — {r.get(key,0):.2f}%")
+                            return "\n".join(out) or "(none)"
+                        fields = []
+                        mode_val = (mode.value if isinstance(mode, app_commands.Choice) and mode else str(mode or 'gainers'))
+                        if mode_val in ("gainers","all") and tg:
+                            fields.append({"name": f"Top Gainers (1h)", "value": fmt(tg, "return_pct")[:1000], "inline": True})
+                        if mode_val in ("decliners","all") and td:
+                            fields.append({"name": f"Top Decliners (1h)", "value": fmt(td, "return_pct")[:1000], "inline": True})
+                        if mode_val in ("volatility","all") and mv:
+                            key = "stdev_pct" if any('stdev_pct' in r for r in mv) else "range_pct"
+                            fields.append({"name": f"Most Volatile (1h)", "value": fmt(mv, key)[:1000], "inline": True})
+                        has_more = any(len(lst) > 10 for lst in (tg, td, mv))
+                        # Precompute full text if needed
+                        def fmt_full(rows, key):
+                            out = []
+                            for r in rows[:int(top_n)]:
+                                if key == "return_pct":
+                                    out.append(f"{r.get('netuid')} — {r.get('return_pct',0):+.2f}%")
+                                else:
+                                    out.append(f"{r.get('netuid')} — {r.get(key,0):.2f}%")
+                            return "\n".join(out) or "(none)"
+                        full_text = None
+                        if has_more:
+                            parts = []
+                            if mode_val in ("gainers","all") and tg:
+                                parts.append("Top Gainers\n" + fmt_full(tg, "return_pct"))
+                            if mode_val in ("decliners","all") and td:
+                                parts.append("Top Decliners\n" + fmt_full(td, "return_pct"))
+                            if mode_val in ("volatility","all") and mv:
+                                k2 = "stdev_pct" if any('stdev_pct' in r for r in mv) else "range_pct"
+                                parts.append("Most Volatile\n" + fmt_full(mv, k2))
+                            full_text = "\n\n".join(parts)
+                    except Exception:
+                        fields = []
+                        has_more = False
+                        full_text = None
+                    # Button link
+                    try:
+                        base = self._backend_base.rstrip('/')
+                        scope_q = (scope.value if isinstance(scope, app_commands.Choice) else str(scope))
+                        res_q = (res_hint.value if isinstance(res_hint, app_commands.Choice) else str(res_hint))
+                        mode_q = (mode.value if isinstance(mode, app_commands.Choice) and mode else str(mode or 'gainers'))
+                        q = f"scope={scope_q}&timeframe=1h&res_hint={res_q}&mode={mode_q}&top_n={int(top_n)}"
+                        url = f"{base}/returns?{q}"
+                        # Build view: URL button + optional Show More
+                        if has_more and full_text:
+                            class ReturnsMoreView(discord.ui.View):
+                                def __init__(self, url_btn_label: str, url_btn: str, text: str):
+                                    super().__init__()
+                                    self._text = text
+                                    self.add_item(discord.ui.Button(label=url_btn_label, url=url_btn))
+                                @discord.ui.button(label="Show More", style=discord.ButtonStyle.secondary)
+                                async def show_more(self, interaction2: discord.Interaction, button: discord.ui.Button):  # type: ignore
+                                    try:
+                                        await interaction2.response.send_message(self._text[:1900], ephemeral=True)
+                                    except Exception:
+                                        pass
+                            view = ReturnsMoreView("Open Returns", url, full_text)
+                            embed, _ = self._make_card("Returns Summary", msg, 0x22c55e, fields, [])
+                        else:
+                            embed, view = self._make_card("Returns Summary", msg, 0x22c55e, fields, [{"label":"Open Returns","url":url}])
+                    except Exception:
+                        embed, view = self._make_card("Returns Summary", msg, 0x22c55e, fields, [])
+                    await interaction.followup.send(embed=embed, view=view)
+                    await self._post_log("/returns", f"ok=True scope={scope_q} res={res_q} top_n={top_n} mode={mode_q}", ok=True)
                 else:
-                    await interaction.followup.send(f"Failed to compute returns. {result.get('error','')} ")
+                    err = result.get('error','') if isinstance(result, dict) else ''
+                    embed, view = self._make_card("Returns Error", f"Failed to compute returns. {err}", 0xef4444, [], [])
+                    await interaction.followup.send(embed=embed, view=view)
                     await self._post_log("/returns_error", str(result.get('error')), ok=False)
+            except Exception as e:
+                logger.exception("/returns failed: %s", e)
+                embed, view = self._make_card("Returns Error", f"Error: {e}", 0xef4444, [], [])
+                try:
+                    await interaction.followup.send(embed=embed, view=view)
+                except Exception:
+                    pass
+
+        # ----- Returns CSV (send as file) -----
+        @bot.tree.command(name="returns_csv", description="Export quick returns to CSV and send it")
+        @app_commands.choices(
+            scope=[app_commands.Choice(name="staked", value="staked"), app_commands.Choice(name="all", value="all")],
+            mode=[
+                app_commands.Choice(name="gainers", value="gainers"),
+                app_commands.Choice(name="decliners", value="decliners"),
+                app_commands.Choice(name="volatility", value="volatility"),
+                app_commands.Choice(name="all", value="all"),
+            ],
+            res_hint=[
+                app_commands.Choice(name="1m", value="1m"),
+                app_commands.Choice(name="5m", value="5m"),
+                app_commands.Choice(name="15m", value="15m"),
+                app_commands.Choice(name="1h", value="1h"),
+                app_commands.Choice(name="4h", value="4h"),
+                app_commands.Choice(name="1d", value="1d"),
+            ],
+        )
+        async def returns_csv_slash(
+            interaction: discord.Interaction,
+            scope: app_commands.Choice[str],  # staked|all
+            res_hint: app_commands.Choice[str],
+            top_n: int = 50,
+            mode: app_commands.Choice[str] = None,
+        ):
+            await interaction.response.defer(ephemeral=True)
+            try:
+                if not self._interaction_allowed(interaction):
+                    await interaction.followup.send("Not authorized for this command.", ephemeral=True)
+                    return
+                # Resolve netuids for staked
+                netuids: List[int] = []
+                scope_val = (scope.value if isinstance(scope, app_commands.Choice) else str(scope)).lower()
+                if scope_val == "staked":
+                    try:
+                        from tools.tools_stake_enhanced import get_portfolio_status as _get_portfolio
+                        port = await asyncio.to_thread(lambda: _get_portfolio.invoke({}))
+                        positions = (
+                            port.get("data", {})
+                            .get("portfolio", {})
+                            .get("positions", [])
+                            if isinstance(port, dict)
+                            else []
+                        )
+                        netuids = sorted({int(p.get("netuid")) for p in positions if p.get("netuid") is not None})
+                    except Exception:
+                        netuids = []
+
+                def _returns():
+                    from tools.tools_returns_quick import quick_returns_summary
+                    mode_val = (mode.value if isinstance(mode, app_commands.Choice) and mode else str(mode or 'gainers'))
+                    payload = {"timeframe": "1h", "res_hint": (res_hint.value if isinstance(res_hint, app_commands.Choice) else str(res_hint)), "top_n": int(top_n), "mode": mode_val}
+                    if netuids:
+                        payload["netuids"] = netuids
+                    return quick_returns_summary.invoke(payload) if hasattr(quick_returns_summary, 'invoke') else quick_returns_summary(**payload)
+
+                result = await asyncio.to_thread(_returns)
+                if not (isinstance(result, dict) and result.get("success")):
+                    err = result.get('error','') if isinstance(result, dict) else ''
+                    embed, view = self._make_card("Returns Error", f"Failed to compute returns. {err}", 0xef4444, [], [])
+                    await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+                    return
+                rows = (result.get("rows") if isinstance(result, dict) else None) or (result.get("summary",{}).get("rows") if isinstance(result, dict) else [])
+                if not rows:
+                    embed, view = self._make_card("Returns CSV", "No rows to export.", 0xf59e0b, [], [])
+                    await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+                    return
+                # Write CSV under data/exports/
+                from datetime import datetime as _dt
+                ts = _dt.now().strftime('%Y%m%d_%H%M%S')
+                outp = f"data/exports/returns_{scope_val}_{ts}.csv"
+                os.makedirs(os.path.dirname(outp), exist_ok=True)
+                # Determine columns
+                cols = ["netuid", "return_pct", "stdev_pct", "range_pct", "rows_used", "file_count"]
+                try:
+                    import csv
+                    with open(outp, 'w', newline='') as f:
+                        w = csv.writer(f)
+                        w.writerow(cols)
+                        for r in rows[:int(top_n)]:
+                            w.writerow([
+                                r.get("netuid"),
+                                r.get("return_pct"),
+                                r.get("stdev_pct"),
+                                r.get("range_pct"),
+                                r.get("rows_used"),
+                                r.get("file_count"),
+                            ])
+                except Exception as e:
+                    embed, view = self._make_card("Returns CSV", f"Export failed: {e}", 0xef4444, [], [])
+                    await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+                    return
+                # Size cap ~8 MiB
+                try:
+                    size = os.path.getsize(outp)
+                    if size > 8 * 1024 * 1024:
+                        embed, view = self._make_card("Returns CSV", f"CSV too large to send ({size} bytes). Try smaller top_n.", 0xef4444, [], [])
+                        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+                        return
+                except Exception:
+                    pass
+                try:
+                    await interaction.followup.send(file=discord.File(outp, filename=os.path.basename(outp)), ephemeral=True)
+                except Exception as e:
+                    embed, view = self._make_card("Returns CSV", f"Export ok but failed to send file: {e}", 0xef4444, [], [])
+                    await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+                self._metrics["commands"] += 1
+                await self._post_log("/returns_csv", f"scope={scope_val} top_n={top_n}", ok=True)
+            except Exception as e:
+                logger.exception("/returns_csv failed: %s", e)
+                embed, view = self._make_card("Returns CSV", f"Error: {e}", 0xef4444, [], [])
+                await interaction.followup.send(embed=embed, view=view, ephemeral=True)
             except Exception as e:
                 logger.exception("/returns failed: %s", e)
                 await interaction.followup.send(f"Error: {e}")
@@ -396,6 +699,10 @@ class DiscordBotService:
             try:
                 if not self._interaction_allowed(interaction):
                     await interaction.followup.send("Not authorized for this command.")
+                    return
+                # Permission gate for stake write/balance operations
+                if not self._agent_command_allowed(interaction.user.id, agent_name, command):
+                    await interaction.followup.send("Not authorized to run this agent command.")
                     return
                 tool = None
                 if self.orchestrator is None:
@@ -431,14 +738,16 @@ class DiscordBotService:
             try:
                 data = await asyncio.to_thread(lambda: requests.get(f"{self._backend_base}/api/services/ohlc/backfill/presets", timeout=15).json())
                 presets = data.get("presets", {})
-                embed = discord.Embed(title="OHLC Presets", color=0x2b7)
+                fields = []
                 for name, cfg in presets.items():
-                    embed.add_field(name=name, value=f"{cfg.get('description','')}\nHours: {cfg.get('hours_from_end')} | Res: {cfg.get('res')}", inline=False)
-                await interaction.followup.send(embed=embed)
+                    fields.append({"name": name, "value": f"{cfg.get('description','')}\nHours: {cfg.get('hours_from_end')} | Res: {cfg.get('res')}", "inline": False})
+                embed, view = self._make_card("OHLC Presets", "", 0x2b7, fields, [])
+                await interaction.followup.send(embed=embed, view=view)
                 self._metrics["commands"] += 1
             except Exception as e:
                 logger.exception("/presets failed: %s", e)
-                await interaction.followup.send(f"Error: {e}")
+                embed, view = self._make_card("Presets Error", str(e), 0xef4444, [], [])
+                await interaction.followup.send(embed=embed, view=view)
                 self._metrics["errors"] += 1
                 await self._post_log("/presets_error", str(e), ok=False)
 
@@ -466,7 +775,16 @@ class DiscordBotService:
                     r.raise_for_status()
                     return r.json()
                 result = await asyncio.to_thread(_call)
-                embed = _embed_backfill_result(result)
+                params = result.get('parameters', {}) if isinstance(result, dict) else {}
+                stats = (result.get('collection_summary') or {}).get('results', {}) if isinstance(result, dict) else {}
+                fields = [
+                    {"name": "Preset", "value": str(params.get('preset','')), "inline": True},
+                    {"name": "Res", "value": str(params.get('res','')), "inline": True},
+                    {"name": "Hours", "value": str(params.get('hours_from_end','')), "inline": True},
+                    {"name": "Successful", "value": str(stats.get('successful_subnets','-')), "inline": True},
+                    {"name": "Rows", "value": str(stats.get('total_rows_collected','-')), "inline": True},
+                ]
+                embed, _ = self._make_card("Preset Backfill", result.get('message',''), 0x2b7, fields, [])
                 view = _preset_action_view(self._backend_base)
                 await interaction.followup.send(embed=embed, view=view)
                 self._metrics["commands"] += 1
@@ -507,7 +825,14 @@ class DiscordBotService:
                         r.raise_for_status()
                         return r.json()
                     result = await asyncio.to_thread(_call)
-                    embed = _embed_backfill_result(result)
+                    stats = (result.get('collection_summary') or {}).get('results', {}) if isinstance(result, dict) else {}
+                    fields = [
+                        {"name": "Res", "value": str(payload.get('res','')), "inline": True},
+                        {"name": "Hours", "value": str(payload.get('hours_from_end','')), "inline": True},
+                        {"name": "Successful", "value": str(stats.get('successful_subnets','-')), "inline": True},
+                        {"name": "Rows", "value": str(stats.get('total_rows_collected','-')), "inline": True},
+                    ]
+                    embed, _ = self._outer._make_card("Backfill", result.get('message',''), 0x2b7, fields, [])
                     view = _preset_action_view(self._outer._backend_base)
                     await interaction.followup.send(embed=embed, view=view)
                     self._outer._metrics["commands"] += 1
@@ -697,23 +1022,527 @@ class DiscordBotService:
                 status = await asyncio.to_thread(_fetch, f"{self._backend_base}/api/status")
                 ohlc = await asyncio.to_thread(_fetch, f"{self._backend_base}/api/services/ohlc-minute/status")
                 botstat = await asyncio.to_thread(_fetch, f"{self._backend_base}/api/services/discord-bot/status")
-                embed = discord.Embed(title="Services Status", color=0x4fc3f7)
-                embed.add_field(name="Server", value=f"Uptime: {int(status.get('server_uptime',0))}s\nAgents: {status.get('active_agents',0)}", inline=True)
+                fields = []
+                fields.append({"name": "Server", "value": f"Uptime: {int(status.get('server_uptime',0))}s\nAgents: {status.get('active_agents',0)}", "inline": True})
                 svc = status.get('services',{}).get('ohlc_minute',{})
-                embed.add_field(name="OHLC Service", value=f"Running: {svc.get('running')}\nInterval: {svc.get('interval_seconds')}\nLast: {svc.get('last_cycle','-')}", inline=True)
+                fields.append({"name": "OHLC Service", "value": f"Running: {svc.get('running')}\nInterval: {svc.get('interval_seconds')}\nLast: {svc.get('last_cycle','-')}", "inline": True})
                 bsvc = botstat.get('service',{}) if botstat.get('success') else {}
-                embed.add_field(name="Discord Bot", value=f"Running: {bsvc.get('running')}\nDefault Channel: {bsvc.get('default_channel_id','-')}", inline=True)
-                await interaction.followup.send(embed=embed, ephemeral=True)
+                fields.append({"name": "Discord Bot", "value": f"Running: {bsvc.get('running')}\nDefault Channel: {bsvc.get('default_channel_id','-')}", "inline": True})
+                embed, view = self._make_card("Services Status", "", 0x4fc3f7, fields, [])
+                await interaction.followup.send(embed=embed, view=view, ephemeral=True)
                 self._metrics["commands"] += 1
                 await self._post_log("/services", "ok", ok=True)
             except Exception as e:
                 logger.exception("/services failed: %s", e)
-                await interaction.followup.send(f"Error: {e}", ephemeral=True)
+                embed, view = self._make_card("Services Error", str(e), 0xef4444, [], [])
+                await interaction.followup.send(embed=embed, view=view, ephemeral=True)
                 self._metrics["errors"] += 1
                 await self._post_log("/services_error", str(e), ok=False)
 
+        # ----- Alerts: status + manual run -----
+        @bot.tree.command(name="alerts", description="Show alert services status; optionally run manual summary")
+        @app_commands.describe(run="Optional: portfolio|all|both")
+        async def alerts_slash(interaction: discord.Interaction, run: str = ""):
+            await interaction.response.defer(ephemeral=True)
+            try:
+                def _get(url):
+                    r = requests.get(url, timeout=10)
+                    r.raise_for_status()
+                    return r.json()
+                def _post(url):
+                    r = requests.post(url, timeout=30)
+                    r.raise_for_status()
+                    return r.json()
+
+                base = self._backend_base.rstrip('/')
+                status = _get(f"{base}/api/status")
+                pa = _get(f"{base}/api/services/price-alert/status")
+                aa = _get(f"{base}/api/services/all-subnet-alert/status")
+
+                # Optional manual run
+                run_res = []
+                rs = (run or "").strip().lower()
+                if rs in ("portfolio", "both"):
+                    try:
+                        run_res.append(("portfolio", _post(f"{base}/api/services/price-alert/run-now")))
+                    except Exception as e:
+                        run_res.append(("portfolio", {"success": False, "error": str(e)}))
+                if rs in ("all", "both"):
+                    try:
+                        run_res.append(("all", _post(f"{base}/api/services/all-subnet-alert/run-now")))
+                    except Exception as e:
+                        run_res.append(("all", {"success": False, "error": str(e)}))
+
+                pas = pa.get('service',{}) if pa.get('success') else {}
+                aas = aa.get('service',{}) if aa.get('success') else {}
+                fields = [
+                    {"name": "Portfolio Alerts", "value": f"Running: {pas.get('running')}\nInterval: {pas.get('interval_seconds')}s\nMin Δ%: {pas.get('min_change_pct')}\nChannel: {pas.get('alert_channel_id','-')}", "inline": True},
+                    {"name": "All-Subnets Alerts", "value": f"Running: {aas.get('running')}\nInterval: {aas.get('interval_seconds')}s\nTop N: {aas.get('top_n')}\nChannel: {aas.get('alert_channel_id','-')}", "inline": True},
+                    {"name": "Server", "value": f"Uptime: {int(status.get('server_uptime',0))}s\nAgents: {status.get('active_agents',0)}", "inline": False}
+                ]
+                if run_res:
+                    lines = []
+                    for tag, res in run_res:
+                        ok = bool(res.get('success', False)) if isinstance(res, dict) else False
+                        lines.append(f"{tag}: {'ok' if ok else 'failed'}")
+                    fields.append({"name": "Manual Run", "value": "\n".join(lines), "inline": False})
+                embed, view = self._make_card("Alert Services", "", 0x60a5fa, fields, [])
+                await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+                await self._post_log("/alerts", f"run={rs or 'status'}", ok=True)
+            except Exception as e:
+                logger.exception("/alerts failed: %s", e)
+                embed, view = self._make_card("Alerts Error", str(e), 0xef4444, [], [])
+                await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+                await self._post_log("/alerts_error", str(e), ok=False)
+
+        # ----- Subnets live -----
+        @bot.tree.command(name="subnets_live", description="Show live subnet snapshot (top by price)")
+        async def subnets_live_slash(interaction: discord.Interaction, top_n: int = 10, min_alpha_reserve: float = 0.0):
+            await interaction.response.defer()
+            try:
+                if not self._interaction_allowed(interaction):
+                    await interaction.followup.send("Not authorized for this command.")
+                    return
+                def _call():
+                    from tools.tools_subnet import fetch_subnets_live
+                    return fetch_subnets_live.invoke({}) if hasattr(fetch_subnets_live,'invoke') else fetch_subnets_live()
+                rows = await asyncio.to_thread(_call)
+                if not isinstance(rows, list):
+                    rows = []
+                # Filter and sort
+                filt = [r for r in rows if (float(r.get('alpha_reserve') or 0.0) >= float(min_alpha_reserve))]
+                top = sorted(filt, key=lambda r: (r.get('price_tao_per_alpha') or 0.0), reverse=True)[:max(1,int(top_n))]
+                def fmt(lst):
+                    return "\n".join([f"{int(r.get('netuid')):>3} — {float(r.get('price_tao_per_alpha') or 0):.6f} TAO/α | α={float(r.get('alpha_reserve') or 0):.4f} | T={float(r.get('tao_reserve') or 0):.4f}" for r in lst]) or "(none)"
+                fields = [{"name": "Top by price", "value": fmt(top)[:1000], "inline": False}]
+                embed, view = self._make_card("Live Subnets", f"Top {len(top)} by TAO/α price", 0x38bdf8, fields, [])
+                await interaction.followup.send(embed=embed, view=view)
+                self._metrics["commands"] += 1
+                await self._post_log("/subnets_live", f"top_n={top_n} min_alpha={min_alpha_reserve}", ok=True)
+            except Exception as e:
+                logger.exception("/subnets_live failed: %s", e)
+                await interaction.followup.send(f"Error: {e}")
+                self._metrics["errors"] += 1
+                await self._post_log("/subnets_live_error", str(e), ok=False)
+
+        # ----- Stake/Unstake Quotes -----
+        def _find_reserves(nid: int) -> Optional[Dict[str, float]]:
+            try:
+                from tools.tools_subnet import fetch_subnets_live
+                rows = fetch_subnets_live.invoke({}) if hasattr(fetch_subnets_live,'invoke') else fetch_subnets_live()
+                for r in rows:
+                    if int(r.get('netuid')) == int(nid):
+                        return {
+                            'tao_reserve': float(r.get('tao_reserve') or 0.0),
+                            'alpha_reserve': float(r.get('alpha_reserve') or 0.0)
+                        }
+            except Exception:
+                return None
+            return None
+
+        @bot.tree.command(name="stake_quote", description="Quote α output for staking TAO on a subnet")
+        @app_commands.describe(netuid="Subnet ID", tao_amount="TAO amount", fee="Fee fraction (0..1)")
+        async def stake_quote_slash(interaction: discord.Interaction, netuid: str, tao_amount: str, fee: float = 0.0):
+            await interaction.response.defer()
+            try:
+                if not self._interaction_allowed(interaction):
+                    await interaction.followup.send("Not authorized for this command.")
+                    return
+                nid = int(str(netuid).strip())
+                amt = float(str(tao_amount).strip())
+                reserves = await asyncio.to_thread(_find_reserves, nid)
+                if not reserves or reserves['tao_reserve'] <= 0 or reserves['alpha_reserve'] <= 0:
+                    await interaction.followup.send("No reserves found for subnet; try again later.")
+                    return
+                def _quote():
+                    from tools.tools_subnet import calculate_stake_quote
+                    p = {"tao_amount": amt, "tao_reserve": reserves['tao_reserve'], "alpha_reserve": reserves['alpha_reserve'], "fee": float(fee)}
+                    return calculate_stake_quote.invoke(p) if hasattr(calculate_stake_quote,'invoke') else calculate_stake_quote(**p)
+                q = await asyncio.to_thread(_quote)
+                ok = bool(q.get("success"))
+                color = 0x22c55e if ok else 0xef4444
+                flds = []
+                if ok:
+                    flds = [
+                        {"name": "TAO in", "value": f"{amt:.6f}", "inline": True},
+                        {"name": "α out", "value": f"{float(q.get('alpha_output') or 0):.6f}", "inline": True},
+                        {"name": "Slippage %", "value": f"{float(q.get('slippage_percent') or 0):.2f}", "inline": True},
+                    ]
+                embed, view = self._make_card(f"Stake Quote (netuid {nid})", q.get("message",""), color, flds, [])
+                await interaction.followup.send(embed=embed, view=view)
+                self._metrics["commands"] += 1
+                await self._post_log("/stake_quote", f"netuid={nid} tao={amt}", ok=ok)
+            except Exception as e:
+                logger.exception("/stake_quote failed: %s", e)
+                await interaction.followup.send(f"Error: {e}")
+                self._metrics["errors"] += 1
+                await self._post_log("/stake_quote_error", str(e), ok=False)
+
+        @stake_quote_slash.autocomplete("netuid")
+        async def stake_quote_netuid_autocomplete(interaction: discord.Interaction, current: str) -> List[app_commands.Choice[str]]:
+            try:
+                options = await asyncio.to_thread(_fetch_subnets_live_names)
+                cur = (current or "").lower()
+                filtered = [o for o in options if cur in o.lower()]
+                return [app_commands.Choice(name=o, value=o.split("|")[0].strip()) for o in filtered[:20]]
+            except Exception:
+                return []
+
+        @bot.tree.command(name="unstake_quote", description="Quote TAO output for unstaking α from a subnet")
+        @app_commands.describe(netuid="Subnet ID", alpha_amount="α amount", fee="Fee fraction (0..1)")
+        async def unstake_quote_slash(interaction: discord.Interaction, netuid: str, alpha_amount: str, fee: float = 0.0):
+            await interaction.response.defer()
+            try:
+                if not self._interaction_allowed(interaction):
+                    await interaction.followup.send("Not authorized for this command.")
+                    return
+                nid = int(str(netuid).strip())
+                amt = float(str(alpha_amount).strip())
+                reserves = await asyncio.to_thread(_find_reserves, nid)
+                if not reserves or reserves['tao_reserve'] <= 0 or reserves['alpha_reserve'] <= 0:
+                    await interaction.followup.send("No reserves found for subnet; try again later.")
+                    return
+                def _quote():
+                    from tools.tools_subnet import calculate_unstake_quote
+                    p = {"alpha_amount": amt, "tao_reserve": reserves['tao_reserve'], "alpha_reserve": reserves['alpha_reserve'], "fee": float(fee)}
+                    return calculate_unstake_quote.invoke(p) if hasattr(calculate_unstake_quote,'invoke') else calculate_unstake_quote(**p)
+                q = await asyncio.to_thread(_quote)
+                ok = bool(q.get("success"))
+                color = 0x22c55e if ok else 0xef4444
+                flds = []
+                if ok:
+                    flds = [
+                        {"name": "α in", "value": f"{amt:.6f}", "inline": True},
+                        {"name": "TAO out", "value": f"{float(q.get('tao_output') or 0):.6f}", "inline": True},
+                        {"name": "Slippage %", "value": f"{float(q.get('slippage_percent') or 0):.2f}", "inline": True},
+                    ]
+                embed, view = self._make_card(f"Unstake Quote (netuid {nid})", q.get("message",""), color, flds, [])
+                await interaction.followup.send(embed=embed, view=view)
+                self._metrics["commands"] += 1
+                await self._post_log("/unstake_quote", f"netuid={nid} alpha={amt}", ok=ok)
+            except Exception as e:
+                logger.exception("/unstake_quote failed: %s", e)
+                await interaction.followup.send(f"Error: {e}")
+                self._metrics["errors"] += 1
+                await self._post_log("/unstake_quote_error", str(e), ok=False)
+
+        @unstake_quote_slash.autocomplete("netuid")
+        async def unstake_quote_netuid_autocomplete(interaction: discord.Interaction, current: str) -> List[app_commands.Choice[str]]:
+            try:
+                options = await asyncio.to_thread(_fetch_subnets_live_names)
+                cur = (current or "").lower()
+                filtered = [o for o in options if cur in o.lower()]
+                return [app_commands.Choice(name=o, value=o.split("|")[0].strip()) for o in filtered[:20]]
+            except Exception:
+                return []
+
+        # ----- DB schema & stats -----
+        @bot.tree.command(name="db_schema", description="Show database schema (or a specific table)")
+        async def db_schema_slash(interaction: discord.Interaction, db_path: str = "data/market_data.db", table_name: str = ""):
+            await interaction.response.defer(ephemeral=True)
+            try:
+                if not self._interaction_allowed(interaction):
+                    await interaction.followup.send("Not authorized for this command.")
+                    return
+                def _call():
+                    from tools.tools_database import describe_database_schema
+                    p = {"db_path": db_path}
+                    if table_name.strip():
+                        p["table_name"] = table_name.strip()
+                    return describe_database_schema.invoke(p) if hasattr(describe_database_schema,'invoke') else describe_database_schema(**p)
+                res = await asyncio.to_thread(_call)
+                ok = bool(res.get("success"))
+                fields = [{"name": "Database", "value": db_path, "inline": False}]
+                if table_name.strip():
+                    schema = (res.get("schema") or {}) if isinstance(res, dict) else {}
+                    cols = schema.get("columns", [])
+                    lines = [f"{c.get('name')} ({c.get('type')}){' PK' if c.get('primary_key') else ''}" for c in cols]
+                    fields.append({"name": f"Table {table_name}", "value": "\n".join(lines)[:1000] or "(none)", "inline": False})
+                else:
+                    schema = (res.get("schema") or {})
+                    tables = schema.get("tables", [])
+                    fields.append({"name": "Tables", "value": "\n".join([f"{t.get('name')} ({t.get('row_count')} rows)" for t in tables])[:1000] or "(none)", "inline": False})
+                embed, view = self._make_card("DB Schema", "", 0x94a3b8, fields, [])
+                await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+                self._metrics["commands"] += 1
+                await self._post_log("/db_schema", f"db={db_path} table={table_name or '-'}", ok=ok)
+            except Exception as e:
+                logger.exception("/db_schema failed: %s", e)
+                await interaction.followup.send(f"Error: {e}", ephemeral=True)
+                self._metrics["errors"] += 1
+                await self._post_log("/db_schema_error", str(e), ok=False)
+
+        # Autocomplete helpers for DB
+        def _suggest_db_paths() -> List[str]:
+            try:
+                roots = ["data", "data/alerts", "data/servicesnapshots"]
+                seen = set()
+                out: List[str] = []
+                for r in roots:
+                    p = Path(r)
+                    if not p.exists():
+                        continue
+                    for f in p.rglob("*.db"):
+                        s = str(f)
+                        if s not in seen:
+                            seen.add(s)
+                            out.append(s)
+                            if len(out) >= 30:
+                                return out
+                if not out:
+                    out = ["data/market_data.db", "data/alerts/alerts.db", "data/api_rate_manager.db"]
+                return out
+            except Exception:
+                return ["data/market_data.db"]
+
+        def _suggest_tables(db_path: str) -> List[str]:
+            try:
+                from tools.tools_database import describe_database_schema
+                res = describe_database_schema.invoke({"db_path": db_path}) if hasattr(describe_database_schema,'invoke') else describe_database_schema(db_path=db_path)
+                tables = (res.get("schema") or {}).get("tables", []) if isinstance(res, dict) else []
+                return [t.get("name") for t in tables if t.get("name")]
+            except Exception:
+                return []
+
+        @db_schema_slash.autocomplete("db_path")
+        async def db_schema_dbpath_ac(interaction: discord.Interaction, current: str) -> List[app_commands.Choice[str]]:
+            paths = await asyncio.to_thread(_suggest_db_paths)
+            cur = (current or "").lower()
+            filtered = [p for p in paths if cur in p.lower()]
+            return [app_commands.Choice(name=p, value=p) for p in filtered[:20]]
+
+        @db_schema_slash.autocomplete("table_name")
+        async def db_schema_table_ac(interaction: discord.Interaction, current: str) -> List[app_commands.Choice[str]]:
+            try:
+                dbp = getattr(interaction.namespace, 'db_path', 'data/market_data.db') or 'data/market_data.db'
+            except Exception:
+                dbp = 'data/market_data.db'
+            names = await asyncio.to_thread(_suggest_tables, dbp)
+            cur = (current or "").lower()
+            filtered = [n for n in names if cur in n.lower()]
+            return [app_commands.Choice(name=n, value=n) for n in filtered[:20]]
+
+        @bot.tree.command(name="db_stats", description="Table statistics")
+        async def db_stats_slash(interaction: discord.Interaction, db_path: str = "data/market_data.db", table_name: str = "subnet_ohlc_minute", include_distributions: bool = False):
+            await interaction.response.defer(ephemeral=True)
+            try:
+                if not self._interaction_allowed(interaction):
+                    await interaction.followup.send("Not authorized for this command.")
+                    return
+                def _call():
+                    from tools.tools_database import get_table_statistics
+                    p = {"db_path": db_path, "table_name": table_name, "include_distributions": bool(include_distributions)}
+                    return get_table_statistics.invoke(p) if hasattr(get_table_statistics,'invoke') else get_table_statistics(**p)
+                res = await asyncio.to_thread(_call)
+                ok = bool(res.get("success"))
+                stats = (res.get("statistics") or {}) if isinstance(res, dict) else {}
+                fields = [
+                    {"name": "Table", "value": f"{table_name}", "inline": True},
+                    {"name": "Rows", "value": str(stats.get("total_rows","-")), "inline": True},
+                    {"name": "Columns", "value": str(stats.get("total_columns","-")), "inline": True},
+                ]
+                embed, view = self._make_card("DB Table Stats", "", 0x93c5fd, fields, [])
+                await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+                self._metrics["commands"] += 1
+                await self._post_log("/db_stats", f"db={db_path} table={table_name}", ok=ok)
+            except Exception as e:
+                logger.exception("/db_stats failed: %s", e)
+                await interaction.followup.send(f"Error: {e}", ephemeral=True)
+                self._metrics["errors"] += 1
+                await self._post_log("/db_stats_error", str(e), ok=False)
+
+        @db_stats_slash.autocomplete("db_path")
+        async def db_stats_dbpath_ac(interaction: discord.Interaction, current: str) -> List[app_commands.Choice[str]]:
+            paths = await asyncio.to_thread(_suggest_db_paths)
+            cur = (current or "").lower()
+            filtered = [p for p in paths if cur in p.lower()]
+            return [app_commands.Choice(name=p, value=p) for p in filtered[:20]]
+
+        @db_stats_slash.autocomplete("table_name")
+        async def db_stats_table_ac(interaction: discord.Interaction, current: str) -> List[app_commands.Choice[str]]:
+            try:
+                dbp = getattr(interaction.namespace, 'db_path', 'data/market_data.db') or 'data/market_data.db'
+            except Exception:
+                dbp = 'data/market_data.db'
+            names = await asyncio.to_thread(_suggest_tables, dbp)
+            cur = (current or "").lower()
+            filtered = [n for n in names if cur in n.lower()]
+            return [app_commands.Choice(name=n, value=n) for n in filtered[:20]]
+
+        # ----- Retry status -----
+        @bot.tree.command(name="retry_status", description="Retry queue and API usage status")
+        async def retry_status_slash(interaction: discord.Interaction, hours: int = 24):
+            await interaction.response.defer(ephemeral=True)
+            try:
+                if not self._interaction_allowed(interaction):
+                    await interaction.followup.send("Not authorized for this command.")
+                    return
+                def _q():
+                    from tools.tools_retry_manager import get_retry_queue_status, get_retry_processor_status, get_api_usage_stats
+                    a = get_retry_queue_status.invoke({}) if hasattr(get_retry_queue_status,'invoke') else get_retry_queue_status()
+                    b = get_retry_processor_status.invoke({}) if hasattr(get_retry_processor_status,'invoke') else get_retry_processor_status()
+                    c = get_api_usage_stats.invoke({"hours": int(hours)}) if hasattr(get_api_usage_stats,'invoke') else get_api_usage_stats(hours=int(hours))
+                    return a, b, c
+                q, p, s = await asyncio.to_thread(_q)
+                rq = (q.get('retry_queue') or {}) if isinstance(q, dict) else {}
+                overall = (s.get('overall_metrics') or {}) if isinstance(s, dict) else {}
+                fields = [
+                    {"name": "Pending Retries", "value": str(rq.get('total_pending',0)), "inline": True},
+                    {"name": "Success % (last h)", "value": str(overall.get('success_rate_percent','-')), "inline": True},
+                    {"name": "Processor", "value": ("running" if (p.get('is_running') if isinstance(p, dict) else False) else "stopped"), "inline": True},
+                ]
+                embed, view = self._make_card("Retry & API Status", "", 0xf59e0b, fields, [])
+                await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+                self._metrics["commands"] += 1
+                await self._post_log("/retry_status", f"hours={hours}", ok=True)
+            except Exception as e:
+                logger.exception("/retry_status failed: %s", e)
+                await interaction.followup.send(f"Error: {e}", ephemeral=True)
+                self._metrics["errors"] += 1
+                await self._post_log("/retry_status_error", str(e), ok=False)
+
+        # ----- Services: OHLC run now (admin-only) -----
+        @bot.tree.command(name="services_ohlc_run_now", description="Run OHLC-minute cycle now (admin)")
+        async def services_ohlc_run_now_slash(interaction: discord.Interaction):
+            await interaction.response.defer(ephemeral=True)
+            try:
+                if self._admin_user_ids and int(interaction.user.id) not in self._admin_user_ids:
+                    await interaction.followup.send("Not authorized for this command.", ephemeral=True)
+                    return
+                def _call():
+                    import requests
+                    r = requests.post(f"{self._backend_base}/api/services/ohlc-minute/run-now", timeout=600)
+                    r.raise_for_status()
+                    return r.json()
+                res = await asyncio.to_thread(_call)
+                ok = bool(res.get("success", True))
+                embed = discord.Embed(title="OHLC Run Now", description=str(res.get("message","")), color=0x60a5fa if ok else 0xef4444)
+                await interaction.followup.send(embed=embed, ephemeral=True)
+                self._metrics["commands"] += 1
+                await self._post_log("/services_ohlc_run_now", "", ok=ok)
+            except Exception as e:
+                logger.exception("/services_ohlc_run_now failed: %s", e)
+                await interaction.followup.send(f"Error: {e}", ephemeral=True)
+                self._metrics["errors"] += 1
+                await self._post_log("/services_ohlc_run_now_error", str(e), ok=False)
+
+        # ----- Export CSV and send as file -----
+        @bot.tree.command(name="db_export_csv", description="Export a table to CSV and send it")
+        async def db_export_csv_slash(interaction: discord.Interaction, db_path: str, table_name: str, output_path: str = ""):
+            await interaction.response.defer(ephemeral=True)
+            try:
+                # Allow non-admins, but add guardrails
+                # 1) db_path must be under data/
+                if not str(db_path).startswith("data/"):
+                    await interaction.followup.send("db_path must be under data/", ephemeral=True)
+                    return
+                def _call():
+                    from tools.tools_database import export_table_to_csv
+                    from datetime import datetime as _dt
+                    out = output_path.strip() or f"data/exports/{table_name}_{_dt.now().strftime('%Y%m%d_%H%M%S')}.csv"
+                    os.makedirs(os.path.dirname(out), exist_ok=True)
+                    p = {"db_path": db_path, "table_name": table_name, "output_path": out}
+                    res = export_table_to_csv.invoke(p) if hasattr(export_table_to_csv,'invoke') else export_table_to_csv(**p)
+                    return res
+                res = await asyncio.to_thread(_call)
+                ok = bool(res.get("success"))
+                outp = res.get("output_path") or (output_path if output_path.strip() else None)
+                if ok and outp and os.path.exists(outp):
+                    # 2) file size cap ~8 MiB to avoid Discord limits
+                    try:
+                        size = os.path.getsize(outp)
+                        if size > 8 * 1024 * 1024:
+                            await interaction.followup.send(f"CSV is too large to send ({size} bytes). Try a smaller export.", ephemeral=True)
+                            self._metrics["commands"] += 1
+                            await self._post_log("/db_export_csv", f"db={db_path} table={table_name} too_large={size}", ok=False)
+                            return
+                    except Exception:
+                        pass
+                    try:
+                        await interaction.followup.send(file=discord.File(outp, filename=os.path.basename(outp)), ephemeral=True)
+                    except Exception as e:
+                        await interaction.followup.send(f"Export ok but failed to send file: {e}", ephemeral=True)
+                else:
+                    await interaction.followup.send(f"Export failed: {res.get('error','unknown')}" , ephemeral=True)
+                self._metrics["commands"] += 1
+                await self._post_log("/db_export_csv", f"db={db_path} table={table_name}", ok=ok)
+            except Exception as e:
+                logger.exception("/db_export_csv failed: %s", e)
+                await interaction.followup.send(f"Error: {e}", ephemeral=True)
+                self._metrics["errors"] += 1
+                await self._post_log("/db_export_csv_error", str(e), ok=False)
+
+        @db_export_csv_slash.autocomplete("db_path")
+        async def db_export_dbpath_ac(interaction: discord.Interaction, current: str) -> List[app_commands.Choice[str]]:
+            paths = await asyncio.to_thread(_suggest_db_paths)
+            cur = (current or "").lower()
+            filtered = [p for p in paths if cur in p.lower()]
+            return [app_commands.Choice(name=p, value=p) for p in filtered[:20]]
+
+        @db_export_csv_slash.autocomplete("table_name")
+        async def db_export_table_ac(interaction: discord.Interaction, current: str) -> List[app_commands.Choice[str]]:
+            try:
+                dbp = getattr(interaction.namespace, 'db_path', 'data/market_data.db') or 'data/market_data.db'
+            except Exception:
+                dbp = 'data/market_data.db'
+            names = await asyncio.to_thread(_suggest_tables, dbp)
+            cur = (current or "").lower()
+            filtered = [n for n in names if cur in n.lower()]
+            return [app_commands.Choice(name=n, value=n) for n in filtered[:20]]
+
+        @bot.tree.command(name="subnets_live_csv", description="Generate live subnets CSV and send it")
+        async def subnets_live_csv_slash(interaction: discord.Interaction, filename: str = ""):
+            await interaction.response.defer(ephemeral=True)
+            try:
+                def _call():
+                    from tools.tools_subnet import save_subnets_live_snapshot
+                    from datetime import datetime as _dt
+                    fn = filename.strip() or f"subnets_live_{_dt.now().strftime('%Y%m%d_%H%M%S')}.csv"
+                    res = save_subnets_live_snapshot.invoke({"filename": fn}) if hasattr(save_subnets_live_snapshot,'invoke') else save_subnets_live_snapshot(filename=fn)
+                    return res
+                res = await asyncio.to_thread(_call)
+                ok = bool(res.get("success"))
+                path = res.get("file_path")
+                if ok and path and os.path.exists(path):
+                    await interaction.followup.send(file=discord.File(path, filename=os.path.basename(path)), ephemeral=True)
+                else:
+                    await interaction.followup.send(f"Snapshot failed: {res.get('error','unknown')}" , ephemeral=True)
+                self._metrics["commands"] += 1
+                await self._post_log("/subnets_live_csv", f"file={path}", ok=ok)
+            except Exception as e:
+                logger.exception("/subnets_live_csv failed: %s", e)
+                await interaction.followup.send(f"Error: {e}", ephemeral=True)
+                self._metrics["errors"] += 1
+                await self._post_log("/subnets_live_csv_error", str(e), ok=False)
+
+        # ----- Alerts run now (admin-only) -----
+        @bot.tree.command(name="alerts_run_now", description="Run all-subnets alert cycle now (admin)")
+        async def alerts_run_now_slash(interaction: discord.Interaction):
+            await interaction.response.defer(ephemeral=True)
+            try:
+                # Admin-only
+                if self._admin_user_ids and int(interaction.user.id) not in self._admin_user_ids:
+                    await interaction.followup.send("Not authorized for this command.", ephemeral=True)
+                    return
+                def _call():
+                    import requests
+                    r = requests.post(f"{self._backend_base}/api/services/all-subnet-alert/run-now", timeout=60)
+                    r.raise_for_status()
+                    return r.json()
+                res = await asyncio.to_thread(_call)
+                ok = bool(res.get("success", True))
+                embed = discord.Embed(title="Alerts Run Now", description=str(res.get("message","")), color=0x60a5fa if ok else 0xef4444)
+                await interaction.followup.send(embed=embed, ephemeral=True)
+                self._metrics["commands"] += 1
+                await self._post_log("/alerts_run_now", "", ok=ok)
+            except Exception as e:
+                logger.exception("/alerts_run_now failed: %s", e)
+                await interaction.followup.send(f"Error: {e}", ephemeral=True)
+                self._metrics["errors"] += 1
+                await self._post_log("/alerts_run_now_error", str(e), ok=False)
+
         # ----- Help -----
-        @bot.tree.command(name="help", description="Show bot commands and examples")
+        @bot.tree.command(name="bot_help", description="Show bot commands and examples")
         async def help_slash(interaction: discord.Interaction):
             embed = discord.Embed(title="Bot Help", color=0x90caf9)
             embed.add_field(name="Chat", value="Mention me or DM to chat.", inline=False)
@@ -722,6 +1551,7 @@ class DiscordBotService:
             embed.add_field(name="Stake Modal", value="/stake → enter netuid/amount [wallet/hotkey]", inline=False)
             embed.add_field(name="Agent Runner", value="/agent agent_name:<name> command:<cmd> params_json:{...}", inline=False)
             embed.add_field(name="Services", value="/services → system health", inline=False)
+            embed.add_field(name="Returns", value="/returns scope:staked|all res_hint:1m top_n:10 mode:all|gainers|decliners|volatility", inline=False)
             embed.add_field(name="Examples", value="preset: last_24h_1h | backfill: hours=2,res=1m,netuids=62,83,93 | agent: data_loader_agent ohlc_backfill_preset_tool {preset:'last_24h_1h'}", inline=False)
             await interaction.response.send_message(embed=embed, ephemeral=True)
 
@@ -731,18 +1561,20 @@ class DiscordBotService:
 
         @bot.tree.command(name="config", description="Show bot config flags (no secrets)")
         async def config_slash(interaction: discord.Interaction):
-            embed = discord.Embed(title="Bot Config", color=0x81c784)
-            embed.add_field(name="Threads", value=str(self._create_threads), inline=True)
-            embed.add_field(name="Rate Limit (s)", value=str(self._rate_limit_sec), inline=True)
-            embed.add_field(name="Verbose", value=str(self._verbose), inline=True)
-            embed.add_field(name="Admin Users", value=",".join([str(x) for x in getattr(self, '_admin_user_ids', [])]) or '-', inline=False)
-            embed.add_field(name="Sensitive DM Only", value=str(getattr(self, '_sensitive_dm_only', True)), inline=True)
-            embed.add_field(name="Log Channel", value=str(self._log_channel_id or '-'), inline=True)
-            embed.add_field(name="Alert DM User", value=str(self._alert_dm_user_id or '-'), inline=True)
-            await interaction.response.send_message(embed=embed, ephemeral=True)
+            fields = [
+                {"name": "Threads", "value": str(self._create_threads), "inline": True},
+                {"name": "Rate Limit (s)", "value": str(self._rate_limit_sec), "inline": True},
+                {"name": "Verbose", "value": str(self._verbose), "inline": True},
+                {"name": "Admin Users", "value": ",".join([str(x) for x in getattr(self, '_admin_user_ids', [])]) or '-', "inline": False},
+                {"name": "Sensitive DM Only", "value": str(getattr(self, '_sensitive_dm_only', True)), "inline": True},
+                {"name": "Log Channel", "value": str(self._log_channel_id or '-'), "inline": True},
+                {"name": "Alert DM User", "value": str(self._alert_dm_user_id or '-'), "inline": True},
+            ]
+            embed, view = self._make_card("Bot Config", "", 0x81c784, fields, [])
+            await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
 
         # ----- Autocomplete for /agent -----
-        async def _fetch_agents() -> List[str]:
+        def _fetch_agents() -> List[str]:
             try:
                 data = requests.get(f"{self._backend_base}/api/orchestrator/agents", timeout=10).json()
                 agents = list((data.get("agents") or {}).keys())
@@ -752,12 +1584,19 @@ class DiscordBotService:
 
         @agent_slash.autocomplete("agent_name")
         async def agent_name_autocomplete(interaction: discord.Interaction, current: str) -> List[app_commands.Choice[str]]:
-            names = await asyncio.to_thread(_fetch_agents)
-            current_lower = (current or "").lower()
-            filtered = [n for n in names if current_lower in n.lower()]
-            return [app_commands.Choice(name=n, value=n) for n in filtered[:20]]
+            try:
+                names = await asyncio.to_thread(_fetch_agents)
+                current_lower = (current or "").lower()
+                filtered = [n for n in names if current_lower in n.lower()]
+                return [app_commands.Choice(name=n, value=n) for n in filtered[:20]]
+            except Exception as e:
+                logger.warning(f"agent_name_autocomplete failed: {e}")
+                defaults = ["analysis_agent","data_loader_agent","strategy_agent","subnet_data_agent","decision_agent","database_agent","stake_agent"]
+                current_lower = (current or "").lower()
+                filtered = [n for n in defaults if current_lower in n.lower()]
+                return [app_commands.Choice(name=n, value=n) for n in filtered[:20]]
 
-        async def _fetch_agent_commands(name: str) -> List[str]:
+        def _fetch_agent_commands(name: str) -> List[str]:
             try:
                 data = requests.get(f"{self._backend_base}/api/orchestrator/agent/{name}/info", timeout=10).json()
                 cmds = data.get("available_commands") or []
@@ -768,13 +1607,99 @@ class DiscordBotService:
         @agent_slash.autocomplete("command")
         async def command_autocomplete(interaction: discord.Interaction, current: str) -> List[app_commands.Choice[str]]:
             try:
-                agent_name = getattr(interaction.namespace, 'agent_name', '') or ''
-            except Exception:
-                agent_name = ''
-            cmds = await asyncio.to_thread(_fetch_agent_commands, agent_name) if agent_name else []
-            current_lower = (current or "").lower()
-            filtered = [c for c in cmds if current_lower in c.lower()]
-            return [app_commands.Choice(name=c, value=c) for c in filtered[:20]]
+                try:
+                    agent_name = getattr(interaction.namespace, 'agent_name', '') or ''
+                except Exception:
+                    agent_name = ''
+                cmds = await asyncio.to_thread(_fetch_agent_commands, agent_name) if agent_name else []
+                if not cmds:
+                    # Fallback defaults per common agents
+                    defaults_map = {
+                        'analysis_agent': [
+                            'quick_returns_summary', 'describe_dataset', 'analyze_performance'
+                        ],
+                        'data_loader_agent': [
+                            'list_data_folder_contents', 'load_file_data', 'combine_subnet_histories',
+                            'ohlc_backfill_preset_tool', 'ohlc_backfill_tool'
+                        ],
+                        'strategy_agent': [
+                            'generate_strategy', 'update_strategy_params', 'save_strategy', 'load_strategy',
+                            'ohlc_backfill_tool', 'execute_investment_strategy'
+                        ],
+                        'subnet_data_agent': [
+                            'export_subnet', 'ohlc_run_now_tool'
+                        ],
+                        'decision_agent': [
+                            'create_execution_plan'
+                        ],
+                        'database_agent': [
+                            'list_available_databases', 'inspect_database', 'query_database',
+                            'export_table_to_csv', 'import_csv_to_database'
+                        ],
+                        'stake_agent': [
+                            'get_portfolio_status', 'get_portfolio_status_with_risk_metrics',
+                            'validate_batch_risk_limits', 'auto_rebalance_portfolio_dry_run'
+                        ],
+                    }
+                    cmds = defaults_map.get(agent_name, sum(defaults_map.values(), []))
+                current_lower = (current or "").lower()
+                filtered = [c for c in cmds if current_lower in c.lower()]
+                return [app_commands.Choice(name=c, value=c) for c in filtered[:20]]
+            except Exception as e:
+                logger.warning(f"command_autocomplete failed: {e}")
+                return []
+
+        @agent_slash.autocomplete("params_json")
+        async def params_json_autocomplete(interaction: discord.Interaction, current: str) -> List[app_commands.Choice[str]]:
+            # Provide helpful parameter templates based on selected agent/command
+            try:
+                try:
+                    agent_name = getattr(interaction.namespace, 'agent_name', '') or ''
+                except Exception:
+                    agent_name = ''
+                try:
+                    command = getattr(interaction.namespace, 'command', '') or ''
+                except Exception:
+                    command = ''
+                suggestions: List[Dict[str, str]] = []
+                if agent_name == 'analysis_agent' and command in ('quick_returns_summary', 'returns_summary'):
+                    suggestions = [
+                        {"name": "returns (1h, top all)", "value": '{"netuids":[62,83,93],"timeframe":"1h","res_hint":"1m","mode":"all","top_n":10}'},
+                        {"name": "returns (24h gainers)", "value": '{"netuids":[62,83,93],"timeframe":"24h","mode":"gainers"}'},
+                    ]
+                elif agent_name == 'stake_agent' and command == 'get_portfolio_status':
+                    suggestions = [
+                        {"name": "portfolio (with performance)", "value": '{"include_performance":true}'},
+                        {"name": "portfolio (basic)", "value": '{}'},
+                    ]
+                elif agent_name == 'data_loader_agent' and 'backfill' in command:
+                    suggestions = [
+                        {"name": "backfill preset (24h, 1h)", "value": '{"preset":"last_24h_1h","netuids":[62,83,93]}'},
+                        {"name": "backfill custom (2h, 1m)", "value": '{"hours_from_end":2,"res":"1m","netuids":[62,83,93]}'},
+                    ]
+                elif agent_name == 'alert_agent' and command == 'alert_format_embed':
+                    suggestions = [
+                        {"name": "embed template", "value": '{"title":"Portfolio Price Update (live)","sections":{"top_gainers":[],"top_decliners":[],"most_volatile":[]},"timeframe":"1h"}'},
+                    ]
+                elif agent_name == 'alert_agent' and command in ('quick_returns_summary','returns_summary'):
+                    suggestions = [
+                        {"name": "returns (1h, all)", "value": '{"netuids":[62,83,93],"timeframe":"1h","mode":"all"}'},
+                    ]
+                elif agent_name == 'database_agent' and command == 'query_database':
+                    suggestions = [
+                        {"name": "SELECT top 10", "value": '{"database_ref":"market_data","query":"SELECT * FROM subnet_ohlc_minute LIMIT 10"}'},
+                        {"name": "SELECT schema tables", "value": '{"database_ref":"market_data","query":"SELECT name FROM sqlite_master WHERE type=\"table\""}'},
+                    ]
+                elif agent_name == 'database_agent' and command == 'export_table_to_csv':
+                    suggestions = [
+                        {"name": "export ohlc table", "value": '{"database_ref":"market_data","table_name":"subnet_ohlc_minute","output_path":"data/exports/subnet_ohlc_minute.csv"}'},
+                    ]
+                cur = (current or '').lower()
+                choices = [app_commands.Choice(name=s['name'], value=s['value']) for s in suggestions if cur in s['name'].lower() or cur in s['value'].lower()]
+                return choices[:20]
+            except Exception as e:
+                logger.warning(f"params_json_autocomplete failed: {e}")
+                return []
 
         # Dynamic preset autocomplete command
         @bot.tree.command(name="preset_backfill_auto", description="Backfill using a preset (dynamic autocomplete)")
@@ -830,6 +1755,8 @@ class DiscordBotService:
                     await self._send_message_async(item["content"], item.get("channel_id"))
                 elif item.get("type") == "ohlc_summary":
                     await self._send_ohlc_summary_async(item["summary"], item.get("channel_id"))
+                elif item.get("type") == "embed":
+                    await self._send_embed_async(item.get("embed"), item.get("channel_id"))
             except Exception as e:
                 logger.exception("Outbound processing error: %s", e)
 
@@ -856,6 +1783,32 @@ class DiscordBotService:
                 await user.send(embed=embed, view=view)
             except Exception as e:
                 logger.warning(f"Failed to DM alert: {e}")
+
+    async def _send_embed_async(self, payload: Dict[str, Any], channel_id: Optional[int] = None):
+        try:
+            if not payload:
+                return
+            color = int(payload.get("color", 0x2563EB))
+            embed = discord.Embed(title=payload.get("title") or "", description=payload.get("description"), color=color)
+            for f in payload.get("fields", []) or []:
+                if isinstance(f, dict):
+                    embed.add_field(name=str(f.get("name", ""))[:256], value=str(f.get("value", ""))[:1024], inline=bool(f.get("inline", False)))
+            if payload.get("url"):
+                embed.url = str(payload.get("url"))
+            view = None
+            buttons = payload.get("buttons") or []
+            if buttons:
+                view = discord.ui.View()
+                for b in buttons[:3]:
+                    try:
+                        view.add_item(discord.ui.Button(label=str(b.get("label","Open"))[:80], url=str(b.get("url"))))
+                    except Exception:
+                        continue
+            chan = await self._resolve_channel(channel_id)
+            if chan is not None:
+                await chan.send(embed=embed, view=view)
+        except Exception as e:
+            logger.warning(f"Failed to send embed: {e}")
 
     async def _resolve_channel(self, channel_id: Optional[int]):
         cid = int(channel_id or self.default_channel_id or 0)
@@ -942,6 +1895,9 @@ class DiscordBotService:
 
     def notify_ohlc_summary(self, summary: Dict[str, Any], channel_id: Optional[int] = None):
         self._outbound.put({"type": "ohlc_summary", "summary": summary, "channel_id": channel_id})
+
+    def notify_embed(self, embed: Dict[str, Any], channel_id: Optional[int] = None):
+        self._outbound.put({"type": "embed", "embed": embed, "channel_id": channel_id})
 
     def start(self) -> bool:
         if self._running:

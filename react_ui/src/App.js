@@ -29,6 +29,8 @@ import StrategyListPanel from './components/StrategyListPanel';
 import DecisionPlanCard from './components/DecisionPlanCard';
 import StrategyBacktestCard from './components/StrategyBacktestCard';
 import StrategyTrackingCard from './components/StrategyTrackingCard';
+import ReturnsSummaryCard from './components/ReturnsSummaryCard';
+import ReturnsSummaryPage from './components/ReturnsSummaryPage';
 
 const App = () => {
   console.log('[App] Component initializing...');
@@ -453,6 +455,7 @@ const App = () => {
 
   const navigationItems = [
     { id: 'dashboard', label: 'Portfolio Dashboard', icon: <PieChart className="w-5 h-5" />, color: 'blue' },
+    { id: 'returns', label: 'Returns Summary', icon: <TrendingUp className="w-5 h-5" />, color: 'teal' },
     { id: 'workflows', label: 'Workflow Manager', icon: <PlayCircle className="w-5 h-5" />, color: 'green' },
     { id: 'progress', label: 'Real-time Progress', icon: <Activity className="w-5 h-5" />, color: 'purple' },
     { id: 'data', label: 'Data Files', icon: <Database className="w-5 h-5" />, color: 'indigo' },
@@ -477,6 +480,13 @@ const App = () => {
     switch (activeTab) {
       case 'dashboard':
         return <PortfolioDashboard orchestratorApi={orchestratorApi} />;
+
+      case 'returns':
+        return (
+          <div className="space-y-6">
+            <ReturnsSummaryPage orchestratorApi={orchestratorApi} />
+          </div>
+        );
       
       case 'workflows':
         return <WorkflowManager orchestratorApi={orchestratorApi} onWorkflowSelect={handleWorkflowSelect} />;
@@ -656,6 +666,17 @@ const App = () => {
               </button>
             );
           })}
+
+          {/* External Returns Explorer Link */}
+          <a
+            href={`${window.location.origin.replace(':3000', ':5001')}/returns`}
+            target="_blank"
+            rel="noreferrer"
+            className={`w-full flex items-center space-x-3 px-3 py-3 rounded-lg border transition-all text-gray-600 hover:bg-teal-50 hover:text-teal-700`}
+          >
+            <TrendingUp className="w-5 h-5" />
+            {isSidebarOpen && <span className="font-medium">Open Returns Explorer</span>}
+          </a>
         </nav>
 
         {/* Sidebar Footer - System Status */}
@@ -702,6 +723,17 @@ const App = () => {
               >
                 <Server className="w-4 h-4 text-gray-600" />
               </button>
+
+              {/* Open Returns Explorer (Backend) */}
+              <a
+                href={`${window.location.origin.replace(':3000', ':5001')}/returns`}
+                target="_blank"
+                rel="noreferrer"
+                className="px-3 py-1 rounded-lg bg-teal-600 text-white hover:bg-teal-700 text-sm"
+                title="Open Quick Returns Explorer"
+              >
+                Open Returns
+              </a>
             </div>
           </div>
         </div>
@@ -721,6 +753,9 @@ const App = () => {
                 isConnected={isConnected} 
                 systemInfo={orchestratorStatus} 
               />
+
+              {/* Returns Summary */}
+              <ReturnsSummaryCard orchestratorApi={orchestratorApi} />
               
 
               {/* Quick File Picker */}

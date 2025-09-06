@@ -1,4 +1,6 @@
 import React from 'react';
+import SubnetIcon from './SubnetIcon';
+import { getSubnetDisplayName } from '../utils/subnetAssets';
 
 const StrategyCard = ({ payload, onUseInChat }) => {
   if (!payload || payload.output_type !== 'strategy_summary') return null;
@@ -19,11 +21,21 @@ const StrategyCard = ({ payload, onUseInChat }) => {
       {recs.length > 0 && (
         <div className="mt-2">
           <div className="text-xs font-medium text-gray-800 mb-1">Top Recommendations</div>
-          <ul className="text-xs text-gray-700 list-disc pl-5 space-y-1">
-            {recs.map((r, i) => (
-              <li key={i}>{r.action}: {r.amount ?? ''} ({r.allocation ?? ''})</li>
-            ))}
-          </ul>
+          <div className="space-y-2">
+            {recs.map((r, i) => {
+              const subnetId = r.subnet_id || r.netuid;
+              return (
+                <div key={i} className="flex items-center space-x-2 text-xs text-gray-700 bg-gray-50 p-2 rounded">
+                  {subnetId && <SubnetIcon netuid={subnetId} size={16} />}
+                  <span className="flex-1">
+                    {r.action}: {r.amount ?? ''} 
+                    {subnetId && ` → ${getSubnetDisplayName(subnetId)}`}
+                    {r.allocation && ` (${r.allocation})`}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
       {onUseInChat && (

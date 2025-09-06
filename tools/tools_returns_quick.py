@@ -30,8 +30,19 @@ logger = setup_logger("returns_quick", "logs/returns_quick.log")
 DATA_DIR = Path("data/subnetOHLC")
 
 
+def _sanitize_token(val: Any) -> str:
+    try:
+        s = str(val)
+    except Exception:
+        return ""
+    # Remove trailing comments and collapse whitespace
+    s = s.split('#', 1)[0].strip()
+    # Take first whitespace-delimited token
+    return (s.split()[0] if s else "").lower()
+
+
 def _timeframe_to_seconds(tf: str) -> int:
-    m = tf.strip().lower()
+    m = _sanitize_token(tf)
     if m.endswith("h"):
         return int(float(m[:-1]) * 3600)
     if m.endswith("m"):
@@ -103,13 +114,12 @@ def _load_and_merge_csvs(paths: List[Path]) -> pd.DataFrame:
     return merged
 
 
-def _compute_return_pct(df: pd.DataFrame, window_seconds: int) -> Optional[Tuple[float, int]]:
+def _compute_return_pct(df: pd.DataFrame, window_seconds: int) -> Optional[Tuple[float, int, pd.DataFrame]]:
     if df.empty:
         return None
     cutoff = int(time.time()) - int(window_seconds)
     recent = df[df["timestamp_unix"] >= cutoff]
     if recent.empty:
-        # fallback to full file if within last few hours
         recent = df
     # Need at least 2 rows for open/close reference
     if len(recent) < 2:
@@ -120,7 +130,7 @@ def _compute_return_pct(df: pd.DataFrame, window_seconds: int) -> Optional[Tuple
         if first_open <= 0:
             return None
         ret = (last_close / first_open - 1.0) * 100.0
-        return (ret, len(recent))
+        return (ret, len(recent), recent)
     except Exception:
         return None
 
@@ -133,6 +143,8 @@ def quick_returns_summary(
     top_n: int = 10,
     combine_all_matching: bool = True,
     mode: str = "gainers",  # gainers|decliners|volatility|all
+    include_series: bool = False,
+    series_points: int = 20,
 ) -> Dict[str, Any]:
     """
     Compute quick returns for subnets by scanning latest/combined CSVs in data/subnetOHLC.
@@ -147,7 +159,19 @@ def quick_returns_summary(
     Returns: dict with 'summary' and sorted 'rows'.
     """
     try:
-        window_sec = _timeframe_to_seconds(timeframe)
+        # Sanitize and parse inputs (tolerate inline comments)
+        tf = _sanitize_token(timeframe)
+        rh = _sanitize_token(res_hint)
+        md = _sanitize_token(mode) or "gainers"
+        window_sec = _timeframe_to_seconds(tf)
+        try:
+            tn = int(top_n)
+        except Exception:
+            tn = 10
+        try:
+            sp = int(series_points)
+        except Exception:
+            sp = 20
 
         # Discover netuids if not provided
         if not netuids:
@@ -171,8 +195,8 @@ def quick_returns_summary(
             if not files:
                 continue
             # Prefer files containing res_hint in name
-            if res_hint:
-                hint = [f for f in files if res_hint in f.name]
+            if rh:
+                hint = [f for f in files if rh in f.name]
                 if hint:
                     files = hint
             # If not combining, just use newest
@@ -183,7 +207,7 @@ def quick_returns_summary(
             comp = _compute_return_pct(df, window_sec)
             if comp is None:
                 continue
-            ret_pct, rows_used = comp
+            ret_pct, rows_used, recent_df = comp
             # Volatility metrics within window
             vol_range = None
             vol_stdev = None
@@ -205,21 +229,36 @@ def quick_returns_summary(
                         vol_stdev = float(np.std(pct))
             except Exception:
                 pass
-            results.append({
+            entry = {
                 "netuid": int(n),
                 "return_pct": float(ret_pct),
                 "rows_used": int(rows_used),
                 "file_count": len(files),
                 **({"range_pct": float(vol_range)} if vol_range is not None else {}),
                 **({"stdev_pct": float(vol_stdev)} if vol_stdev is not None else {}),
-            })
+            }
+            # Optional sparkline series (normalized to 0..100 for display)
+            if include_series:
+                try:
+                    closes = recent_df["close"].astype(float).tail(max(5, int(series_points))).values
+                    if len(closes) >= 2:
+                        import numpy as np
+                        cmin, cmax = float(np.min(closes)), float(np.max(closes))
+                        if cmax > cmin:
+                            series = [ (float(c)-cmin) / (cmax-cmin) * 100.0 for c in closes ]
+                        else:
+                            series = [50.0 for _ in closes]
+                        entry["series"] = series
+                except Exception:
+                    pass
+            results.append(entry)
 
         # Build sections
-        tn = max(1, int(top_n))
+        tn = max(1, int(tn))
         out: Dict[str, Any] = {
             "evaluated": len(results),
-            "timeframe": timeframe,
-            "res_hint": res_hint,
+            "timeframe": tf,
+            "res_hint": rh,
         }
         lines: List[str] = []
 
@@ -237,11 +276,11 @@ def quick_returns_summary(
                         lines.append(f"• {r['netuid']:>3} : {r[key]:.2f}% (rows={r['rows_used']})")
             return topk
 
-        if mode in ("gainers", "all"):
+        if md in ("gainers", "all"):
             out["top_gainers"] = sec("Top Gainers", "return_pct", True)
-        if mode in ("decliners", "all"):
+        if md in ("decliners", "all"):
             out["top_decliners"] = sec("Top Decliners", "return_pct", False)
-        if mode in ("volatility", "all"):
+        if md in ("volatility", "all"):
             # Prefer stdev_pct; fallback to range_pct
             key = "stdev_pct" if any("stdev_pct" in r for r in results) else "range_pct"
             out["most_volatile"] = sec("Most Volatile", key, True)

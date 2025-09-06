@@ -1,0 +1,13 @@
+{
+  "strategy_id": "strategy_1757133398",
+  "created_at": "2025-09-06T00:36:38.684061",
+  "strategy_type": "balanced",
+  "risk_tolerance": "moderate",
+  "time_horizon": "medium_term",
+  "investment_amount": 100.0,
+  "analysis_source": "data/analysis/chart_analysis_summary_minute_subnet_128_ohlc_1m_1h_20250906_0000_20250906_0036.md",
+  "recommendations": [],
+  "risk_metrics": {},
+  "expected_returns": {},
+  "allocation": {}
+}

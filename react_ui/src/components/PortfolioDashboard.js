@@ -15,6 +15,8 @@ import { orchestratorApi } from '../services/orchestratorApi';
 import './PortfolioDashboard.css';
 import { componentLogger as Logger } from '../utils/logger';
 import SubnetIcon from './SubnetIcon';
+import SubnetGrid from './SubnetGrid';
+import { getSubnetDisplayName, getSubnetDescription } from '../utils/subnetAssets';
 
 const PortfolioDashboard = ({ orchestratorApi }) => {
   const [portfolioData, setPortfolioData] = useState(null);
@@ -307,23 +309,37 @@ const PortfolioDashboard = ({ orchestratorApi }) => {
           <div className="space-y-4">
             {portfolio.positions?.length ? (
               portfolio.positions.slice(0, 5).map((position, index) => (
-                <div key={position.subnet_id || index} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
-                  <div className="flex items-center space-x-3">
-                    <SubnetIcon netuid={position.subnet_id || index + 1} size={40} />
+                <div key={position.subnet_id || index} className="flex items-center justify-between p-4 bg-gradient-to-r from-gray-50 to-gray-100 rounded-lg border border-gray-200 hover:shadow-sm transition-all duration-200">
+                  <div className="flex items-center space-x-4">
+                    <div className="relative">
+                      <SubnetIcon netuid={position.subnet_id || index + 1} size={48} />
+                      {position.percentage > 20 && (
+                        <div className="absolute -top-1 -right-1 w-3 h-3 bg-blue-500 rounded-full border-2 border-white"></div>
+                      )}
+                    </div>
                     <div>
-                      <p className="font-medium text-gray-900">
-                        Subnet {position.subnet_id || index + 1}
+                      <p className="font-semibold text-gray-900 text-base">
+                        {getSubnetDisplayName(position.subnet_id || index + 1)}
                       </p>
-                      <p className="text-sm text-gray-600">
-                        {position.stake_amount?.toFixed(2) || '0.00'} TAO ({position.percentage?.toFixed(1) || '0.0'}%)
+                      <p className="text-xs text-gray-500 mb-1">
+                        {getSubnetDescription(position.subnet_id || index + 1)}
                       </p>
+                      <div className="flex items-center space-x-3">
+                        <p className="text-sm font-medium text-gray-700">
+                          {position.stake_amount?.toFixed(2) || '0.00'} TAO
+                        </p>
+                        <span className="text-xs text-gray-400">•</span>
+                        <p className="text-sm text-blue-600 font-medium">
+                          {position.percentage?.toFixed(1) || '0.0'}%
+                        </p>
+                      </div>
                     </div>
                   </div>
-                  <div className="text-right">
-                    <p className={`font-medium ${getPerformanceColor(position.performance_24h)}`}>
+                  <div className="text-right space-y-1">
+                    <p className={`font-semibold text-sm ${getPerformanceColor(position.performance_24h)}`}>
                       {position.performance_24h || 'N/A'}
                     </p>
-                    <div className={`inline-flex items-center px-2 py-1 rounded-full text-xs ${getRiskColor(position.risk_score)}`}>
+                    <div className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${getRiskColor(position.risk_score)}`}>
                       Risk: {position.risk_score?.toFixed(2) || 'N/A'}
                     </div>
                   </div>
@@ -389,6 +405,24 @@ const PortfolioDashboard = ({ orchestratorApi }) => {
             </div>
           </div>
         </div>
+      </div>
+
+      {/* Available Subnets */}
+      <div className="bg-white rounded-lg shadow-lg p-6">
+        <div className="flex items-center justify-between mb-4">
+          <h3 className="text-lg font-semibold text-gray-900">Available Subnets</h3>
+          <div className="text-sm text-gray-500">
+            Subnets with visual assets
+          </div>
+        </div>
+        <SubnetGrid 
+          onSubnetClick={(subnet) => {
+            console.log('Subnet clicked:', subnet);
+            // You can add navigation or modal logic here
+          }}
+          size={56}
+          showDescription={true}
+        />
       </div>
 
       {/* Quick Actions */}

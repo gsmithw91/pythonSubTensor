@@ -25,6 +25,13 @@ result = execute_agent_command(
     command="get_portfolio_status",
     parameters={"wallet_name": "MyWallet"}
 )
+
+# Quick returns (direct analysis tool)
+returns = execute_agent_command(
+    agent_name="analysis_agent",
+    command="quick_returns_summary",
+    parameters={"scope":"staked","timeframe":"1h","res_hint":"1m","mode":"all","top_n":10}
+)
 ```
 
 ### Enhanced Workflow with JSON Output

@@ -122,12 +122,20 @@ class OHLCMinuteService:
 
             if file_paths:
                 # Merge all CSVs into a single table for minute candles
-                merge_res = merge_csv_files_to_database(
-                    csv_files=file_paths,
-                    db_path=self.db_path,
-                    table_name=self.table_name,
-                    merge_strategy="append",
-                )
+                merge_params = {
+                    "csv_files": file_paths,
+                    "db_path": self.db_path,
+                    "table_name": self.table_name,
+                    "merge_strategy": "append",
+                }
+                try:
+                    if hasattr(merge_csv_files_to_database, "invoke"):
+                        merge_res = merge_csv_files_to_database.invoke(merge_params)  # type: ignore[attr-defined]
+                    else:
+                        merge_res = merge_csv_files_to_database(**merge_params)  # type: ignore[misc]
+                except TypeError:
+                    # Some tool wrappers may require positional dict argument
+                    merge_res = merge_csv_files_to_database(merge_params)  # type: ignore[misc]
                 if merge_res.get("success"):
                     imported_rows = merge_res.get("total_rows", 0)
                     logger.info(

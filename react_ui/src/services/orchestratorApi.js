@@ -358,6 +358,20 @@ class OrchestratorAPI {
     });
   }
 
+  // Returns summary API (REST)
+  async getReturnsSummary({ scope = 'staked', timeframe = '1h', res_hint = '1m', top_n = 10, mode = 'gainers', netuids = [], include_series = false, series_points = 20 } = {}) {
+    const params = new URLSearchParams();
+    if (scope) params.set('scope', scope);
+    if (timeframe) params.set('timeframe', timeframe);
+    if (res_hint) params.set('res_hint', res_hint);
+    if (mode) params.set('mode', mode);
+    if (top_n != null) params.set('top_n', String(top_n));
+    if (netuids && netuids.length) params.set('netuids', netuids.join(','));
+    if (include_series) params.set('include_series', '1');
+    if (series_points != null) params.set('series_points', String(series_points));
+    return this.request(`/api/returns/summary?${params.toString()}`);
+  }
+
   // Get subnet performance data
   async getSubnetData({ subnet_ids = [], include_tao_data = true }) {
     return this.executeAgentCommand({

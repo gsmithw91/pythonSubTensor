@@ -27,6 +27,8 @@ sys.path.insert(0, str(project_root))
 
 # Background services
 from services.ohlc_minute_service import OHLCMinuteService
+from services.price_alert_service import PriceAlertService
+from services.all_subnets_alert_service import AllSubnetsAlertService
 from services.discord_bot_service import DiscordBotService
 # Load .env at process start so env vars apply
 try:
@@ -60,6 +62,15 @@ try:
         get_agent_registry,
         list_available_agents
     )
+    from tools.tools_alerts import (
+        create_alert_rule,
+        list_alert_rules,
+        update_alert_rule,
+        delete_alert_rule,
+        get_recent_alerts,
+        create_price_change_alert,
+        create_volume_spike_alert,
+    )
     from agents.orchestrator_agent import build_orchestrator_agent
     orchestrator_available = True
 except ImportError as e:
@@ -78,6 +89,8 @@ orchestrator_agent = None
 orchestrator_config = None
 ohlc_service: OHLCMinuteService | None = None
 discord_service: DiscordBotService | None = None
+price_alert_service: PriceAlertService | None = None
+all_subnet_alert_service: AllSubnetsAlertService | None = None
 
 def start_background_services():
     """Start background services like the OHLC minute collector."""
@@ -139,6 +152,81 @@ def start_background_services():
             server_logger.info("OHLCMinuteService started successfully")
         else:
             server_logger.warning("OHLCMinuteService was already running")
+
+        # Optional: start Price Alert Service (portfolio live price updates)
+        try:
+            if os.getenv("ENABLE_PRICE_ALERT_SERVICE", "1") in ("1", "true", "True"):
+                # Robust env parsing to tolerate inline comments
+                def _parse_int_env(name: str, default_val: int) -> int:
+                    val = os.getenv(name)
+                    if val is None:
+                        return default_val
+                    try:
+                        token = str(val).strip().split()[0]
+                        return int(token)
+                    except Exception:
+                        return default_val
+                def _parse_float_env(name: str, default_val: float) -> float:
+                    val = os.getenv(name)
+                    if val is None:
+                        return default_val
+                    try:
+                        token = str(val).strip().split()[0]
+                        return float(token)
+                    except Exception:
+                        return default_val
+
+                alert_interval = _parse_int_env("PRICE_ALERT_INTERVAL_SECONDS", 900)
+                min_change = _parse_float_env("PRICE_ALERT_MIN_CHANGE_PCT", 0.0)
+                alert_chan = os.getenv("DISCORD_ALERT_CHANNEL_ID")
+                chan_id = int(alert_chan) if alert_chan else None
+                global price_alert_service
+                price_alert_service = PriceAlertService(
+                    interval_seconds=alert_interval,
+                    min_change_pct=min_change,
+                    alert_channel_id=chan_id,
+                    orchestrator={"execute_agent_command": execute_agent_command} if orchestrator_ready else None,
+                    discord_service=discord_service,
+                )
+                server_logger.info(f"PriceAlertService config: interval={alert_interval}s min_change_pct={min_change} channel_id={chan_id}")
+                if price_alert_service.start():
+                    server_logger.info("PriceAlertService started successfully")
+                else:
+                    server_logger.warning("PriceAlertService was already running")
+        except Exception as e:
+            server_logger.error(f"Failed to start PriceAlertService: {e}")
+
+        # Optional: start All Subnets Alert Service (hourly)
+        try:
+            if os.getenv("ENABLE_ALL_SUBNET_ALERT_SERVICE", "1") in ("1","true","True"):
+                def _parse_int_env(name: str, default_val: int) -> int:
+                    val = os.getenv(name)
+                    if val is None:
+                        return default_val
+                    try:
+                        token = str(val).strip().split()[0]
+                        return int(token)
+                    except Exception:
+                        return default_val
+                interval = _parse_int_env("ALL_SUBNET_ALERT_INTERVAL_SECONDS", 3600)
+                topn = _parse_int_env("ALL_SUBNET_ALERT_TOP_N", 10)
+                chan_env = os.getenv("DISCORD_ALL_SUBNET_ALERT_CHANNEL_ID")
+                chan_id2 = int(chan_env) if chan_env else None
+                global all_subnet_alert_service
+                all_subnet_alert_service = AllSubnetsAlertService(
+                    interval_seconds=interval,
+                    top_n=topn,
+                    alert_channel_id=chan_id2,
+                    orchestrator={"execute_agent_command": execute_agent_command} if orchestrator_ready else None,
+                    discord_service=discord_service,
+                )
+                server_logger.info(f"AllSubnetsAlertService config: interval={interval}s top_n={topn} channel_id={chan_id2}")
+                if all_subnet_alert_service.start():
+                    server_logger.info("AllSubnetsAlertService started successfully")
+                else:
+                    server_logger.warning("AllSubnetsAlertService was already running")
+        except Exception as e:
+            server_logger.error(f"Failed to start AllSubnetsAlertService: {e}")
     except Exception as e:
         server_logger.error(f"Failed to start OHLCMinuteService: {e}")
 
@@ -466,10 +554,14 @@ def get_system_status():
                 "workflow_streaming": True,
                 "multi_agent_coordination": orchestrator_ready,
                 "direct_data_tools": direct_tools_available,
+                "returns_summary_api": True,
+            },
+            "endpoints": {
+                "returns_summary": "/api/returns/summary?scope=staked&timeframe=1h&res_hint=1m&mode=all&top_n=10"
             }
         }
 
-        # Add concise OHLC minute service summary (if initialized)
+        # Add concise service summaries (if initialized)
         try:
             if ohlc_service is not None:
                 svc = ohlc_service.status()
@@ -491,13 +583,248 @@ def get_system_status():
                 }
             else:
                 status_data["services"] = {"ohlc_minute": {"running": False}}
+            # Price alert service summary
+            if 'price_alert_service' in globals() and price_alert_service is not None:
+                pas = price_alert_service.status()
+                status_data["services"]["price_alert"] = pas
+            else:
+                status_data["services"]["price_alert"] = {"running": False}
+            # All subnet alert service summary
+            if 'all_subnet_alert_service' in globals() and all_subnet_alert_service is not None:
+                asas = all_subnet_alert_service.status()
+                status_data["services"]["all_subnet_alert"] = asas
+            else:
+                status_data["services"]["all_subnet_alert"] = {"running": False}
         except Exception:
             # Non-fatal: keep status endpoint resilient
-            status_data["services"] = {"ohlc_minute": {"running": False}}
+            status_data["services"] = {"ohlc_minute": {"running": False}, "price_alert": {"running": False}, "all_subnet_alert": {"running": False}}
         return jsonify(status_data)
     except Exception as e:
         server_logger.error(f"Error getting system status: {e}")
         return jsonify({"error": str(e)}), 500
+
+# ------------------------
+# Returns summary endpoint
+# ------------------------
+
+@app.route('/api/returns/summary', methods=['GET'])
+def api_returns_summary():
+    """Quick returns summary over recent OHLC CSVs in data/subnetOHLC.
+
+    Query params:
+      - scope: 'staked' (default) or 'all'
+      - timeframe: e.g., '1h' (default)
+      - res_hint: e.g., '1m' (default)
+      - top_n: integer (default 10)
+      - mode: 'gainers' (default), 'decliners', 'volatility', or 'all'
+      - netuids: optional comma-separated list of subnets to evaluate
+    """
+    try:
+        scope = (request.args.get('scope') or 'staked').strip().lower()
+        timeframe = (request.args.get('timeframe') or '1h').strip()
+        res_hint = (request.args.get('res_hint') or '1m').strip()
+        mode = (request.args.get('mode') or 'gainers').strip().lower()
+        try:
+            top_n = int(request.args.get('top_n') or '10')
+        except Exception:
+            top_n = 10
+        include_series = (request.args.get('include_series') or '0') in ('1','true','True')
+        try:
+            series_points = int(request.args.get('series_points') or '20')
+        except Exception:
+            series_points = 20
+
+        # Parse explicit netuids if provided
+        netuids_param = request.args.get('netuids') or ''
+        netuids = []
+        if netuids_param:
+            try:
+                netuids = [int(x) for x in netuids_param.replace(' ', '').split(',') if x]
+            except Exception:
+                netuids = []
+
+        # If scope=staked and no explicit netuids, derive from portfolio
+        if scope == 'staked' and not netuids:
+            try:
+                from tools.tools_stake_enhanced import get_portfolio_status as _get_portfolio
+                port = _get_portfolio.invoke({}) if hasattr(_get_portfolio, 'invoke') else _get_portfolio()
+                positions = (
+                    port.get('data', {})
+                    .get('portfolio', {})
+                    .get('positions', [])
+                    if isinstance(port, dict)
+                    else []
+                )
+                netuids = sorted({int(p.get('netuid')) for p in positions if p.get('netuid') is not None})
+            except Exception as e:
+                server_logger.warning(f"Could not derive staked netuids: {e}")
+                netuids = []
+
+        # Build payload for quick returns tool
+        payload = {
+            'timeframe': timeframe,
+            'res_hint': res_hint,
+            'top_n': top_n,
+            'mode': mode,
+        }
+        if netuids:
+            payload['netuids'] = netuids
+        if include_series:
+            payload['include_series'] = True
+            payload['series_points'] = series_points
+
+        # Execute tool
+        try:
+            from tools.tools_returns_quick import quick_returns_summary
+            result = quick_returns_summary.invoke(payload) if hasattr(quick_returns_summary, 'invoke') else quick_returns_summary(**payload)
+        except Exception as e:
+            server_logger.error(f"Error executing quick_returns_summary: {e}")
+            return jsonify({"success": False, "error": str(e)}), 500
+
+        return jsonify({
+            "success": bool(result.get('success', True)),
+            "params": {
+                "scope": scope,
+                "timeframe": timeframe,
+                "res_hint": res_hint,
+                "top_n": top_n,
+                "mode": mode,
+                "netuids": netuids,
+                "include_series": include_series,
+                "series_points": series_points,
+            },
+            "result": result,
+        })
+    except Exception as e:
+        server_logger.error(f"Error in returns summary endpoint: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route('/returns')
+def returns_page():
+    """Simple HTML page to explore /api/returns/summary.
+
+    Note: This is a lightweight helper UI. For production UX, use the React app.
+    """
+    try:
+        # Prefill from query params
+        scope = (request.args.get('scope') or 'staked').strip().lower()
+        timeframe = (request.args.get('timeframe') or '1h').strip()
+        res_hint = (request.args.get('res_hint') or '1m').strip()
+        mode = (request.args.get('mode') or 'all').strip().lower()
+        top_n = (request.args.get('top_n') or '10').strip()
+        netuids = (request.args.get('netuids') or '').strip()
+
+        html = f"""
+<!doctype html>
+<html lang='en'>
+<head>
+  <meta charset='utf-8' />
+  <meta name='viewport' content='width=device-width, initial-scale=1' />
+  <title>Quick Returns Summary</title>
+  <style>
+    body {{ font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, 'Helvetica Neue', Arial, 'Noto Sans', 'Apple Color Emoji', 'Segoe UI Emoji'; margin: 20px; }}
+    .row {{ display: flex; gap: 12px; flex-wrap: wrap; align-items: end; }}
+    label {{ display:block; font-size: 12px; color:#555; margin-bottom: 4px; }}
+    input, select {{ padding: 6px 8px; font-size: 14px; }}
+    button {{ padding: 8px 12px; font-size: 14px; cursor: pointer; }}
+    pre {{ background: #f6f8fa; padding: 12px; border-radius: 6px; max-height: 50vh; overflow:auto; }}
+    .section {{ margin-top: 18px; }}
+  </style>
+  <script>
+    async function fetchSummary() {{
+      const q = new URLSearchParams();
+      q.set('scope', document.getElementById('scope').value);
+      q.set('timeframe', document.getElementById('timeframe').value);
+      q.set('res_hint', document.getElementById('res_hint').value);
+      q.set('mode', document.getElementById('mode').value);
+      q.set('top_n', document.getElementById('top_n').value);
+      const netuids = document.getElementById('netuids').value.trim();
+      if (netuids) q.set('netuids', netuids);
+      const url = '/api/returns/summary?' + q.toString();
+      document.getElementById('apiLink').textContent = url;
+      document.getElementById('apiLink').href = url;
+      document.getElementById('output').textContent = 'Loading...';
+      try {{
+        const res = await fetch(url);
+        const data = await res.json();
+        document.getElementById('output').textContent = JSON.stringify(data, null, 2);
+        // Build a concise text summary if available
+        const msg = data?.result?.message || '';
+        document.getElementById('summary').textContent = msg;
+      }} catch (e) {{
+        document.getElementById('output').textContent = String(e);
+      }}
+    }}
+    function setPrefills() {{
+      document.getElementById('scope').value = '{scope}';
+      document.getElementById('timeframe').value = '{timeframe}';
+      document.getElementById('res_hint').value = '{res_hint}';
+      document.getElementById('mode').value = '{mode}';
+      document.getElementById('top_n').value = '{top_n}';
+      document.getElementById('netuids').value = '{netuids}';
+    }}
+    window.addEventListener('DOMContentLoaded', () => {{ setPrefills(); fetchSummary(); }});
+</script>
+</head>
+<body>
+  <h1>Quick Returns Summary</h1>
+  <div class='row'>
+    <div>
+      <label for='scope'>Scope</label>
+      <select id='scope'>
+        <option value='staked' selected>staked</option>
+        <option value='all'>all</option>
+      </select>
+    </div>
+    <div>
+      <label for='timeframe'>Timeframe</label>
+      <input id='timeframe' value='{timeframe}' />
+    </div>
+    <div>
+      <label for='res_hint'>Res Hint</label>
+      <input id='res_hint' value='{res_hint}' />
+    </div>
+    <div>
+      <label for='mode'>Mode</label>
+      <select id='mode'>
+        <option value='gainers'>gainers</option>
+        <option value='decliners'>decliners</option>
+        <option value='volatility'>volatility</option>
+        <option value='all'>all</option>
+      </select>
+    </div>
+    <div>
+      <label for='top_n'>Top N</label>
+      <input id='top_n' type='number' value='{top_n}' min='1' max='100' />
+    </div>
+    <div style='min-width:260px;'>
+      <label for='netuids'>Netuids (comma-separated)</label>
+      <input id='netuids' placeholder='e.g., 62,83,93' />
+    </div>
+    <div>
+      <button onclick='fetchSummary()'>Run</button>
+    </div>
+  </div>
+
+  <div class='section'>
+    <div>API: <a id='apiLink' href='/api/returns/summary?scope={scope}&timeframe={timeframe}&res_hint={res_hint}&mode={mode}&top_n={top_n}'>/api/returns/summary?scope={scope}&timeframe={timeframe}&res_hint={res_hint}&mode={mode}&top_n={top_n}</a></div>
+  </div>
+
+  <div class='section'>
+    <h3>Summary</h3>
+    <pre id='summary'></pre>
+  </div>
+  <div class='section'>
+    <h3>Raw JSON</h3>
+    <pre id='output'></pre>
+  </div>
+</body>
+</html>
+        """
+        return html
+    except Exception as e:
+        server_logger.error(f"Error serving returns page: {e}")
+        return "Error rendering page", 500
 
 # ------------------------
 # Service status endpoints
@@ -511,6 +838,124 @@ def api_ohlc_minute_status():
         return jsonify({"success": True, "service": ohlc_service.status()})
     except Exception as e:
         server_logger.error(f"Error getting OHLCMinuteService status: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/services/price-alert/status')
+def api_price_alert_status():
+    try:
+        if 'price_alert_service' not in globals() or price_alert_service is None:
+            return jsonify({"running": False, "error": "Service not initialized"}), 503
+        return jsonify({"success": True, "service": price_alert_service.status()})
+    except Exception as e:
+        server_logger.error(f"Error getting PriceAlertService status: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/services/all-subnet-alert/status')
+def api_all_subnet_alert_status():
+    try:
+        if 'all_subnet_alert_service' not in globals() or all_subnet_alert_service is None:
+            return jsonify({"running": False, "error": "Service not initialized"}), 503
+        return jsonify({"success": True, "service": all_subnet_alert_service.status()})
+    except Exception as e:
+        server_logger.error(f"Error getting AllSubnetsAlertService status: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/services/all-subnet-alert/run-now', methods=['POST'])
+def api_all_subnet_alert_run_now():
+    try:
+        if 'all_subnet_alert_service' not in globals() or all_subnet_alert_service is None:
+            return jsonify({"success": False, "error": "Service not initialized"}), 503
+        result = all_subnet_alert_service.run_cycle_now()
+        return jsonify(result)
+    except Exception as e:
+        server_logger.error(f"Error triggering AllSubnetsAlertService: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+# ------------------------
+# Alert rules REST
+# ------------------------
+
+@app.route('/api/alerts/rules', methods=['GET', 'POST'])
+def api_alert_rules():
+    try:
+        if request.method == 'GET':
+            active_only = True if str(request.args.get('active_only','1')).strip() in ('1','true','True') else False
+            res = list_alert_rules.invoke({"active_only": active_only}) if hasattr(list_alert_rules,'invoke') else list_alert_rules(active_only=active_only)
+            return jsonify(res)
+        data = request.get_json(force=True) or {}
+        # Allow convenience creators
+        if data.get('preset') == 'price_change':
+            res = create_price_change_alert.invoke(data) if hasattr(create_price_change_alert,'invoke') else create_price_change_alert(**data)
+            return jsonify(res), (200 if res.get('success') else 400)
+        if data.get('preset') == 'volume_spike':
+            res = create_volume_spike_alert.invoke(data) if hasattr(create_volume_spike_alert,'invoke') else create_volume_spike_alert(**data)
+            return jsonify(res), (200 if res.get('success') else 400)
+        # Raw create
+        res = create_alert_rule.invoke(data) if hasattr(create_alert_rule,'invoke') else create_alert_rule(**data)
+        return jsonify(res), (200 if res.get('success') else 400)
+    except Exception as e:
+        server_logger.error(f"Error in alert rules endpoint: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/alerts/rules/<rule_id>', methods=['PATCH', 'DELETE'])
+def api_alert_rule_modify(rule_id: str):
+    try:
+        if request.method == 'PATCH':
+            data = request.get_json(force=True) or {}
+            res = update_alert_rule.invoke({"rule_id": rule_id, **data}) if hasattr(update_alert_rule,'invoke') else update_alert_rule(rule_id=rule_id, **data)
+            return jsonify(res), (200 if res.get('success') else 400)
+        # DELETE
+        res = delete_alert_rule.invoke({"rule_id": rule_id}) if hasattr(delete_alert_rule,'invoke') else delete_alert_rule(rule_id)
+        return jsonify(res), (200 if res.get('success') else 400)
+    except Exception as e:
+        server_logger.error(f"Error modifying alert rule {rule_id}: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/alerts/recent', methods=['GET'])
+def api_alerts_recent():
+    try:
+        hours = int(str(request.args.get('hours','24')).split()[0])
+        res = get_recent_alerts.invoke({"hours": hours}) if hasattr(get_recent_alerts,'invoke') else get_recent_alerts(hours=hours)
+        return jsonify(res)
+    except Exception as e:
+        server_logger.error(f"Error getting recent alerts: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/services/price-alert/run-now', methods=['POST'])
+def api_price_alert_run_now():
+    try:
+        if 'price_alert_service' not in globals() or price_alert_service is None:
+            return jsonify({"success": False, "error": "Service not initialized"}), 503
+        result = price_alert_service.run_cycle_now()
+        return jsonify(result)
+    except Exception as e:
+        server_logger.error(f"Error triggering PriceAlertService: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/services/price-alert/config', methods=['GET', 'POST'])
+def api_price_alert_config():
+    try:
+        if 'price_alert_service' not in globals() or price_alert_service is None:
+            return jsonify({"success": False, "error": "Service not initialized"}), 503
+        if request.method == 'GET':
+            cfg = price_alert_service.get_config()
+            server_logger.info(f"PriceAlertService GET config: {cfg}")
+            return jsonify({"success": True, "config": cfg})
+        data = request.get_json(force=True) or {}
+        server_logger.info(f"PriceAlertService UPDATE config request: {data}")
+        result = price_alert_service.update_config(data)
+        server_logger.info(f"PriceAlertService UPDATE config result: {result}")
+        return jsonify(result), (200 if result.get('success') else 400)
+    except Exception as e:
+        server_logger.error(f"Error in price alert config endpoint: {e}")
         return jsonify({"success": False, "error": str(e)}), 500
 
 
@@ -948,11 +1393,23 @@ def get_specific_agent_info(agent_name: str):
             }), 404
         
         # Add additional agent-specific details
+        # Provide a practical list of invokable commands per agent for UI/Discord autocompletes
+        default_commands = {
+            'analysis_agent': ['quick_returns_summary', 'describe_dataset', 'analyze_performance'],
+            'data_loader_agent': ['list_data_folder_contents', 'load_file_data', 'combine_subnet_histories', 'ohlc_backfill_preset_tool', 'ohlc_backfill_tool'],
+            'strategy_agent': ['generate_strategy', 'update_strategy_params', 'save_strategy', 'load_strategy', 'execute_investment_strategy'],
+            'subnet_data_agent': ['export_subnet', 'export_subnet_data', 'get_live_data', 'ohlc_run_now_tool'],
+            'decision_agent': ['create_execution_plan'],
+            'database_agent': ['list_available_databases', 'inspect_database', 'query_database', 'export_table_to_csv', 'import_csv_to_database'],
+            'stake_agent': ['get_portfolio_status', 'get_portfolio_status_with_risk_metrics', 'validate_batch_risk_limits', 'auto_rebalance_portfolio_dry_run'],
+            'alert_agent': ['quick_returns_summary', 'alert_format_embed']
+        }
+
         enhanced_info = {
             **agent_info,
             "status": "active" if orchestrator_ready else "inactive",
             "last_updated": datetime.now().isoformat(),
-            "available_commands": agent_info.get("capabilities", []),
+            "available_commands": default_commands.get(agent_name, agent_info.get("capabilities", [])),
             "complexity": "complex" if agent_name in ["analysis_agent", "strategy_agent", "decision_agent", "stake_agent"] else "simple"
         }
         
@@ -1731,8 +2188,20 @@ def handle_stop_stream_request(data):
 # Error handlers
 @app.errorhandler(404)
 def not_found(error):
-    """Serve React app for client-side routing"""
-    return send_from_directory(app.static_folder, 'index.html')
+    """Serve React app for client-side routing; avoid 500 on missing static."""
+    try:
+        # Special-case favicon to avoid noisy 500s when no static assets exist
+        from flask import request
+        if request.path.endswith("/favicon.ico"):
+            # Empty 204 keeps logs clean when no favicon is provided
+            return ("", 204)
+
+        if app.static_folder:
+            return send_from_directory(app.static_folder, 'index.html')
+    except Exception:
+        pass
+    from flask import jsonify
+    return jsonify({"error": "Not Found"}), 404
 
 @app.errorhandler(500)
 def internal_error(error):
