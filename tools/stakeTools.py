@@ -9,7 +9,7 @@ from typing import List, Optional, Dict, Any, Tuple
 from logs.logger import log_command_execution
 
 # Get the btcli path from the virtual environment
-BTCLI_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), '.secondEnv', 'bin', 'btcli')
+BTCLI_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), '.venv', 'bin', 'btcli')
 
 
 def _run_interactive(cmd: List[str]) -> int:
@@ -27,11 +27,11 @@ def _run_interactive(cmd: List[str]) -> int:
     import os
     
     logger.info(f"Executing interactive command: {' '.join(cmd)}")
-    btcli_password = os.getenv('BTCLI_PASSWORD')
+    btcli_password = os.getenv('TAO_WALLET_PASSWORD')
     if btcli_password:
-        logger.info("BTCLI_PASSWORD available for interactive prompts")
+        logger.info("TAO_WALLET_PASSWORD available for interactive prompts")
     else:
-        logger.warning("No BTCLI_PASSWORD - user will need to enter password manually")
+        logger.warning("No TAO_WALLET_PASSWORD - user will need to enter password manually")
     
     try:
         proc = subprocess.run(cmd)
@@ -58,32 +58,123 @@ def _run_capture(cmd: List[str]) -> Tuple[int, str, str]:
     # Enhanced logging before execution
     from logs.logger import logger
     logger.info(f"Executing command: {' '.join(cmd)}")
-    if btcli_password:
-        logger.info("BTCLI_PASSWORD found in environment - will use expect script")
+    
+    # Check if this is an operation that needs password or interactive input
+    # Note: Commands without explicit wallet parameters may require interactive input
+    cmd_str = ' '.join(cmd)
+    has_wallet_param = ('--wallet_name' in cmd_str or '--wallet.name' in cmd_str)
+    
+    is_interactive_operation = (
+        # Staking operations that modify state always need password
+        any(keyword in cmd_str for keyword in ['stake add', 'stake remove', 'stake transfer', 'stake move']) or
+        # Wallet balance without explicit wallet name needs interaction
+        ('wallet balance' in cmd_str and not has_wallet_param) or
+        # Stake list without explicit wallet name needs interaction
+        ('stake list' in cmd_str and not has_wallet_param)
+    )
+    
+    if is_interactive_operation:
+        if btcli_password:
+            logger.info("BTCLI_PASSWORD found - will use expect script for interactive operation")
+        else:
+            logger.warning("No BTCLI_PASSWORD in environment - interactive command may hang on password prompt")
     else:
-        logger.warning("No BTCLI_PASSWORD in environment - command may hang on password prompt")
+        logger.info("Non-interactive command - will execute directly without expect script")
     
     try:
-        # If this is a stake command and we have a password, use expect
-        if btcli_password and any(keyword in ' '.join(cmd) for keyword in ['stake add', 'stake remove', 'stake transfer', 'stake move']):
-            logger.info("Using expect script for automated interaction")
+        # Use expect script ONLY for operations that need password or interactive input
+        if btcli_password and is_interactive_operation:
+            logger.info("Using expect script for automated password handling")
             
-            # Create expect script
+            # Create expect script with detailed logging and better pattern matching
             expect_script = f'''#!/usr/bin/expect -f
+log_user 1
 set timeout 120
+puts "Starting expect script for command: {' '.join(cmd)}"
 spawn {' '.join(cmd)}
 expect {{
     "Would you like to continue*" {{
+        puts "Detected continue prompt, sending y"
         send "y\\r"
         exp_continue
     }}
     "*assword*" {{
+        puts "Detected password prompt (assword), sending password"
         send "{btcli_password}\\r"
         exp_continue
     }}
-    eof
+    "*Enter password*" {{
+        puts "Detected password prompt (Enter password), sending password"
+        send "{btcli_password}\\r"
+        exp_continue
+    }}
+    "Password:" {{
+        puts "Detected password prompt (Password:), sending password"
+        send "{btcli_password}\\r"
+        exp_continue
+    }}
+    "*Enter your password*" {{
+        puts "Detected password prompt (Enter your password), sending password"
+        send "{btcli_password}\\r"
+        exp_continue
+    }}
+    "*wallet password*" {{
+        puts "Detected wallet password prompt, sending password"
+        send "{btcli_password}\\r"
+        exp_continue
+    }}
+    "*coldkey password*" {{
+        puts "Detected coldkey password prompt, sending password"
+        send "{btcli_password}\\r"
+        exp_continue
+    }}
+    "*hotkey password*" {{
+        puts "Detected hotkey password prompt, sending password"
+        send "{btcli_password}\\r"
+        exp_continue
+    }}
+    "Enter password for*" {{
+        puts "Detected 'Enter password for' prompt, sending password"
+        send "{btcli_password}\\r"
+        exp_continue
+    }}
+    "*Please enter*password*" {{
+        puts "Detected 'Please enter password' prompt, sending password"
+        send "{btcli_password}\\r"
+        exp_continue
+    }}
+    "*Wallet password*" {{
+        puts "Detected 'Wallet password' prompt, sending password"
+        send "{btcli_password}\\r"
+        exp_continue
+    }}
+    "*wallet name*" {{
+        puts "Detected wallet name prompt, sending default wallet name"
+        send "\\r"
+        exp_continue
+    }}
+    "*coldkey ss58 addresses*" {{
+        puts "Detected coldkey addresses prompt, sending default"
+        send "\\r"
+        exp_continue
+    }}
+    "*Enter the*wallet*" {{
+        puts "Detected wallet selection prompt, sending default"
+        send "\\r"
+        exp_continue
+    }}
+    timeout {{
+        puts "Timeout after 120 seconds waiting for command completion"
+        puts "Last output received:"
+        puts $expect_out(buffer)
+        exit 1
+    }}
+    eof {{
+        puts "Command completed normally"
+    }}
 }}
 catch wait result
+puts "Command exit code: [lindex $result 3]"
 exit [lindex $result 3]
 '''
             
@@ -96,13 +187,30 @@ exit [lindex $result 3]
             try:
                 # Make script executable and run it
                 os.chmod(expect_file, 0o755)
+                logger.info(f"Running expect script: {expect_file}")
+                logger.info(f"Expect script content preview: spawn {' '.join(cmd)}")
+                
                 proc = subprocess.run(['expect', expect_file], capture_output=True, text=True, timeout=120)
                 returncode = proc.returncode
                 stdout = proc.stdout
                 stderr = proc.stderr
+                
+                logger.info(f"Expect script completed with return code: {returncode}")
+                logger.info(f"Expect script stdout length: {len(stdout)} chars")
+                logger.info(f"Expect script stderr length: {len(stderr)} chars")
+                
+                if stdout:
+                    logger.info(f"Expect script stdout preview: {stdout[:200]}...")
+                if stderr:
+                    logger.warning(f"Expect script stderr: {stderr}")
+                    
             finally:
                 # Clean up temporary file
-                os.unlink(expect_file)
+                try:
+                    os.unlink(expect_file)
+                    logger.debug(f"Cleaned up expect script file: {expect_file}")
+                except Exception as e:
+                    logger.warning(f"Failed to clean up expect script file: {e}")
         else:
             # Fall back to regular subprocess for non-interactive commands
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
@@ -113,20 +221,24 @@ exit [lindex $result 3]
         execution_time = time.time() - start_time
         
         # Enhanced logging after execution
-        logger.info(f"Command completed with return code: {returncode}")
-        if stdout:
-            logger.debug(f"STDOUT: {stdout[:500]}...")  # Log first 500 chars
-        if stderr:
-            logger.warning(f"STDERR: {stderr[:500]}...")
+        logger.info(f"Command execution completed in {execution_time:.2f}s")
+        logger.info(f"Final return code: {returncode}")
+        logger.info(f"Final stdout length: {len(stdout)} chars")
+        logger.info(f"Final stderr length: {len(stderr)} chars")
         
-        # Log the command execution
-        log_command_execution(
-            command=cmd,
-            returncode=returncode,
-            stdout=stdout,
-            stderr=stderr,
-            execution_time=execution_time
-        )
+        # Log command success/failure
+        if returncode == 0:
+            logger.info(f"Command succeeded: {' '.join(cmd)}")
+        else:
+            logger.error(f"Command failed: {' '.join(cmd)} (exit code: {returncode})")
+            if stderr:
+                logger.error(f"STDERR: {stderr}")
+        
+        # Log output preview for debugging
+        if stdout and len(stdout) > 0:
+            logger.debug(f"STDOUT preview: {stdout[:500]}...")
+        if stderr and len(stderr) > 0:
+            logger.debug(f"STDERR preview: {stderr[:500]}...")
         
         return returncode, stdout, stderr
     except subprocess.TimeoutExpired:
@@ -241,36 +353,45 @@ def wallet_balance(wallet_name: Optional[str] = None) -> int:
 
 def wallet_balance_json(wallet_name: Optional[str] = None) -> Dict[str, Any]:
     """
-    Return parsed balance info as a dict. Parses the main table into records and
-    extracts totals when present.
+    Return parsed balance info as a dict using JSON output from btcli.
     """
-    cmd = ["btcli", "wallet", "balance"]
+    cmd = ["btcli", "wallet", "balance", "--json-output"]
     if wallet_name:
-        cmd += ["--wallet_name", wallet_name]
+        cmd += ["--wallet.name", wallet_name]
     code, out, err = _run_capture(cmd)
     if code != 0:
         raise RuntimeError(err or out or f"wallet balance failed: {code}")
 
-    tbl = _parse_table(out)
-    rows = _map_table_to_dicts(tbl)
-
-    # Try to extract totals line (heuristic)
-    total_line = None
-    for ln in out.splitlines()[::-1]:
-        if ln.lower().strip().startswith("total balance"):
-            total_line = ln
-            break
-    totals: Dict[str, Any] = {}
-    if total_line:
-        # Expect something like: Total Balance τ 54.6699 τ 4.3658 τ 59.0357
-        nums = re.findall(r"[-+]?\d[\d,]*\.?\d*", total_line)
-        if len(nums) >= 3:
+    # Parse JSON output
+    try:
+        import json
+        balance_data = json.loads(out.strip())
+        
+        # Convert to expected format for compatibility
+        rows = []
+        if "balances" in balance_data:
+            for wallet, data in balance_data["balances"].items():
+                rows.append({
+                    "wallet": wallet,
+                    "coldkey": data.get("coldkey", ""),
+                    "free_tao": data.get("free", 0.0),
+                    "staked_tao": data.get("staked", 0.0), 
+                    "total_tao": data.get("total", 0.0)
+                })
+        
+        # Extract totals
+        totals = {}
+        if "totals" in balance_data:
             totals = {
-                "free": _to_float(nums[0]),
-                "staked": _to_float(nums[1]),
-                "total": _to_float(nums[2]),
+                "free_tao": balance_data["totals"].get("free", 0.0),
+                "staked_tao": balance_data["totals"].get("staked", 0.0),
+                "total_tao": balance_data["totals"].get("total", 0.0)
             }
-    return {"rows": rows, "headers": tbl.get("headers", []), "totals": totals}
+        
+        return {"rows": rows, "totals": totals}
+        
+    except json.JSONDecodeError as e:
+        raise RuntimeError(f"Failed to parse wallet balance JSON: {e}")
 
 
 def config_set() -> int:
@@ -462,14 +583,31 @@ def stake_add_exec(
         base += ["--wallet.hotkey", wallet_hotkey]
     if dest_hotkey:
         base += ["--hotkey", dest_hotkey]
-    # Don't add --yes flag, let stdin handle confirmation
-    # if auto_confirm:
-    #     base += ["--yes"]
+    # Add --yes flag for non-interactive execution
+    if auto_confirm:
+        base += ["--yes"]
     if extra_args:
         base += list(extra_args)
 
     code, out, err = _run_capture(base)
-    return {"returncode": code, "stdout": out, "stderr": err}
+    
+    # Check for safety blocks or other failures in output
+    result = {"returncode": code, "stdout": out, "stderr": err}
+    
+    # Parse output to detect actual staking failures
+    if code == 0 and out:
+        # Check for safety-related blocks
+        if "Safe staking: disabled" in out or "staking disabled" in out.lower():
+            result["returncode"] = 1  # Mark as failed
+            result["stderr"] = "Staking blocked by safety checks. Use --unsafe flag or disable safe staking."
+        elif "insufficient" in out.lower() and "balance" in out.lower():
+            result["returncode"] = 1
+            result["stderr"] = "Insufficient balance for staking operation."
+        elif "error" in out.lower() or "failed" in out.lower():
+            result["returncode"] = 1
+            result["stderr"] = f"Staking operation failed: {out.strip()}"
+    
+    return result
 
 
 def stake_remove_exec(
@@ -531,7 +669,9 @@ def stake_remove_exec(
         base += ["--wallet.hotkey", wallet_hotkey]
     if dest_hotkey:
         base += ["--hotkey-ss58-address", dest_hotkey]
-    # Don't add --yes flag, let expect handle confirmation
+    # Add --yes flag for non-interactive execution
+    if auto_confirm:
+        base += ["--yes"]
     if extra_args:
         base += list(extra_args)
 

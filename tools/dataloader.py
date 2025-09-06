@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Iterable, Sequence
+import time
 
 import pandas as pd
+from logs.logger import data_loader_logger, log_file_discovery, log_data_combination
 
 
 # -----------------------------
@@ -19,14 +21,27 @@ def load_csv(
     """
     Generic CSV loader with optional date parsing and index setting.
     """
+    start_time = time.time()
     p = Path(path)
+    
+    data_loader_logger.debug(f"Loading CSV: {p}")
+    
     if not p.exists():
+        data_loader_logger.error(f"CSV file not found: {p}")
         raise FileNotFoundError(f"CSV not found: {p}")
 
-    df = pd.read_csv(p, parse_dates=parse_date_cols or [], **read_csv_kwargs)
-    if index_col and index_col in df.columns:
-        df.set_index(index_col, inplace=True)
-    return df
+    try:
+        df = pd.read_csv(p, parse_dates=parse_date_cols or [], **read_csv_kwargs)
+        if index_col and index_col in df.columns:
+            df.set_index(index_col, inplace=True)
+        
+        load_time = time.time() - start_time
+        data_loader_logger.info(f"Successfully loaded CSV: {p.name} ({len(df)} rows, {len(df.columns)} columns) in {load_time:.2f}s")
+        return df
+        
+    except Exception as e:
+        data_loader_logger.error(f"Failed to load CSV {p}: {str(e)}")
+        raise
 
 
 # -----------------------------
@@ -35,13 +50,35 @@ def load_csv(
 def get_subnet_history_df(
     subnet: int,
     base_dir: str | Path = "data",
-    subdir: str = "subnetPoolHist",
+    subdir: str = "subnetPoolHistPaged",
     filename: str | None = None,
 ) -> pd.DataFrame:
     """
     Load pool history for a single subnet.
+    If filename not provided, searches for files matching pattern 'subnet_{id}_pool_history_*.csv'.
     """
-    file = filename or f"{subnet}.csv"
+    data_loader_logger.info(f"Loading subnet {subnet} history data")
+    
+    if filename:
+        file = filename
+        data_loader_logger.debug(f"Using specified filename: {filename}")
+    else:
+        # Find the most recent file for this subnet
+        folder = Path(base_dir) / subdir
+        pattern = f"subnet_{subnet}_pool_history_*.csv"
+        matching_files = list(folder.glob(pattern))
+        
+        data_loader_logger.debug(f"Searching for pattern '{pattern}' in {folder}")
+        data_loader_logger.debug(f"Found {len(matching_files)} matching files")
+        
+        if not matching_files:
+            data_loader_logger.error(f"No history file found for subnet {subnet} in {folder}")
+            raise FileNotFoundError(f"No history file found for subnet {subnet} in {folder}")
+        
+        # Use the most recent file (sorted by name, which includes timestamp)
+        file = sorted(matching_files)[-1].name
+        data_loader_logger.info(f"Selected file: {file} for subnet {subnet}")
+    
     path = Path(base_dir) / subdir / file
     return load_csv(path, parse_date_cols=["timestamp_iso"], index_col="timestamp_iso")
 
@@ -49,20 +86,52 @@ def get_subnet_history_df(
 def get_all_subnet_histories(
     subnets: Sequence[int],
     base_dir: str | Path = "data",
-    subdir: str = "subnetPoolHist",
+    subdir: str = "subnetPoolHistPaged",
 ) -> pd.DataFrame:
     """
     Load and concat pool history for multiple subnets.
     Adds a 'subnet_id' column for clarity.
     """
+    start_time = time.time()
+    data_loader_logger.info(f"Loading history data for {len(subnets)} subnets: {list(subnets)}")
+    
     dfs: list[pd.DataFrame] = []
+    source_files = []
+    
     for s in subnets:
-        df = get_subnet_history_df(s, base_dir=base_dir, subdir=subdir).copy()
-        df["subnet_id"] = s
-        dfs.append(df)
+        try:
+            df = get_subnet_history_df(s, base_dir=base_dir, subdir=subdir).copy()
+            df["subnet_id"] = s
+            dfs.append(df)
+            
+            # Track source file for logging
+            folder = Path(base_dir) / subdir
+            pattern = f"subnet_{s}_pool_history_*.csv"
+            matching_files = list(folder.glob(pattern))
+            if matching_files:
+                source_files.append(sorted(matching_files)[-1].name)
+                
+        except Exception as e:
+            data_loader_logger.warning(f"Failed to load subnet {s}: {str(e)}")
+    
     if not dfs:
+        data_loader_logger.error("No subnet data could be loaded")
         return pd.DataFrame()
-    return pd.concat(dfs).sort_index()
+    
+    combined_df = pd.concat(dfs, ignore_index=False)
+    load_time = time.time() - start_time
+    
+    log_data_combination(
+        operation="get_all_subnet_histories",
+        subnet_ids=list(subnets),
+        output_file="memory_dataframe",
+        rows_combined=len(combined_df),
+        source_files=source_files,
+        success=True
+    )
+    
+    data_loader_logger.info(f"Combined {len(dfs)} subnet histories ({len(combined_df)} total rows) in {load_time:.2f}s")
+    return combined_df
 
 
 # -----------------------------
@@ -157,21 +226,42 @@ def get_tao_ohlc_df(
 # -----------------------------
 def list_available_subnet_history_files(
     base_dir: str | Path = "data",
-    subdir: str = "subnetPoolHist",
+    subdir: str = "subnetPoolHistPaged",
 ) -> list[int]:
     """
-    Discover subnet IDs that have a history CSV in data/subnetPoolHist.
+    Discover subnet IDs that have a history CSV in data/subnetPoolHistPaged.
+    Handles files like 'subnet_82_pool_history_20240903_1404.csv'.
     """
     folder = Path(base_dir) / subdir
+    data_loader_logger.debug(f"Scanning directory: {folder}")
+    
     if not folder.exists():
+        data_loader_logger.warning(f"Directory does not exist: {folder}")
         return []
+    
     out: list[int] = []
-    for p in folder.glob("*.csv"):
+    files_found = []
+    
+    for p in folder.glob("subnet_*_pool_history_*.csv"):
+        files_found.append(p.name)
         try:
-            out.append(int(p.stem))
-        except ValueError:
-            pass
-    return sorted(out)
+            # Extract subnet ID from filename like 'subnet_82_pool_history_20240903_1404.csv'
+            parts = p.stem.split('_')
+            if len(parts) >= 2 and parts[0] == 'subnet':
+                subnet_id = int(parts[1])
+                out.append(subnet_id)
+        except (ValueError, IndexError):
+            data_loader_logger.warning(f"Could not parse subnet ID from filename: {p.name}")
+    
+    unique_subnets = sorted(list(set(out)))
+    log_file_discovery(
+        directory=str(folder),
+        files_found=files_found,
+        subnet_ids=unique_subnets,
+        operation="list_available_subnet_history_files"
+    )
+    
+    return unique_subnets
 
 
 def list_available_subnet_ohlc_files(

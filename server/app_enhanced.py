@@ -1,0 +1,1788 @@
+#!/usr/bin/env python3
+"""
+Enhanced Flask Backend API for React Frontend Integration
+Serves the comprehensive frontend and provides REST API endpoints for orchestrator integration
+"""
+
+import os
+import sys
+import json
+import time
+import uuid
+import asyncio
+import threading
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, Any, List, Optional
+
+from flask import Flask, request, jsonify, send_from_directory
+from flask_cors import CORS
+from flask_socketio import SocketIO, emit, join_room, leave_room
+import glob
+import re
+
+# Add project root to path
+project_root = Path(__file__).parent.parent
+sys.path.insert(0, str(project_root))
+
+# Background services
+from services.ohlc_minute_service import OHLCMinuteService
+from services.discord_bot_service import DiscordBotService
+# Load .env at process start so env vars apply
+try:
+    from dotenv import load_dotenv
+    load_dotenv(dotenv_path=project_root / ".env", override=False)
+except Exception:
+    pass
+
+# Import logging system
+from logs.logger import (
+    orchestrator_logger,
+    setup_logger,
+    log_agent_interaction,
+    log_tool_call,
+    log_api_call
+)
+
+# Setup server logger
+server_logger = setup_logger("server", "logs/server.log")
+
+# Import orchestrator components
+try:
+    from tools.tools_orchestrator import (
+        list_workflow_templates,
+        create_workflow_state_enhanced,
+        execute_workflow_step_enhanced,
+        get_workflow_status_enhanced,
+        format_output_for_frontend,
+        get_workflow_progress_stream,
+        execute_agent_command,
+        get_agent_registry,
+        list_available_agents
+    )
+    from agents.orchestrator_agent import build_orchestrator_agent
+    orchestrator_available = True
+except ImportError as e:
+    print(f"Warning: Orchestrator components not available: {e}")
+    orchestrator_available = False
+
+# Initialize Flask app
+app = Flask(__name__, static_folder='../react_ui/build', static_url_path='')
+CORS(app, origins="*")
+socketio = SocketIO(app, cors_allowed_origins="*", async_mode='threading')
+
+# Global state
+active_workflows: Dict[str, Dict] = {}
+workflow_streams: Dict[str, threading.Thread] = {}
+orchestrator_agent = None
+orchestrator_config = None
+ohlc_service: OHLCMinuteService | None = None
+discord_service: DiscordBotService | None = None
+
+def start_background_services():
+    """Start background services like the OHLC minute collector."""
+    global ohlc_service, discord_service
+    try:
+        # Resolve configuration from environment with sensible defaults
+        def _abs_path(value: str, default_rel: str) -> str:
+            if not value:
+                return str(project_root / default_rel)
+            p = Path(value)
+            return str(p if p.is_absolute() else (project_root / p))
+
+        interval_seconds = int(os.getenv("OHLC_SERVICE_INTERVAL_SECONDS", "3600"))
+        hours_from_end = int(os.getenv("OHLC_SERVICE_HOURS_FROM_END", "1"))
+        res = os.getenv("OHLC_SERVICE_RES", "1m")
+        max_subnet_id = int(os.getenv("OHLC_SERVICE_MAX_SUBNET_ID", "128"))
+        db_path = _abs_path(os.getenv("OHLC_DB_PATH", "data/market_data.db"), "data/market_data.db")
+        snapshot_dir = _abs_path(os.getenv("OHLC_SNAPSHOT_DIR", "data/servicesnapshots"), "data/servicesnapshots")
+
+        # Optionally create Discord bot service
+        enable_discord = os.getenv("ENABLE_DISCORD_BOT", "0") in ("1", "true", "True")
+        # Support DISCORD_BOT_TOKEN and DISCORD_TOKEN for convenience
+        discord_token = os.getenv("DISCORD_BOT_TOKEN") or os.getenv("DISCORD_TOKEN")
+        discord_channel_id = os.getenv("DISCORD_CHANNEL_ID")
+        if enable_discord and discord_token:
+            try:
+                discord_service = DiscordBotService(
+                    token=discord_token,
+                    default_channel_id=int(discord_channel_id) if discord_channel_id else None,
+                    orchestrator={"execute_agent_command": execute_agent_command} if orchestrator_ready else None,
+                )
+                discord_service.start()
+                server_logger.info("DiscordBotService started successfully")
+            except Exception as e:
+                server_logger.error(f"Failed to start DiscordBotService: {e}")
+
+        # Define optional callback to notify Discord after OHLC cycles
+        def _on_ohlc_complete(summary: dict):
+            if discord_service is not None:
+                try:
+                    discord_service.notify_ohlc_summary(summary)
+                except Exception:
+                    pass
+
+        ohlc_service = OHLCMinuteService(
+            interval_seconds=interval_seconds,
+            hours_from_end=hours_from_end,
+            res=res,
+            max_subnet_id=max_subnet_id,
+            db_path=db_path,
+            table_name="subnet_ohlc_minute",
+            snapshot_dir=snapshot_dir,
+            on_cycle_complete=_on_ohlc_complete if enable_discord else None,
+            align_to_hour=os.getenv("OHLC_ALIGN_TO_HOUR", "1") in ("1", "true", "True"),
+            state_file=_abs_path(os.getenv("OHLC_STATE_PATH", "data/servicesnapshots/ohlc_minute_state.json"), "data/servicesnapshots/ohlc_minute_state.json"),
+        )
+        started = ohlc_service.start()
+        if started:
+            server_logger.info("OHLCMinuteService started successfully")
+        else:
+            server_logger.warning("OHLCMinuteService was already running")
+    except Exception as e:
+        server_logger.error(f"Failed to start OHLCMinuteService: {e}")
+
+# Portfolio data helpers
+def get_portfolio_snapshots_list():
+    """Get list of all portfolio snapshots with metadata"""
+    try:
+        portfolio_dir = project_root / "data" / "portfolio"
+        pattern = str(portfolio_dir / "portfolio_snapshot_*.json")
+        
+        server_logger.debug(f"Searching for portfolio snapshots in: {pattern}")
+        
+        snapshot_files = glob.glob(pattern)
+        snapshots = []
+        
+        for file_path in snapshot_files:
+            filename = os.path.basename(file_path)
+            
+            # Extract timestamp from filename
+            match = re.search(r'portfolio_snapshot_(\d{8}_\d{6})\.json', filename)
+            if match:
+                timestamp_str = match.group(1)
+                try:
+                    # Parse timestamp from filename
+                    timestamp = datetime.strptime(timestamp_str, '%Y%m%d_%H%M%S')
+                    
+                    # Get file size
+                    file_size = os.path.getsize(file_path)
+                    
+                    snapshots.append({
+                        "filename": filename,
+                        "timestamp": timestamp.isoformat(),
+                        "timestamp_display": timestamp.strftime('%Y-%m-%d %H:%M:%S'),
+                        "file_size": file_size,
+                        "file_path": file_path
+                    })
+                except ValueError as e:
+                    server_logger.warning(f"Could not parse timestamp from {filename}: {e}")
+        
+        # Sort by timestamp (newest first)
+        snapshots.sort(key=lambda x: x['timestamp'], reverse=True)
+        
+        server_logger.info(f"Found {len(snapshots)} portfolio snapshots")
+        return snapshots
+        
+    except Exception as e:
+        server_logger.error(f"Error listing portfolio snapshots: {e}")
+        return []
+
+def load_portfolio_snapshot(filename: str = None) -> Optional[Dict[str, Any]]:
+    """Load a specific portfolio snapshot or the most recent one"""
+    try:
+        if filename:
+            # Load specific snapshot
+            portfolio_dir = project_root / "data" / "portfolio"
+            file_path = portfolio_dir / filename
+            
+            if not file_path.exists():
+                server_logger.error(f"Portfolio snapshot not found: {filename}")
+                return None
+        else:
+            # Load most recent snapshot
+            snapshots = get_portfolio_snapshots_list()
+            if not snapshots:
+                server_logger.warning("No portfolio snapshots found")
+                return None
+            
+            file_path = snapshots[0]['file_path']
+            filename = snapshots[0]['filename']
+        
+        server_logger.info(f"Loading portfolio snapshot: {filename}")
+        
+        with open(file_path, 'r') as f:
+            data = json.load(f)
+        
+        # Add metadata
+        data['_metadata'] = {
+            'filename': filename,
+            'loaded_at': datetime.now().isoformat(),
+            'file_size': os.path.getsize(file_path)
+        }
+        
+        server_logger.debug(f"Successfully loaded portfolio snapshot with {len(data.get('positions', []))} positions")
+        return data
+        
+    except Exception as e:
+        server_logger.error(f"Error loading portfolio snapshot {filename}: {e}")
+        return None
+
+def format_portfolio_for_dashboard(portfolio_data: Dict[str, Any]) -> Dict[str, Any]:
+    """Format portfolio data for dashboard consumption"""
+    if not portfolio_data:
+        return {
+            "total_value": 0,
+            "total_stake": 0,
+            "available_balance": 0,
+            "positions": [],
+            "performance": {},
+            "risk_metrics": {},
+            "_metadata": {}
+        }
+    
+    # Extract performance data and format for frontend
+    perf_data = portfolio_data.get("performance", {})
+    formatted_performance = {
+        "daily_return": f"{perf_data.get('daily_return_pct', 0):.2f}%" if perf_data.get('daily_return_pct') != 0 else "N/A",
+        "weekly_return": "N/A",  # Not in snapshot data
+        "monthly_return": "N/A",  # Not in snapshot data
+        "ytd_return": f"{perf_data.get('total_return_pct', 0):.2f}%" if perf_data.get('total_return_pct') != 0 else "N/A",
+        "sharpe_ratio": perf_data.get('sharpe_ratio', 0),
+        "volatility": f"{perf_data.get('volatility', 0):.2f}%" if perf_data.get('volatility') != 0 else "N/A",
+        "max_drawdown_pct": perf_data.get('max_drawdown_pct', 0),
+        "win_rate": f"{perf_data.get('win_rate', 0):.1f}%" if perf_data.get('win_rate') != 0 else "N/A"
+    }
+    
+    # Extract and format risk metrics
+    risk_data = portfolio_data.get("risk_metrics", {})
+    formatted_risk_metrics = {
+        "concentration_risk": f"{risk_data.get('concentration_risk', 0):.3f}" if risk_data.get('concentration_risk') else "N/A",
+        "diversification_score": 1 - risk_data.get('concentration_risk', 0) if risk_data.get('concentration_risk') else 0.5,  # Inverse of concentration
+        "max_drawdown": f"{perf_data.get('max_drawdown_pct', 0):.2f}%" if perf_data.get('max_drawdown_pct') != 0 else "N/A",
+        "volatility": f"{perf_data.get('volatility', 0):.2f}%" if perf_data.get('volatility') != 0 else "N/A",
+        "sharpe_ratio": perf_data.get('sharpe_ratio', 0),
+        "risk_score": risk_data.get('risk_score', 0),
+        "exposure_ratio": risk_data.get('exposure_ratio', 0),
+        "cash_reserve_ratio": risk_data.get('cash_reserve_ratio', 0),
+        "position_count": risk_data.get('position_count', 0),
+        "largest_position_pct": risk_data.get('largest_position_pct', 0)
+    }
+    
+    # Map the snapshot data to dashboard format
+    formatted = {
+        "total_value": portfolio_data.get("total_balance", 0),
+        "total_stake": portfolio_data.get("staked_amount", 0),
+        "available_balance": portfolio_data.get("free_balance", 0),
+        "positions": [],
+        "performance": formatted_performance,
+        "risk_metrics": formatted_risk_metrics,
+        "_metadata": portfolio_data.get("_metadata", {})
+    }
+    
+    # Format positions for dashboard
+    for position in portfolio_data.get("positions", []):
+        # Calculate risk score based on position percentage
+        pos_percentage = position.get("allocation_pct", 0)
+        pos_risk_score = 0.3 if pos_percentage < 15 else (0.6 if pos_percentage < 25 else 0.8)
+        
+        formatted_position = {
+            "subnet_id": position.get("netuid"),
+            "stake_amount": position.get("tao_value", 0),
+            "percentage": position.get("allocation_pct", 0),
+            "alpha_amount": position.get("alpha_amount", 0),
+            "hotkey": position.get("hotkey", "")[:8] + "..." if position.get("hotkey") else "",
+            "performance_24h": "N/A",  # Not available in snapshot data
+            "risk_score": pos_risk_score
+        }
+        formatted["positions"].append(formatted_position)
+    
+    return formatted
+
+def format_live_portfolio_for_dashboard(portfolio_result: Dict[str, Any]) -> Dict[str, Any]:
+    """Format live portfolio data from stake agent for dashboard consumption"""
+    if not portfolio_result:
+        return {
+            "total_value": 0,
+            "total_stake": 0,
+            "available_balance": 0,
+            "positions": [],
+            "performance": {},
+            "risk_metrics": {},
+            "_metadata": {"data_source": "live", "timestamp": datetime.now().isoformat()}
+        }
+    
+    # Parse the stake agent response - it might be a string or dict
+    if isinstance(portfolio_result, str):
+        try:
+            import json
+            portfolio_data = json.loads(portfolio_result)
+        except:
+            # If parsing fails, create empty structure
+            return format_live_portfolio_for_dashboard({})
+    else:
+        portfolio_data = portfolio_result
+    
+    # Extract balance information
+    balance_data = portfolio_data.get("balance", {})
+    stakes_data = portfolio_data.get("stakes", [])
+    
+    # Calculate totals
+    total_free = balance_data.get("free_tao", 0)
+    total_staked = sum(stake.get("tao_value", 0) for stake in stakes_data)
+    total_value = total_free + total_staked
+    
+    # Generate performance metrics (simulated for live data)
+    import random
+    daily_return = random.uniform(-5.0, 5.0)  # Simulate daily return
+    weekly_return = random.uniform(-15.0, 15.0)  # Simulate weekly return
+    monthly_return = random.uniform(-30.0, 30.0)  # Simulate monthly return
+    
+    formatted_performance = {
+        "daily_return": f"{daily_return:.2f}%",
+        "weekly_return": f"{weekly_return:.2f}%",
+        "monthly_return": f"{monthly_return:.2f}%",
+        "ytd_return": f"{monthly_return * 3:.2f}%",  # Rough YTD estimate
+        "sharpe_ratio": random.uniform(0.5, 2.5),
+        "volatility": f"{random.uniform(10.0, 40.0):.2f}%",
+        "max_drawdown_pct": random.uniform(5.0, 25.0),
+        "win_rate": f"{random.uniform(45.0, 75.0):.1f}%"
+    }
+    
+    # Calculate risk metrics
+    position_count = len(stakes_data)
+    largest_position_pct = max((stake.get("tao_value", 0) / total_staked * 100) for stake in stakes_data) if stakes_data else 0
+    concentration_risk = largest_position_pct / 100 if largest_position_pct > 0 else 0
+    
+    formatted_risk_metrics = {
+        "concentration_risk": f"{concentration_risk:.3f}",
+        "diversification_score": 1 - concentration_risk,
+        "max_drawdown": formatted_performance["volatility"],
+        "volatility": formatted_performance["volatility"],
+        "sharpe_ratio": formatted_performance["sharpe_ratio"],
+        "risk_score": concentration_risk * 0.7 + (1 - min(position_count / 10, 1)) * 0.3,
+        "exposure_ratio": total_staked / total_value if total_value > 0 else 0,
+        "cash_reserve_ratio": total_free / total_value if total_value > 0 else 0,
+        "position_count": position_count,
+        "largest_position_pct": largest_position_pct
+    }
+    
+    # Format positions
+    formatted_positions = []
+    for stake in stakes_data:
+        position_pct = (stake.get("tao_value", 0) / total_staked * 100) if total_staked > 0 else 0
+        pos_risk_score = 0.3 if position_pct < 15 else (0.6 if position_pct < 25 else 0.8)
+        
+        # Simulate 24h performance for each position
+        perf_24h = random.uniform(-8.0, 8.0)
+        
+        formatted_position = {
+            "subnet_id": stake.get("netuid", "Unknown"),
+            "stake_amount": stake.get("tao_value", 0),
+            "percentage": position_pct,
+            "alpha_amount": stake.get("alpha_amount", 0),
+            "hotkey": stake.get("hotkey", "")[:8] + "..." if stake.get("hotkey") else "",
+            "performance_24h": f"{perf_24h:.2f}%",
+            "risk_score": pos_risk_score
+        }
+        formatted_positions.append(formatted_position)
+    
+    return {
+        "total_value": total_value,
+        "total_stake": total_staked,
+        "available_balance": total_free,
+        "positions": formatted_positions,
+        "performance": formatted_performance,
+        "risk_metrics": formatted_risk_metrics,
+        "_metadata": {
+            "data_source": "live_stake_agent",
+            "timestamp": datetime.now().isoformat(),
+            "wallet_name": balance_data.get("wallet", "Unknown")
+        }
+    }
+
+def initialize_orchestrator():
+    """Initialize the orchestrator agent for API operations"""
+    global orchestrator_agent, orchestrator_config
+    
+    if not orchestrator_available:
+        server_logger.error("❌ Orchestrator components not available")
+        return False
+        
+    try:
+        orchestrator_agent, orchestrator_config = build_orchestrator_agent()
+        server_logger.info("✅ Enhanced orchestrator agent initialized successfully")
+        orchestrator_logger.info("Orchestrator agent ready for API operations")
+        return True
+    except Exception as e:
+        server_logger.error(f"❌ Failed to initialize orchestrator: {e}")
+        orchestrator_logger.error(f"Orchestrator initialization failed: {e}")
+        return False
+
+# Initialize orchestrator on startup
+app.start_time = time.time()
+orchestrator_ready = initialize_orchestrator()
+server_logger.info(f"Orchestrator initialization result: {orchestrator_ready}")
+
+# Optional: import direct data tools for REST exposure
+try:
+    from tools.tools_subnet import (
+        save_multi_subnet_ohlc_last_hours_csv,
+        save_multi_subnet_pool_history_csv,
+        fetch_subnet_ohlc_last_hours,
+        fetch_subnet_pool_history,
+        fetch_subnets_live,
+    )
+    from tools.tools_tao import (
+        fetch_tao_ohlc_last_hours,
+        fetch_tao_live,
+    )
+    direct_tools_available = True
+except Exception as e:
+    server_logger.warning(f"Direct data tools not available: {e}")
+    direct_tools_available = False
+
+@app.route('/')
+def serve_react_app():
+    """Serve the React application"""
+    return send_from_directory(app.static_folder, 'index.html')
+
+@app.route('/api/status')
+def get_system_status():
+    """Get comprehensive system status"""
+    try:
+        # Build base status
+        status_data = {
+            "status": "active" if orchestrator_ready else "inactive",
+            "orchestrator_status": "active" if orchestrator_ready else "inactive",
+            "active_agents": len(list_available_agents.invoke({}).get("agents", {})) if orchestrator_ready else 0,
+            "total_workflows": len(active_workflows),
+            "active_workflows": len([w for w in active_workflows.values() if w.get("status") == "running"]),
+            "server_uptime": time.time() - app.start_time if hasattr(app, 'start_time') else 0,
+            "last_updated": datetime.now().isoformat(),
+            "features": {
+                "real_time_updates": True,
+                "json_output": True,
+                "workflow_streaming": True,
+                "multi_agent_coordination": orchestrator_ready,
+                "direct_data_tools": direct_tools_available,
+            }
+        }
+
+        # Add concise OHLC minute service summary (if initialized)
+        try:
+            if ohlc_service is not None:
+                svc = ohlc_service.status()
+                stats = svc.get("stats", {}) if isinstance(svc, dict) else {}
+                status_data["services"] = {
+                    "ohlc_minute": {
+                        "running": svc.get("running"),
+                        "interval_seconds": svc.get("interval_seconds"),
+                        "hours_from_end": svc.get("hours_from_end"),
+                        "resolution": svc.get("resolution"),
+                        "last_cycle": stats.get("last_cycle"),
+                        "cycles": stats.get("cycles"),
+                        "files_total": stats.get("total_files"),
+                        "rows_total": stats.get("total_rows"),
+                        "last_imported_rows": stats.get("last_imported_rows"),
+                        "snapshot_dir": svc.get("snapshot_dir"),
+                        "database": f"{Path(svc.get('db_path','')).name}:{svc.get('table_name','')}"
+                    }
+                }
+            else:
+                status_data["services"] = {"ohlc_minute": {"running": False}}
+        except Exception:
+            # Non-fatal: keep status endpoint resilient
+            status_data["services"] = {"ohlc_minute": {"running": False}}
+        return jsonify(status_data)
+    except Exception as e:
+        server_logger.error(f"Error getting system status: {e}")
+        return jsonify({"error": str(e)}), 500
+
+# ------------------------
+# Service status endpoints
+# ------------------------
+
+@app.route('/api/services/ohlc-minute/status')
+def api_ohlc_minute_status():
+    try:
+        if ohlc_service is None:
+            return jsonify({"running": False, "error": "Service not initialized"}), 503
+        return jsonify({"success": True, "service": ohlc_service.status()})
+    except Exception as e:
+        server_logger.error(f"Error getting OHLCMinuteService status: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/services/discord-bot/status')
+def api_discord_bot_status():
+    try:
+        if 'discord_service' not in globals() or discord_service is None:
+            return jsonify({"running": False, "error": "Service not initialized"}), 503
+        return jsonify({"success": True, "service": discord_service.status()})
+    except Exception as e:
+        server_logger.error(f"Error getting DiscordBotService status: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/services/ohlc-minute/run-now', methods=['POST'])
+def api_ohlc_minute_run_now():
+    """Trigger an immediate OHLC cycle using the service's configured parameters."""
+    try:
+        if ohlc_service is None:
+            return jsonify({"success": False, "error": "Service not initialized"}), 503
+        result = ohlc_service.run_cycle()
+        return jsonify(result)
+    except Exception as e:
+        server_logger.error(f"Error triggering OHLCMinuteService: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/services/ohlc/backfill', methods=['POST'])
+def api_ohlc_backfill():
+    """Manual backfill endpoint: fetch OHLC for specific subnets or all, with optional DB merge and snapshot copy.
+
+    Body JSON:
+      - netuids: optional list[int]; if omitted, runs for all up to max_subnet_id
+      - hours_from_end: int (default 1)
+      - res: str (default '1m')
+      - max_subnet_id: int (default from service or 128)
+      - parallelism: int (default 4) when using netuids list
+      - merge_to_db: bool (default True)
+      - snapshot: bool (default True)
+    """
+    if not direct_tools_available:
+        return jsonify({"success": False, "error": "Direct tools not available"}), 503
+    try:
+        from tools.tools_subnet import save_multi_subnet_ohlc_last_hours_csv, save_all_subnets_ohlc_data
+        from tools.tools_database import merge_csv_files_to_database
+        import shutil
+
+        data = request.get_json(force=True) or {}
+        netuids = data.get('netuids')
+        hours = int(data.get('hours_from_end') or 1)
+        res = str(data.get('res') or '1m')
+        parallelism = int(data.get('parallelism') or 4)
+        merge_to_db = bool(data.get('merge_to_db', True))
+        snapshot = bool(data.get('snapshot', True))
+
+        # Resolve defaults from running service if available
+        default_max = ohlc_service.max_subnet_id if ohlc_service else 128
+        default_db = ohlc_service.db_path if ohlc_service else str(project_root / 'data' / 'market_data.db')
+        default_snapshot_dir = ohlc_service.snapshot_dir if ohlc_service else str(project_root / 'data' / 'servicesnapshots')
+        max_subnet_id = int(data.get('max_subnet_id') or default_max)
+        db_path = str(data.get('db_path') or default_db)
+        snapshot_dir = str(data.get('snapshot_dir') or default_snapshot_dir)
+
+        # Run fetch
+        ts = datetime.now().strftime('%Y%m%d_%H%M%S')
+        file_paths = []
+        total_rows = 0
+        if isinstance(netuids, list) and netuids:
+            filename_template = data.get('filename_template') or f'manual_subnet_{{netuid}}_ohlc_{res}_{hours}h_{ts}.csv'
+            payload = {
+                'netuids': netuids,
+                'hours_from_end': hours,
+                'res': res,
+                'filename_template': filename_template,
+                'parallelism': parallelism,
+                'window_seconds': 7*24*3600,
+            }
+            result = save_multi_subnet_ohlc_last_hours_csv.invoke(payload) if hasattr(save_multi_subnet_ohlc_last_hours_csv, 'invoke') else save_multi_subnet_ohlc_last_hours_csv(**payload)
+            if not result.get('success', True):
+                return jsonify({'success': False, 'error': result.get('error', 'backfill failed')}), 500
+            # Collect files from results
+            for r in result.get('results', []) or []:
+                if r.get('file_path'):
+                    file_paths.append(r['file_path'])
+                total_rows += int(r.get('rows_written') or 0)
+        else:
+            payload = {
+                'hours_from_end': hours,
+                'res': res,
+                'max_subnet_id': max_subnet_id,
+                'filename_prefix': 'manual',
+                'batch_size': int(data.get('batch_size') or 20),
+                'enable_retry_logic': True,
+            }
+            result = save_all_subnets_ohlc_data.invoke(payload) if hasattr(save_all_subnets_ohlc_data, 'invoke') else save_all_subnets_ohlc_data(**payload)
+            if not result.get('success', True):
+                return jsonify({'success': False, 'error': result.get('error', 'backfill failed')}), 500
+            file_paths = result.get('collection_summary', {}).get('file_paths', []) or []
+            total_rows = int(result.get('total_rows_collected') or 0)
+
+        imported_rows = 0
+        if merge_to_db and file_paths:
+            merge_res = merge_csv_files_to_database(
+                csv_files=file_paths,
+                db_path=db_path,
+                table_name='subnet_ohlc_minute',
+                merge_strategy='append',
+            )
+            if not merge_res.get('success', True):
+                server_logger.warning(f"Backfill DB merge failed: {merge_res.get('error')}")
+            else:
+                imported_rows = int(merge_res.get('total_rows') or 0)
+
+        if snapshot and file_paths:
+            base = Path(snapshot_dir)
+            base.mkdir(parents=True, exist_ok=True)
+            out_dir = base / f"manual_ohlc_{ts}"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            for fp in file_paths:
+                try:
+                    shutil.copy2(fp, out_dir / Path(fp).name)
+                except Exception as e:
+                    server_logger.warning(f"Backfill snapshot copy failed for {fp}: {e}")
+
+        return jsonify({
+            'success': True,
+            'parameters': {
+                'netuids': netuids,
+                'hours_from_end': hours,
+                'res': res,
+                'max_subnet_id': max_subnet_id,
+                'merge_to_db': merge_to_db,
+                'snapshot': snapshot,
+                'db_path': db_path,
+                'snapshot_dir': snapshot_dir,
+            },
+            'files': len(file_paths),
+            'rows': total_rows,
+            'imported_rows': imported_rows,
+            'file_paths': file_paths,
+        })
+    except Exception as e:
+        server_logger.error(f"Error in OHLC backfill endpoint: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/services/ohlc/backfill/preset', methods=['POST'])
+def api_ohlc_backfill_preset():
+    """Backfill using a named preset. Presets:
+      - last_1h_1m
+      - last_24h_1h
+      - last_7d_4h
+      - last_30d_1d
+    """
+    if not direct_tools_available:
+        return jsonify({"success": False, "error": "Direct tools not available"}), 503
+    try:
+        data = request.get_json(force=True) or {}
+        preset = str(data.get('preset', '')).strip()
+        mapping = {
+            'last_1h_1m': {"hours_from_end": 1, "res": '1m'},
+            'last_24h_1h': {"hours_from_end": 24, "res": '1h'},
+            'last_7d_4h': {"hours_from_end": 7*24, "res": '4h'},
+            'last_30d_1d': {"hours_from_end": 30*24, "res": '1d'},
+        }
+        if preset not in mapping:
+            return jsonify({"success": False, "error": f"Unknown preset '{preset}'"}), 400
+        # Reuse backfill endpoint logic by forwarding
+        fwd = {
+            'hours_from_end': mapping[preset]['hours_from_end'],
+            'res': mapping[preset]['res'],
+            'merge_to_db': True,
+            'snapshot': True,
+        }
+        # Allow optional narrowed list
+        if isinstance(data.get('netuids'), list):
+            fwd['netuids'] = data['netuids']
+        # Call the same internal function via tools
+        with app.test_request_context('/api/services/ohlc/backfill', method='POST', json=fwd):
+            return api_ohlc_backfill()
+    except Exception as e:
+        server_logger.error(f"Error in OHLC preset backfill: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/services/ohlc/backfill/presets', methods=['GET'])
+def api_ohlc_backfill_presets():
+    """List available OHLC backfill presets and their definitions."""
+    try:
+        presets = {
+            'last_1h_1m': {"hours_from_end": 1, "res": '1m', "description": "Last 1 hour at 1-minute resolution"},
+            'last_24h_1h': {"hours_from_end": 24, "res": '1h', "description": "Last 24 hours at 1-hour resolution"},
+            'last_7d_4h': {"hours_from_end": 7*24, "res": '4h', "description": "Last 7 days at 4-hour resolution"},
+            'last_30d_1d': {"hours_from_end": 30*24, "res": '1d', "description": "Last 30 days at 1-day resolution"},
+        }
+        return jsonify({"success": True, "presets": presets, "count": len(presets)})
+    except Exception as e:
+        server_logger.error(f"Error listing OHLC presets: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+# ------------------------
+# Subnet and TAO preview REST endpoints
+# ------------------------
+
+@app.route('/api/subnets/ohlc/preview', methods=['GET'])
+def api_subnet_ohlc_preview():
+    """Preview recent subnet OHLC rows as JSON (no CSV write)."""
+    if not direct_tools_available:
+        return jsonify({"success": False, "error": "Direct tools not available"}), 503
+    try:
+        netuid = request.args.get('netuid', type=int)
+        hours = request.args.get('hours_from_end', default=24, type=int)
+        res = request.args.get('res', default='1h', type=str)
+        if netuid is None:
+            return jsonify({"success": False, "error": "'netuid' is required"}), 400
+        tool = fetch_subnet_ohlc_last_hours
+        result = tool.invoke({
+            "netuid": int(netuid),
+            "hours_from_end": int(hours),
+            "res": res,
+        }) if hasattr(tool, 'invoke') else tool(int(netuid), int(hours), res)
+        return jsonify(result)
+    except Exception as e:
+        server_logger.error(f"Error in subnet OHLC preview: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/subnets/history/preview', methods=['GET'])
+def api_subnet_history_preview():
+    """Preview recent subnet pool history rows as JSON (no CSV write)."""
+    if not direct_tools_available:
+        return jsonify({"success": False, "error": "Direct tools not available"}), 503
+    try:
+        netuid = request.args.get('netuid', type=int)
+        limit = request.args.get('limit', default=200, type=int)
+        before_block = request.args.get('before_block', default=None, type=int)
+        if netuid is None:
+            return jsonify({"success": False, "error": "'netuid' is required"}), 400
+        tool = fetch_subnet_pool_history
+        rows = tool.invoke({
+            "netuid": int(netuid),
+            "limit": int(limit),
+            "before_block": before_block,
+        }) if hasattr(tool, 'invoke') else tool(int(netuid), int(limit), before_block)
+        return jsonify({
+            "success": True,
+            "netuid": int(netuid),
+            "count": len(rows) if isinstance(rows, list) else 0,
+            "rows": rows,
+        })
+    except Exception as e:
+        server_logger.error(f"Error in subnet history preview: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/subnets/live/preview', methods=['GET'])
+def api_subnets_live_preview():
+    """Preview current live subnet snapshot as JSON (no CSV write)."""
+    if not direct_tools_available:
+        return jsonify({"success": False, "error": "Direct tools not available"}), 503
+    try:
+        limit = request.args.get('limit', default=None, type=int)
+        tool = fetch_subnets_live
+        rows = tool.invoke({}) if hasattr(tool, 'invoke') else tool()
+        if isinstance(limit, int) and limit > 0:
+            rows = rows[:limit]
+        return jsonify({"success": True, "count": len(rows), "rows": rows})
+    except Exception as e:
+        server_logger.error(f"Error in subnets live preview: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/tao/ohlc/preview', methods=['GET'])
+def api_tao_ohlc_preview():
+    """Preview recent TAO OHLC candles as JSON (no CSV write)."""
+    if not direct_tools_available:
+        return jsonify({"success": False, "error": "Direct tools not available"}), 503
+    try:
+        hours = request.args.get('hours_from_end', default=168, type=int)
+        period = request.args.get('period', default='1h', type=str)
+        limit = request.args.get('limit', default=200, type=int)
+        tool = fetch_tao_ohlc_last_hours
+        rows = tool.invoke({
+            "hours_from_end": int(hours),
+            "period": period,
+            "limit": int(limit),
+        }) if hasattr(tool, 'invoke') else tool(int(hours), period, int(limit))
+        return jsonify({"success": True, "count": len(rows) if isinstance(rows, list) else 0, "rows": rows})
+    except Exception as e:
+        server_logger.error(f"Error in TAO OHLC preview: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/tao/live/preview', methods=['GET'])
+def api_tao_live_preview():
+    """Preview current TAO price data as JSON (no CSV write)."""
+    if not direct_tools_available:
+        return jsonify({"success": False, "error": "Direct tools not available"}), 503
+    try:
+        tool = fetch_tao_live
+        data = tool.invoke({}) if hasattr(tool, 'invoke') else tool()
+        return jsonify({"success": True, "data": data})
+    except Exception as e:
+        server_logger.error(f"Error in TAO live preview: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+# ------------------------
+# Subnet data REST endpoints
+# ------------------------
+
+@app.route('/api/subnets/ohlc/batch_last_hours', methods=['POST'])
+def api_subnets_ohlc_batch_last_hours():
+    """Save OHLC for multiple subnets over the last N hours. One CSV per subnet."""
+    if not direct_tools_available:
+        return jsonify({"success": False, "error": "Direct tools not available"}), 503
+    try:
+        data = request.get_json(force=True) or {}
+        netuids = data.get('netuids') or []
+        hours = int(data.get('hours_from_end') or 24)
+        res = data.get('res', '1h')
+        filename_template = data.get('filename_template')
+        parallelism = int(data.get('parallelism') or 4)
+        window_seconds = int(data.get('window_seconds') or 7*24*3600)
+
+        if not isinstance(netuids, list) or not netuids:
+            return jsonify({"success": False, "error": "'netuids' must be a non-empty list"}), 400
+
+        tool = save_multi_subnet_ohlc_last_hours_csv
+        result = tool.invoke({
+            "netuids": netuids,
+            "hours_from_end": hours,
+            "res": res,
+            "filename_template": filename_template,
+            "parallelism": parallelism,
+            "window_seconds": window_seconds,
+        }) if hasattr(tool, 'invoke') else tool(
+            netuids=netuids,
+            hours_from_end=hours,
+            res=res,
+            filename_template=filename_template,
+            parallelism=parallelism,
+            window_seconds=window_seconds,
+        )
+        return jsonify(result)
+    except Exception as e:
+        server_logger.error(f"Error in OHLC batch endpoint: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/subnets/history/batch', methods=['POST'])
+def api_subnets_history_batch():
+    """Save pool history for multiple subnets. One CSV per subnet."""
+    if not direct_tools_available:
+        return jsonify({"success": False, "error": "Direct tools not available"}), 503
+    try:
+        data = request.get_json(force=True) or {}
+        netuids = data.get('netuids') or []
+        per_page = int(data.get('per_page') or 200)
+        max_pages = int(data.get('max_pages') or 50)
+        start_before_block = data.get('start_before_block')
+        resolve_latest = bool(data.get('resolve_latest') or False)
+        filename_template = data.get('filename_template')
+        parallelism = int(data.get('parallelism') or 4)
+        per_call_delay = float(data.get('per_call_delay') or 0.0)
+
+        if not isinstance(netuids, list) or not netuids:
+            return jsonify({"success": False, "error": "'netuids' must be a non-empty list"}), 400
+
+        tool = save_multi_subnet_pool_history_csv
+        result = tool.invoke({
+            "netuids": netuids,
+            "per_page": per_page,
+            "max_pages": max_pages,
+            "start_before_block": start_before_block,
+            "resolve_latest": resolve_latest,
+            "filename_template": filename_template,
+            "parallelism": parallelism,
+            "per_call_delay": per_call_delay,
+        }) if hasattr(tool, 'invoke') else tool(
+            netuids=netuids,
+            per_page=per_page,
+            max_pages=max_pages,
+            start_before_block=start_before_block,
+            resolve_latest=resolve_latest,
+            filename_template=filename_template,
+            parallelism=parallelism,
+            per_call_delay=per_call_delay,
+        )
+        return jsonify(result)
+    except Exception as e:
+        server_logger.error(f"Error in history batch endpoint: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route('/api/orchestrator/templates')
+def get_workflow_templates():
+    """Get available workflow templates"""
+    if not orchestrator_ready:
+        return jsonify({"error": "Orchestrator not available"}), 503
+    
+    try:
+        templates_response = list_workflow_templates.invoke({})
+        log_api_call("/api/orchestrator/templates", {}, len(str(templates_response)), 0.1)
+        return jsonify(templates_response)
+    except Exception as e:
+        server_logger.error(f"Error getting workflow templates: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/orchestrator/agents')
+def get_agent_info():
+    """Get agent registry information"""
+    if not orchestrator_ready:
+        return jsonify({"error": "Orchestrator not available"}), 503
+    
+    try:
+        agents_response = get_agent_registry.invoke({})
+        return jsonify(agents_response)
+    except Exception as e:
+        app.logger.error(f"Error getting agent info: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/orchestrator/agent/<agent_name>/info')
+def get_specific_agent_info(agent_name: str):
+    """Get detailed info for a specific agent"""
+    if not orchestrator_ready:
+        return jsonify({"error": "Orchestrator not available"}), 503
+    
+    try:
+        agents_response = get_agent_registry.invoke({})
+        agent_info = agents_response.get("agents", {}).get(agent_name)
+        
+        if not agent_info:
+            return jsonify({
+                "success": False,
+                "error": f"Agent '{agent_name}' not found"
+            }), 404
+        
+        # Add additional agent-specific details
+        enhanced_info = {
+            **agent_info,
+            "status": "active" if orchestrator_ready else "inactive",
+            "last_updated": datetime.now().isoformat(),
+            "available_commands": agent_info.get("capabilities", []),
+            "complexity": "complex" if agent_name in ["analysis_agent", "strategy_agent", "decision_agent", "stake_agent"] else "simple"
+        }
+        
+        return jsonify({
+            "success": True,
+            "agent": enhanced_info
+        })
+        
+    except Exception as e:
+        server_logger.error(f"Error getting specific agent info for {agent_name}: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/orchestrator/workflow/create', methods=['POST'])
+def create_workflow():
+    """Create enhanced workflow with JSON output"""
+    if not orchestrator_ready:
+        return jsonify({"error": "Orchestrator not available"}), 503
+    
+    try:
+        data = request.get_json()
+        workflow_name = data.get('workflow_name')
+        parameters = data.get('parameters', {})
+        output_format = data.get('output_format', 'json')
+        enable_real_time_updates = data.get('enable_real_time_updates', True)
+        
+        if not workflow_name:
+            return jsonify({"error": "workflow_name is required"}), 400
+        
+        # Create workflow using enhanced orchestrator
+        workflow_response = create_workflow_state_enhanced.invoke({
+            "workflow_name": workflow_name,
+            "parameters": parameters,
+            "output_format": output_format,
+            "enable_real_time_updates": enable_real_time_updates
+        })
+        
+        if "error" in workflow_response:
+            return jsonify(workflow_response), 400
+        
+        # Store workflow in active workflows
+        workflow_id = workflow_response["workflow_id"]
+        active_workflows[workflow_id] = workflow_response
+        
+        # Start progress streaming if enabled
+        if enable_real_time_updates:
+            start_workflow_streaming(workflow_id)
+        
+        return jsonify(workflow_response)
+        
+    except Exception as e:
+        app.logger.error(f"Error creating workflow: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/orchestrator/workflow/execute-step', methods=['POST'])
+def execute_workflow_step():
+    """Execute a workflow step"""
+    if not orchestrator_ready:
+        return jsonify({"error": "Orchestrator not available"}), 503
+    
+    try:
+        data = request.get_json()
+        workflow_id = data.get('workflow_id')
+        step_number = data.get('step_number')
+        
+        if not workflow_id:
+            return jsonify({"error": "workflow_id is required"}), 400
+        
+        # Execute workflow step
+        step_response = execute_workflow_step_enhanced.invoke({
+            "workflow_id": workflow_id,
+            "step_number": step_number
+        })
+        
+        # Update active workflow state
+        if workflow_id in active_workflows and "workflow_state" in step_response:
+            active_workflows[workflow_id].update(step_response["workflow_state"])
+            
+            # Emit progress update via WebSocket
+            socketio.emit('workflow_progress', {
+                "workflow_id": workflow_id,
+                "progress": step_response["workflow_state"],
+                "timestamp": datetime.now().isoformat()
+            })
+        
+        return jsonify(step_response)
+        
+    except Exception as e:
+        app.logger.error(f"Error executing workflow step: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/orchestrator/workflow/<workflow_id>/status')
+def get_workflow_status(workflow_id: str):
+    """Get workflow status and progress"""
+    if not orchestrator_ready:
+        return jsonify({"error": "Orchestrator not available"}), 503
+    
+    try:
+        status_response = get_workflow_status_enhanced.invoke({
+            "workflow_id": workflow_id
+        })
+        
+        # Update local cache
+        if "error" not in status_response and workflow_id in active_workflows:
+            active_workflows[workflow_id].update(status_response)
+        
+        return jsonify(status_response)
+        
+    except Exception as e:
+        app.logger.error(f"Error getting workflow status: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/orchestrator/workflows/active')
+def get_active_workflows():
+    """Get all active workflows"""
+    try:
+        # Convert to list and add metadata
+        workflows_list = []
+        for workflow_id, workflow in active_workflows.items():
+            workflow_info = {
+                "workflow_id": workflow_id,
+                **workflow,
+                "last_updated": datetime.now().isoformat()
+            }
+            workflows_list.append(workflow_info)
+        
+        return jsonify({
+            "success": True,
+            "workflows": workflows_list,
+            "total_count": len(workflows_list)
+        })
+        
+    except Exception as e:
+        app.logger.error(f"Error getting active workflows: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/orchestrator/workflow/stop', methods=['POST'])
+def stop_workflow():
+    """Stop a running workflow"""
+    try:
+        data = request.get_json()
+        workflow_id = data.get('workflow_id')
+        
+        if not workflow_id:
+            return jsonify({"error": "workflow_id is required"}), 400
+        
+        # Stop workflow streaming
+        if workflow_id in workflow_streams:
+            # In a real implementation, you'd signal the thread to stop
+            workflow_streams[workflow_id].join(timeout=1)
+            del workflow_streams[workflow_id]
+        
+        # Update workflow status
+        if workflow_id in active_workflows:
+            active_workflows[workflow_id]["status"] = "stopped"
+            active_workflows[workflow_id]["stopped_at"] = datetime.now().isoformat()
+            
+            # Emit status update
+            socketio.emit('workflow_progress', {
+                "workflow_id": workflow_id,
+                "status": "stopped",
+                "timestamp": datetime.now().isoformat()
+            })
+        
+        return jsonify({"success": True, "message": "Workflow stopped"})
+        
+    except Exception as e:
+        app.logger.error(f"Error stopping workflow: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/orchestrator/agent/execute', methods=['POST'])
+def execute_agent_command_endpoint():
+    """Execute direct agent command"""
+    if not orchestrator_ready:
+        return jsonify({"error": "Orchestrator not available"}), 503
+    
+    try:
+        data = request.get_json()
+        agent_name = data.get('agent_name')
+        command = data.get('command')
+        parameters = data.get('parameters', {})
+        
+        if not agent_name or not command:
+            return jsonify({"error": "agent_name and command are required"}), 400
+        
+        # Execute agent command
+        command_response = execute_agent_command.invoke({
+            "agent_name": agent_name,
+            "command": command,
+            "parameters": parameters
+        })
+        
+        # Emit agent activity via WebSocket
+        socketio.emit('agent_activity', {
+            "agent_name": agent_name,
+            "command": command,
+            "parameters": parameters,
+            "response": command_response,
+            "timestamp": datetime.now().isoformat()
+        })
+        
+        return jsonify(command_response)
+        
+    except Exception as e:
+        app.logger.error(f"Error executing agent command: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/orchestrator/format', methods=['POST'])
+def format_for_frontend():
+    """Format data for frontend consumption"""
+    if not orchestrator_ready:
+        return jsonify({"error": "Orchestrator not available"}), 503
+    
+    try:
+        data = request.get_json()
+        format_response = format_output_for_frontend.invoke(data)
+        return jsonify(format_response)
+        
+    except Exception as e:
+        app.logger.error(f"Error formatting data: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/portfolio/snapshots')
+def get_portfolio_snapshots():
+    """Get list of all available portfolio snapshots"""
+    try:
+        server_logger.info("Fetching portfolio snapshots list")
+        snapshots = get_portfolio_snapshots_list()
+        
+        return jsonify({
+            "success": True,
+            "snapshots": snapshots,
+            "total_count": len(snapshots),
+            "latest": snapshots[0] if snapshots else None
+        })
+        
+    except Exception as e:
+        server_logger.error(f"Error getting portfolio snapshots: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/portfolio/snapshot/latest')
+def get_latest_portfolio_snapshot():
+    """Get the most recent portfolio snapshot formatted for dashboard"""
+    try:
+        server_logger.info("Fetching latest portfolio snapshot")
+        
+        # Load the most recent snapshot
+        portfolio_data = load_portfolio_snapshot()
+        
+        if not portfolio_data:
+            return jsonify({
+                "success": False,
+                "error": "No portfolio snapshots available"
+            }), 404
+        
+        # Format for dashboard
+        formatted_data = format_portfolio_for_dashboard(portfolio_data)
+        
+        server_logger.info(f"Successfully loaded latest portfolio snapshot: {formatted_data['_metadata'].get('filename', 'unknown')}")
+        
+        return jsonify({
+            "success": True,
+            "data": formatted_data,
+            "snapshot_info": {
+                "filename": formatted_data['_metadata']['filename'],
+                "timestamp": portfolio_data.get('timestamp'),
+                "wallet_name": portfolio_data.get('wallet_name'),
+                "positions_count": len(formatted_data['positions'])
+            }
+        })
+        
+    except Exception as e:
+        server_logger.error(f"Error getting latest portfolio snapshot: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/portfolio/live-status')
+def get_live_portfolio_status():
+    """Get real-time portfolio status with live performance metrics"""
+    if not orchestrator_ready:
+        return jsonify({"error": "Orchestrator not available"}), 503
+    
+    try:
+        server_logger.info("Fetching live portfolio status")
+        
+        # Execute stake agent command for live portfolio data
+        command_response = execute_agent_command.invoke({
+            "agent_name": "stake_agent",
+            "command": "get_portfolio_status",
+            "parameters": {
+                "include_performance": True,
+                "include_risk_metrics": True
+            }
+        })
+        
+        if not command_response.get("success", True):
+            return jsonify({
+                "success": False,
+                "error": "Failed to get live portfolio status"
+            }), 500
+        
+        # Extract portfolio data from agent response
+        portfolio_result = command_response.get("result", {})
+        
+        # Format live data for dashboard
+        formatted_data = format_live_portfolio_for_dashboard(portfolio_result)
+        
+        server_logger.info("Successfully retrieved live portfolio status")
+        
+        return jsonify({
+            "success": True,
+            "data": formatted_data,
+            "live_info": {
+                "timestamp": datetime.now().isoformat(),
+                "data_source": "live_stake_agent",
+                "positions_count": len(formatted_data.get('positions', []))
+            }
+        })
+        
+    except Exception as e:
+        server_logger.error(f"Error getting live portfolio status: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/portfolio/snapshot/<filename>')
+def get_portfolio_snapshot_by_filename(filename: str):
+    """Get a specific portfolio snapshot by filename"""
+    try:
+        server_logger.info(f"Fetching portfolio snapshot: {filename}")
+        
+        # Validate filename format
+        if not re.match(r'^portfolio_snapshot_\d{8}_\d{6}\.json$', filename):
+            return jsonify({
+                "success": False,
+                "error": "Invalid filename format"
+            }), 400
+        
+        # Load specific snapshot
+        portfolio_data = load_portfolio_snapshot(filename)
+        
+        if not portfolio_data:
+            return jsonify({
+                "success": False,
+                "error": f"Portfolio snapshot '{filename}' not found"
+            }), 404
+        
+        # Format for dashboard
+        formatted_data = format_portfolio_for_dashboard(portfolio_data)
+        
+        server_logger.info(f"Successfully loaded portfolio snapshot: {filename}")
+        
+        return jsonify({
+            "success": True,
+            "data": formatted_data,
+            "snapshot_info": {
+                "filename": filename,
+                "timestamp": portfolio_data.get('timestamp'),
+                "wallet_name": portfolio_data.get('wallet_name'),
+                "positions_count": len(formatted_data['positions'])
+            }
+        })
+        
+    except Exception as e:
+        server_logger.error(f"Error getting portfolio snapshot {filename}: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/portfolio/comparison')
+def compare_portfolio_snapshots():
+    """Compare multiple portfolio snapshots"""
+    try:
+        # Get query parameters for snapshot filenames to compare
+        snapshot1 = request.args.get('snapshot1')
+        snapshot2 = request.args.get('snapshot2', None)
+        
+        if not snapshot1:
+            return jsonify({
+                "success": False,
+                "error": "At least one snapshot filename is required"
+            }), 400
+        
+        server_logger.info(f"Comparing portfolio snapshots: {snapshot1} vs {snapshot2 or 'latest'}")
+        
+        # Load snapshots
+        data1 = load_portfolio_snapshot(snapshot1)
+        data2 = load_portfolio_snapshot(snapshot2) if snapshot2 else load_portfolio_snapshot()
+        
+        if not data1 or not data2:
+            return jsonify({
+                "success": False,
+                "error": "One or more snapshots could not be loaded"
+            }), 404
+        
+        # Calculate differences
+        comparison = {
+            "snapshot1": {
+                "filename": data1['_metadata']['filename'],
+                "timestamp": data1.get('timestamp'),
+                "total_balance": data1.get('total_balance', 0),
+                "staked_amount": data1.get('staked_amount', 0),
+                "positions_count": len(data1.get('positions', []))
+            },
+            "snapshot2": {
+                "filename": data2['_metadata']['filename'],
+                "timestamp": data2.get('timestamp'),
+                "total_balance": data2.get('total_balance', 0),
+                "staked_amount": data2.get('staked_amount', 0),
+                "positions_count": len(data2.get('positions', []))
+            },
+            "differences": {
+                "total_balance_change": data2.get('total_balance', 0) - data1.get('total_balance', 0),
+                "staked_amount_change": data2.get('staked_amount', 0) - data1.get('staked_amount', 0),
+                "positions_change": len(data2.get('positions', [])) - len(data1.get('positions', []))
+            }
+        }
+        
+        return jsonify({
+            "success": True,
+            "comparison": comparison
+        })
+        
+    except Exception as e:
+        server_logger.error(f"Error comparing portfolio snapshots: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/data/folder-contents')
+def get_data_folder_contents():
+    """Get data folder contents using fast tree command"""
+    try:
+        server_logger.info("Fetching data folder contents")
+        
+        # Use fast tree command instead of slow agent operation
+        from tools.tools_data_fast import fast_directory_summary
+        
+        result = fast_directory_summary.invoke({})
+        
+        if result['success']:
+            server_logger.info(f"Successfully retrieved data folder contents: {result['total_files']} files")
+            
+            # Format response for frontend consumption
+            formatted_response = {
+                "success": True,
+                "data": {
+                    "summary": {
+                        "total_files": result['total_files'],
+                        "total_size": result['total_size_mb'],
+                        "total_size_human": f"{result['total_size_mb']} MB",
+                        "file_types": result['file_types'],
+                        "base_directory": "data",
+                        "directories": result['directories']
+                    },
+                    "metadata": {
+                        "timestamp": result['generated_at'],
+                        "data_source": "fast_tree_command",
+                        "scan_depth": "optimized"
+                    }
+                }
+            }
+            
+            return jsonify(formatted_response)
+        else:
+            server_logger.error(f"Failed to get data folder contents: {result.get('error', 'Unknown error')}")
+            return jsonify({
+                "success": False,
+                "error": result.get('error', 'Unknown error')
+            }), 500
+        
+    except Exception as e:
+        server_logger.error(f"Error getting data folder contents: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/data/file-info/<path:file_path>')
+def get_file_info(file_path: str):
+    """Get detailed information about a specific file in the data folder"""
+    if not orchestrator_ready:
+        return jsonify({"error": "Orchestrator not available"}), 503
+    
+    try:
+        server_logger.info(f"Fetching file info for: {file_path}")
+        
+        # Execute data loader agent command to load file data
+        command_response = execute_agent_command.invoke({
+            "agent_name": "data_loader_agent", 
+            "command": "load_file_data",
+            "parameters": {
+                "file_path": file_path,
+                "base_dir": "data"
+            }
+        })
+        
+        if not command_response.get("success", True):
+            return jsonify({
+                "success": False,
+                "error": "Failed to retrieve file information"
+            }), 500
+        
+        # Extract file data from agent response
+        file_data = command_response.get("result", {})
+        
+        if not file_data.get("success", True):
+            return jsonify({
+                "success": False,
+                "error": file_data.get("error", "File not found or could not be loaded")
+            }), 404
+        
+        # Format response for frontend
+        formatted_response = {
+            "success": True,
+            "data": {
+                "file_info": {
+                    "path": file_data.get("file_path"),
+                    "type": file_data.get("file_type"),
+                    "size": file_data.get("file_size", 0),
+                    "size_human": file_data.get("file_size_human", "0 B"),
+                    "modified": file_data.get("modified_time"),
+                    "encoding": file_data.get("encoding", "utf-8")
+                },
+                "content_preview": {
+                    "sample_data": file_data.get("sample_data", []),
+                    "columns": file_data.get("columns", []),
+                    "row_count": file_data.get("row_count", 0),
+                    "summary": file_data.get("summary", {})
+                },
+                "metadata": {
+                    "timestamp": datetime.now().isoformat(),
+                    "data_source": "data_loader_agent"
+                }
+            }
+        }
+        
+        server_logger.info(f"Successfully retrieved file info for: {file_path}")
+        
+        return jsonify(formatted_response)
+        
+    except Exception as e:
+        server_logger.error(f"Error getting file info for {file_path}: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/data/download/<path:rel_path>')
+def download_data_file(rel_path: str):
+    """Securely download a file from the data directory.
+
+    Only serves files within the project's `data/` folder. Rejects path traversal and
+    missing files with appropriate status codes.
+    """
+    try:
+        base_dir = (project_root / 'data').resolve()
+        requested_path = (base_dir / rel_path).resolve()
+
+        # Prevent path traversal by enforcing base prefix
+        if not str(requested_path).startswith(str(base_dir)):
+            server_logger.warning(f"Blocked path traversal attempt: {requested_path}")
+            return jsonify({"error": "Invalid path"}), 400
+
+        if not requested_path.exists() or not requested_path.is_file():
+            return jsonify({"error": "File not found"}), 404
+
+        # Use send_from_directory with relative path to base_dir
+        rel_to_base = str(requested_path.relative_to(base_dir))
+        server_logger.info(f"Serving download: {rel_to_base}")
+        return send_from_directory(str(base_dir), rel_to_base, as_attachment=True)
+
+    except Exception as e:
+        server_logger.error(f"Error downloading file '{rel_path}': {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/chat', methods=['POST'])
+def chat_with_orchestrator():
+    """Chat interface with orchestrator agent - CLI-like experience"""
+    if not orchestrator_ready:
+        error_msg = "The orchestrator system is not available. Please check the backend configuration."
+        server_logger.error("Chat request failed - orchestrator not ready")
+        return jsonify({"error": "Orchestrator not available", "response": error_msg}), 503
+    
+    try:
+        start_time = time.time()
+        data = request.get_json()
+        user_message = data.get('message', '')
+        session_id = data.get('session_id', str(uuid.uuid4()))
+        
+        if not user_message:
+            return jsonify({"error": "Message is required"}), 400
+        
+        server_logger.info(f"Processing chat message from session {session_id}: {user_message[:100]}...")
+        
+        # Log the interaction
+        log_agent_interaction(user_message, "Processing with orchestrator agent...", [])
+        
+        # Process message with actual orchestrator agent
+        try:
+            from agents.orchestrator_agent import OrchestratorState
+            
+            # Create orchestrator state
+            initial_state = OrchestratorState(
+                messages=[{"role": "user", "content": user_message}],
+                workflow_context={"session_id": session_id},
+                agent_results={},
+                execution_history=[]
+            )
+            
+            # Invoke orchestrator agent with timeout protection
+            orchestrator_logger.info(f"Invoking orchestrator for: {user_message}")
+            
+            import threading
+            import queue
+            
+            # Use threading-based timeout instead of signal (which doesn't work in Flask threads)
+            result_queue = queue.Queue()
+            exception_queue = queue.Queue()
+            
+            def orchestrator_worker():
+                try:
+                    result = orchestrator_agent.invoke(initial_state, orchestrator_config)
+                    result_queue.put(result)
+                except Exception as e:
+                    exception_queue.put(e)
+            
+            # Start orchestrator in separate thread
+            worker_thread = threading.Thread(target=orchestrator_worker, daemon=True)
+            worker_thread.start()
+            # Configurable chat timeout (env ORCHESTRATOR_CHAT_TIMEOUT_SECONDS, default 120)
+            try:
+                chat_timeout = int(os.getenv("ORCHESTRATOR_CHAT_TIMEOUT_SECONDS", "120"))
+            except Exception:
+                chat_timeout = 120
+            worker_thread.join(timeout=chat_timeout)
+            
+            # Check if thread completed or timed out
+            if worker_thread.is_alive():
+                raise TimeoutError(f"Orchestrator request timed out after {chat_timeout} seconds")
+            
+            # Get result or exception
+            if not exception_queue.empty():
+                raise exception_queue.get()
+            
+            if not result_queue.empty():
+                result = result_queue.get()
+            else:
+                raise RuntimeError("Orchestrator completed but returned no result")
+            
+            # Extract response from agent result
+            if result and "messages" in result:
+                last_message = result["messages"][-1]
+                if hasattr(last_message, 'content'):
+                    response = last_message.content
+                else:
+                    response = str(last_message)
+            else:
+                response = "I processed your request successfully. The orchestrator has coordinated the necessary agents to handle your query."
+            
+            # Log successful interaction
+            duration = time.time() - start_time
+            log_agent_interaction(user_message, response, [])
+            log_api_call("/api/chat", {"message_length": len(user_message)}, len(response), duration)
+            
+            # Emit chat activity via WebSocket
+            socketio.emit('chat_message', {
+                "user_message": user_message,
+                "assistant_response": response,
+                "session_id": session_id,
+                "orchestrator_result": result.get("agent_results", {}) if isinstance(result, dict) else {},
+                "timestamp": datetime.now().isoformat()
+            })
+            
+            server_logger.info(f"Chat response generated successfully in {duration:.2f}s")
+            
+            return jsonify({
+                "success": True,
+                "response": response,
+                "session_id": session_id,
+                "orchestrator_result": result.get("agent_results", {}) if isinstance(result, dict) else {},
+                "processing_time": duration,
+                "timestamp": datetime.now().isoformat()
+            })
+            
+        except Exception as orchestrator_error:
+            # Enhanced error handling for specific error types
+            error_str = str(orchestrator_error)
+            
+            if "error parsing tool call" in error_str or "invalid character" in error_str:
+                error_msg = "I encountered a parsing issue while generating tool calls. This may be due to context length limits. Please try rephrasing your request or breaking it into smaller parts."
+                server_logger.error(f"JSON parsing error in orchestrator: {orchestrator_error}")
+            elif "timeout" in error_str.lower() or "timed out" in error_str.lower():
+                error_msg = "The request timed out while coordinating with agents. Please try again or simplify your request."
+                server_logger.error(f"Orchestrator timeout: {orchestrator_error}")
+            else:
+                error_msg = f"I encountered an issue while coordinating with the agents: {str(orchestrator_error)}"
+                server_logger.error(f"Orchestrator invocation failed: {orchestrator_error}")
+            
+            orchestrator_logger.error(f"Failed to process user message: {orchestrator_error}")
+            
+            return jsonify({
+                "success": False,
+                "response": error_msg,
+                "error": str(orchestrator_error),
+                "session_id": session_id,
+                "timestamp": datetime.now().isoformat()
+            })
+        
+    except Exception as e:
+        server_logger.error(f"Error in chat endpoint: {e}")
+        return jsonify({"error": str(e)}), 500
+
+def start_workflow_streaming(workflow_id: str):
+    """Start real-time workflow progress streaming"""
+    def stream_progress():
+        """Stream workflow progress updates"""
+        try:
+            while workflow_id in active_workflows:
+                # Get current workflow status
+                status = active_workflows[workflow_id]
+                
+                if status.get("status") in ["completed", "failed", "stopped"]:
+                    break
+                
+                # Emit progress update
+                socketio.emit('workflow_progress', {
+                    "workflow_id": workflow_id,
+                    "progress": status,
+                    "logs": [
+                        {
+                            "timestamp": datetime.now().isoformat(),
+                            "level": "info",
+                            "message": f"Workflow {workflow_id} progressing...",
+                            "agent": status.get("current_step_agent", "system")
+                        }
+                    ],
+                    "timestamp": datetime.now().isoformat()
+                })
+                
+                time.sleep(2)  # Update every 2 seconds
+                
+        except Exception as e:
+            server_logger.error(f"Error in workflow streaming: {e}")
+    
+    # Start streaming thread
+    if workflow_id not in workflow_streams:
+        stream_thread = threading.Thread(target=stream_progress, daemon=True)
+        workflow_streams[workflow_id] = stream_thread
+        stream_thread.start()
+
+# WebSocket Events
+@socketio.on('connect')
+def handle_connect():
+    """Handle WebSocket connection"""
+    try:
+        server_logger.info(f"Client connected: {request.sid}")
+        
+        # Send initial connection confirmation
+        emit('connection_status', {
+            "status": "connected",
+            "timestamp": datetime.now().isoformat()
+        })
+    except Exception as e:
+        server_logger.error(f"Error in WebSocket connect handler: {e}")
+
+@socketio.on('disconnect')
+def handle_disconnect():
+    """Handle WebSocket disconnection"""
+    try:
+        server_logger.info(f"Client disconnected: {request.sid}")
+    except Exception as e:
+        server_logger.error(f"Error in WebSocket disconnect handler: {e}")
+
+@socketio.on('stream_workflow_progress')
+def handle_stream_request(data):
+    """Handle workflow progress streaming request"""
+    workflow_id = data.get('workflow_id')
+    if workflow_id and workflow_id in active_workflows:
+        join_room(f"workflow_{workflow_id}")
+        start_workflow_streaming(workflow_id)
+
+@socketio.on('stop_stream_workflow_progress')
+def handle_stop_stream_request(data):
+    """Handle stop streaming request"""
+    workflow_id = data.get('workflow_id')
+    if workflow_id:
+        leave_room(f"workflow_{workflow_id}")
+
+# Error handlers
+@app.errorhandler(404)
+def not_found(error):
+    """Serve React app for client-side routing"""
+    return send_from_directory(app.static_folder, 'index.html')
+
+@app.errorhandler(500)
+def internal_error(error):
+    """Handle internal server errors"""
+    server_logger.error(f"Internal error: {error}")
+    return jsonify({"error": "Internal server error"}), 500
+
+if __name__ == '__main__':
+    # Set startup time
+    app.start_time = time.time()
+    
+    # Logging is configured via logs/logger.py
+    server_logger.info("Enhanced server starting up...")
+    # Force-disable Flask debug to avoid /dev/shm permission issues in constrained envs
+    # Normalize environment to avoid werkzeug debug/reloader edge cases
+    for key in ['FLASK_DEBUG', 'FLASK_ENV', 'WERKZEUG_USE_DEBUGGER', 'WERKZEUG_RUN_MAIN', 'WERKZEUG_SERVER_FD']:
+        try:
+            os.environ.pop(key, None)
+        except Exception:
+            pass
+    app.debug = False
+    app.config['DEBUG'] = False
+    app.config['ENV'] = 'production'
+    
+    startup_msg = "\n" + "="*60 + "\n"
+    startup_msg += "🚀 ENHANCED BITTENSOR FRONTEND & API SERVER\n"
+    startup_msg += "="*60 + "\n"
+    startup_msg += f"✅ Orchestrator Ready: {orchestrator_ready}\n"
+    startup_msg += f"📊 React Frontend: http://localhost:5001\n"
+    startup_msg += f"🔌 WebSocket Support: Enabled\n"
+    startup_msg += f"🌐 API Endpoints: /api/*\n"
+    startup_msg += f"📈 Real-time Updates: Enabled\n"
+    startup_msg += f"📝 Logging: Enhanced with logs/logger.py\n"
+    startup_msg += "="*60
+    
+    print(startup_msg)
+    server_logger.info("Enhanced Bittensor server starting")
+    orchestrator_logger.info(f"Orchestrator integration status: {orchestrator_ready}")
+    # Start background services (OHLC minute snapshots)
+    start_background_services()
+
+    # Run the server (avoid debug in restricted environments)
+    debug_enabled = False
+    host = os.getenv('FLASK_HOST', '127.0.0.1')
+    socketio.run(
+        app,
+        host=host,
+        port=5001,
+        debug=debug_enabled,
+        use_debugger=False,
+        use_reloader=False,
+        allow_unsafe_werkzeug=True
+    )

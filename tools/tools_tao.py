@@ -16,6 +16,7 @@ except Exception:  # pragma: no cover - optional
 
 from . import taoTools as tt
 from logs.logger import log_tool_call
+import time as _time
 
 def log_tool_wrapper(tool_name: str):
     """Decorator to log tool calls with error handling."""
@@ -77,6 +78,27 @@ def fetch_tao_ohlc(
         timestamp_start=timestamp_start,
         timestamp_end=timestamp_end,
         page=page,
+        limit=limit,
+        asset=asset,
+    )
+
+
+@_lc_tool
+@log_tool_wrapper("fetch_tao_ohlc_last_hours")
+def fetch_tao_ohlc_last_hours(
+    hours_from_end: int,
+    period: str = "1h",
+    limit: int = 200,
+    asset: str = "tao",
+) -> List[Dict[str, Any]]:
+    """Get TAO OHLC candles for the last N hours. Args: hours_from_end, period ('1h'|'1d'|'1m'), limit, asset."""
+    end = int(_time.time())
+    start = end - int(hours_from_end) * 3600
+    return tt.fetch_TAO_ohlc(
+        period=period,
+        timestamp_start=start,
+        timestamp_end=end,
+        page=1,
         limit=limit,
         asset=asset,
     )

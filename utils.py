@@ -1,8 +1,14 @@
 from datetime import datetime, timezone
 from typing import Optional, Any, cast, List, Dict, Callable
-import os, requests, time, math
+import os, requests, time, math, threading, random
 from requests import Response
-import random
+try:
+    from config.config import config_manager
+except Exception:
+    class _Dummy:
+        def get_var(self, *args, **kwargs):
+            return None
+    config_manager = _Dummy()
 
 
 def rao_to_tao(x: str) -> float:
@@ -51,7 +57,92 @@ def _extract_list(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 _API_PAGE_CAP = 200  # TaoStats cap (adjust if their docs change)
-_PAGE_SLEEP = 0.2  # seconds between page calls
+# Inter-page sleep is handled by the shared token bucket rate limiter.
+# Keep this at 0 to maximize throughput up to configured QPS.
+_PAGE_SLEEP = 0.0  # seconds between page calls
+
+# -----------------
+# Rate limiting
+# -----------------
+
+class _TokenBucketLimiter:
+    def __init__(self, qps: float = 2.0, burst: int = 5):
+        self.capacity = max(1, int(burst))
+        self.tokens = float(self.capacity)
+        self.refill_rate = max(0.1, float(qps))  # tokens per second
+        self.last = time.monotonic()
+        self.lock = threading.Lock()
+
+    def configure(self, qps: float, burst: int):
+        with self.lock:
+            self.capacity = max(1, int(burst))
+            self.refill_rate = max(0.1, float(qps))
+            self.tokens = min(self.tokens, self.capacity)
+            self.last = time.monotonic()
+
+    def acquire(self, cost: float = 1.0):
+        with self.lock:
+            now = time.monotonic()
+            elapsed = now - self.last
+            self.last = now
+            self.tokens = min(self.capacity, self.tokens + elapsed * self.refill_rate)
+            if self.tokens >= cost:
+                self.tokens -= cost
+                return 0.0
+            # need to wait
+            needed = cost - self.tokens
+            wait = needed / self.refill_rate
+        time.sleep(wait)
+        with self.lock:
+            # deduct after sleep
+            self.tokens = max(0.0, self.tokens - 0.0)  # keep bounded
+        return wait
+
+
+_DEFAULT_QPS = float(config_manager.get_var('API_MAX_QPS', 2.0) or 2.0)
+_DEFAULT_BURST = int(config_manager.get_var('API_BURST', 5) or 5)
+_rate_limiter = _TokenBucketLimiter(qps=_DEFAULT_QPS, burst=_DEFAULT_BURST)
+
+def set_api_rate_limits(qps: float, burst: int) -> None:
+    _rate_limiter.configure(qps, burst)
+
+# -----------------
+# API metrics
+# -----------------
+_metrics_lock = threading.Lock()
+_api_metrics: Dict[str, Any] = {
+    "total_requests": 0,
+    "total_retries": 0,
+    "total_429": 0,
+    "status_counts": {},
+}
+
+def _metrics_inc(key: str, inc: int = 1):
+    with _metrics_lock:
+        _api_metrics[key] = int(_api_metrics.get(key, 0)) + inc
+
+def _metrics_status(status: int):
+    with _metrics_lock:
+        sc = _api_metrics.get("status_counts", {})
+        sc[str(status)] = int(sc.get(str(status), 0)) + 1
+        _api_metrics["status_counts"] = sc
+
+def get_api_metrics(reset: bool = False) -> Dict[str, Any]:
+    with _metrics_lock:
+        snap = {
+            "total_requests": _api_metrics.get("total_requests", 0),
+            "total_retries": _api_metrics.get("total_retries", 0),
+            "total_429": _api_metrics.get("total_429", 0),
+            "status_counts": dict(_api_metrics.get("status_counts", {})),
+            "qps": getattr(_rate_limiter, "refill_rate", _DEFAULT_QPS),
+            "burst": getattr(_rate_limiter, "capacity", _DEFAULT_BURST),
+        }
+        if reset:
+            _api_metrics["total_requests"] = 0
+            _api_metrics["total_retries"] = 0
+            _api_metrics["total_429"] = 0
+            _api_metrics["status_counts"] = {}
+        return snap
 
 
 def _paged_history_fetch(
@@ -204,10 +295,14 @@ def _get_with_backoff(
 ) -> Response:  # <--- tell Pyright it returns a Response
     """GET with exponential backoff + jitter. Retries 429/502/503/504."""
     for attempt in range(max_retries):
+        _rate_limiter.acquire(1.0)
+        _metrics_inc("total_requests", 1)
         r = requests.get(url, headers=headers, params=params, timeout=timeout)
+        _metrics_status(r.status_code)
         if r.status_code == 200:
             return r
         if r.status_code in (429, 502, 503, 504):
+            _metrics_inc("total_retries", 1)
             ra = r.headers.get("Retry-After")
             if ra:
                 try:
@@ -217,6 +312,8 @@ def _get_with_backoff(
             else:
                 wait = base_delay * (2**attempt)
             wait += random.uniform(0, 0.4)
+            if r.status_code == 429:
+                _metrics_inc("total_429", 1)
             time.sleep(wait)
             continue
         r.raise_for_status()

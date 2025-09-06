@@ -1,0 +1,40 @@
+version: "3.9"
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    ports:
+      - "5001:5001"
+    volumes:
+      - ./:/app
+    env_file:
+      - .env
+    environment:
+      - FLASK_RUN_PORT=5001
+      - PYTHONUNBUFFERED=1
+      # These come from .env (do not hardcode secrets)
+      # - BTCLI_PASSWORD=${BTCLI_PASSWORD}
+      # - COLDKEY_WALLET_NAME=${COLDKEY_WALLET_NAME}
+      # - HOTKEY_WALLET_NAME=${HOTKEY_WALLET_NAME}
+    volumes:
+      # Mount WSL wallet dir to container root's bittensor wallet path (read-only)
+      # Adjust if your wallet path differs
+      - ~/.bittensor/wallets:/root/.bittensor/wallets:ro
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./react_ui:/app/react_ui
+    env_file:
+      - .env
+    environment:
+      - CHOKIDAR_USEPOLLING=true
+    depends_on:
+      - backend
+    restart: unless-stopped

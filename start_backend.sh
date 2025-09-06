@@ -1,0 +1,205 @@
+#!/bin/bash
+
+# Backend-Only Startup Script
+# Starts the enhanced Flask backend API server
+
+set -e  # Exit on any error
+
+# Color codes for output
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+YELLOW='\033[1;33m'
+NC='\033[0m' # No Color
+
+# Project paths
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SERVER_PATH="$PROJECT_ROOT/server"
+
+echo -e "${BLUE}🔧 STARTING BITTENSOR BACKEND API SERVER${NC}"
+echo "=============================================================="
+echo -e "${BLUE}Project Root: ${PROJECT_ROOT}${NC}"
+echo -e "${BLUE}Backend Path: ${SERVER_PATH}${NC}"
+echo "=============================================================="
+
+# Function to check if a command exists
+command_exists() {
+    command -v "$1" >/dev/null 2>&1
+}
+
+# Function to check if port is in use
+check_port() {
+    local port=$1
+    if lsof -ti:$port > /dev/null 2>&1; then
+        echo -e "${YELLOW}⚠️  Port $port is already in use. Killing existing processes...${NC}"
+        lsof -ti:$port | xargs kill -9 2>/dev/null || true
+        sleep 2
+    fi
+}
+
+# Function to cleanup on exit
+cleanup() {
+    echo -e "\n${YELLOW}🛑 Shutting down backend server...${NC}"
+    if [[ -n $BACKEND_PID ]]; then
+        echo -e "${YELLOW}Stopping backend server (PID: $BACKEND_PID)${NC}"
+        kill $BACKEND_PID 2>/dev/null || true
+    fi
+    echo -e "${GREEN}✅ Backend server stopped${NC}"
+    exit 0
+}
+
+# Set up signal handlers
+trap cleanup SIGINT SIGTERM EXIT
+
+# Check prerequisites
+echo -e "${BLUE}🔍 Checking prerequisites...${NC}"
+
+if ! command_exists python3; then
+    echo -e "${RED}❌ Python 3 is required but not installed${NC}"
+    exit 1
+fi
+
+if [[ ! -d "$SERVER_PATH" ]]; then
+    echo -e "${RED}❌ Server directory not found: $SERVER_PATH${NC}"
+    exit 1
+fi
+
+echo -e "${GREEN}✅ Python 3 available${NC}"
+
+# Set up Python environment
+echo -e "\n${BLUE}🐍 Setting up Python environment...${NC}"
+cd "$PROJECT_ROOT"
+
+# Check if virtual environment exists
+if [[ ! -d ".venv" ]]; then
+    echo -e "${YELLOW}Creating virtual environment...${NC}"
+    if command_exists uv; then
+        echo -e "${YELLOW}Using uv to create venv...${NC}"
+        uv venv .venv
+    else
+        python3 -m venv .venv
+    fi
+fi
+
+echo -e "${YELLOW}Activating virtual environment...${NC}"
+source .venv/bin/activate
+
+# Fail-fast guard: ensure we are really inside the project venv
+if [[ -z "$VIRTUAL_ENV" || "$VIRTUAL_ENV" != "$PROJECT_ROOT/.venv" ]]; then
+    echo -e "${RED}❌ Virtual environment is not active or mismatched.${NC}"
+    echo -e "${YELLOW}Expected: $PROJECT_ROOT/.venv${NC}"
+    echo -e "${YELLOW}Activate with:${NC} source .venv/bin/activate"
+    exit 1
+fi
+
+echo -e "${YELLOW}Installing/updating project dependencies (centralized)...${NC}"
+
+# Ensure pip is available in the venv for fallbacks (offline-safe)
+$PROJECT_ROOT/.venv/bin/python -m ensurepip --upgrade >/dev/null 2>&1 || true
+
+# Prefer uv for fast, reproducible installs. Fallback to pip if uv not available.
+USE_UV=false
+if command_exists uv; then
+    USE_UV=true
+    UV_CMD="uv"
+elif [[ -x ".venv/bin/uv" ]]; then
+    USE_UV=true
+    UV_CMD=".venv/bin/uv"
+else
+    # Try to install uv into the venv quietly; ignore failure
+    $PROJECT_ROOT/.venv/bin/python -m pip install -q uv && UV_CMD=".venv/bin/uv" && USE_UV=true || true
+fi
+
+if $USE_UV; then
+    echo -e "${YELLOW}Using uv sync (pyproject/uv.lock)...${NC}"
+    # Use a local cache to avoid permission issues and disable hardlinks
+    export UV_CACHE_DIR="$PROJECT_ROOT/.uv_cache"
+    export UV_LINK_MODE=copy
+    mkdir -p "$UV_CACHE_DIR"
+    # Sync full project per pyproject.toml/uv.lock; if it fails, continue without reinstall
+    if ! $UV_CMD sync; then
+        echo -e "${YELLOW}uv sync failed. Proceeding without reinstall (using existing environment).${NC}"
+    fi
+else
+    echo -e "${YELLOW}Using pip to install project (editable)...${NC}"
+    # Fallback only if pip is available and network is allowed
+    $PROJECT_ROOT/.venv/bin/python -m pip install -q -e . || echo -e "${YELLOW}pip editable install failed; continuing with existing environment.${NC}"
+fi
+
+echo -e "${GREEN}✅ Python environment ready${NC}"
+
+# Clean up port
+echo -e "\n${BLUE}🧹 Cleaning up existing processes...${NC}"
+check_port 5001
+
+# Start backend API server
+echo -e "\n${BLUE}🔧 Starting Enhanced Backend API...${NC}"
+cd "$SERVER_PATH"
+
+# Force non-debug mode for stable startup in restricted environments
+export FLASK_DEBUG=0
+export FLASK_ENV=production
+
+echo -e "${YELLOW}Backend URL: http://localhost:5001${NC}"
+echo -e "${YELLOW}API Endpoints: http://localhost:5001/api/*${NC}"
+echo -e "${YELLOW}WebSocket: ws://localhost:5001${NC}"
+
+# Start backend
+if [[ ! -f "app_enhanced.py" ]]; then
+    echo -e "${RED}❌ Enhanced backend not found: $SERVER_PATH/app_enhanced.py${NC}"
+    exit 1
+fi
+$PROJECT_ROOT/.venv/bin/python3 app_enhanced.py &
+BACKEND_PID=$!
+
+# Save PID for external management
+echo $BACKEND_PID > "$PROJECT_ROOT/.backend.pid"
+
+# Wait for backend to start
+echo -e "${YELLOW}Waiting for backend to initialize...${NC}"
+sleep 3
+
+# Check if backend is running
+if ! kill -0 $BACKEND_PID 2>/dev/null; then
+    echo -e "${RED}❌ Backend failed to start. Check logs for errors${NC}"
+    exit 1
+fi
+
+echo -e "${GREEN}✅ Enhanced Flask backend started (PID: $BACKEND_PID)${NC}"
+
+# Backend ready
+echo ""
+echo "=============================================================="
+echo -e "${GREEN}🎉 BACKEND API SERVER READY!${NC}"
+echo "=============================================================="
+echo -e "${BLUE}🔌 Backend API:${NC} http://localhost:5001"
+echo -e "${BLUE}📚 API Status:${NC} http://localhost:5001/api/status"
+echo -e "${BLUE}🔄 WebSocket:${NC} ws://localhost:5001"
+echo ""
+echo -e "${YELLOW}AVAILABLE ENDPOINTS:${NC}"
+echo -e "${GREEN}✅ /api/status${NC} - System status and health"
+echo -e "${GREEN}✅ /api/orchestrator/templates${NC} - Available workflow templates"
+echo -e "${GREEN}✅ /api/orchestrator/agents${NC} - Agent registry information"
+echo -e "${GREEN}✅ /api/orchestrator/workflow/*${NC} - Workflow management"
+echo -e "${GREEN}✅ /api/orchestrator/agent/execute${NC} - Direct agent commands"
+echo -e "${GREEN}✅ /api/chat${NC} - AI assistant interface"
+echo ""
+echo -e "${YELLOW}ORCHESTRATOR INTEGRATION:${NC}"
+echo -e "${GREEN}✅ Enhanced Orchestrator API${NC} - JSON output & real-time streaming"
+echo -e "${GREEN}✅ Multi-Agent Coordination${NC} - Cross-agent state management"
+echo -e "${GREEN}✅ WebSocket Streaming${NC} - Live workflow progress updates"
+echo -e "${GREEN}✅ Frontend JSON Format${NC} - React-compatible data structures"
+echo ""
+echo "=============================================================="
+echo -e "${BLUE}💡 TIP: Test the API with: curl http://localhost:5001/api/status${NC}"
+echo -e "${YELLOW}📝 PID saved to: .backend.pid${NC}"
+echo -e "${RED}🛑 Press Ctrl+C to stop the backend server${NC}"
+echo "=============================================================="
+
+# Monitor the backend process
+echo -e "${BLUE}📊 Monitoring backend server...${NC}"
+while kill -0 $BACKEND_PID 2>/dev/null; do
+    sleep 5
+done
+
+echo -e "${RED}❌ Backend process ended unexpectedly${NC}"

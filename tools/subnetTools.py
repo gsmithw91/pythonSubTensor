@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import time
 import csv
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Optional, Tuple, Union
 
 from config.config import SUBNET_LIVE_URL, SUBNET_UDF_URL, SUBNET_HIST_URL, HEADER
 from utils import (
@@ -18,15 +18,42 @@ from utils import (
     _extract_obj,
     _paged_before_block_fetch,
 )
+from logs.logger import data_export_logger, log_data_export, log_api_call
 
 # ---------------------------
 # Low-level fetchers (keep)
 # ---------------------------
 
 def fetch_subnets_live() -> List[Dict[str, Any]]:
-    r = _get_with_backoff(SUBNET_LIVE_URL, headers=HEADER, timeout=20)
-    r.raise_for_status()
-    return _extract_list(r.json())
+    start_time = time.time()
+    data_export_logger.info("Starting fetch_subnets_live() API call")
+    
+    try:
+        r = _get_with_backoff(SUBNET_LIVE_URL, headers=HEADER, timeout=20)
+        r.raise_for_status()
+        result = _extract_list(r.json())
+        
+        duration = time.time() - start_time
+        log_api_call(
+            endpoint="subnets_live",
+            params={},
+            response_size=len(str(r.content)),
+            duration=duration,
+            success=True
+        )
+        data_export_logger.info(f"Successfully fetched {len(result)} live subnets")
+        return result
+    except Exception as e:
+        duration = time.time() - start_time
+        log_api_call(
+            endpoint="subnets_live",
+            params={},
+            response_size=0,
+            duration=duration,
+            success=False,
+            error=str(e)
+        )
+        raise
 
 def fetch_subnet_pool_history(
     netuid: int, limit: int = 200, before_block: Optional[int] = None
@@ -39,15 +66,16 @@ def fetch_subnet_pool_history(
     return _extract_list(r.json())
 
 def fetch_subnet_ohlc(
-    netuid: int, start_unix: int, end_unix: int, res: str = "60"
+    netuid: int, start_unix: int, end_unix: int, res: Union[str, int] = "60"
 ) -> Tuple[Dict[str, Any], str]:
     if int(start_unix) >= int(end_unix):
         raise ValueError(f"'from' ({start_unix}) must be < 'to' ({end_unix})")
     symbol = f"SUB-{int(netuid)}"
+    resolution = _normalize_resolution(res)
     r = _get_with_backoff(
         SUBNET_UDF_URL,
         headers=HEADER,
-        params={"symbol": symbol, "from": int(start_unix), "to": int(end_unix), "resolution": str(res)},
+        params={"symbol": symbol, "from": int(start_unix), "to": int(end_unix), "resolution": resolution},
         timeout=30,
     )
     if r.status_code != 200:
@@ -55,6 +83,35 @@ def fetch_subnet_ohlc(
         r.raise_for_status()
     payload = r.json()
     return (_extract_obj(payload) if isinstance(payload, dict) else payload), symbol
+
+
+def _normalize_resolution(res: Union[str, int]) -> str:
+    """
+    Normalize human-friendly resolution tokens to TradingView UDF-compatible values.
+    Accepts: '1m','5m','15m','30m','1h','4h','1d' or numeric strings/ints ('1','5','60','240').
+    Returns: '1','5','15','30','60','240','D' accordingly.
+    """
+    if isinstance(res, int):
+        return str(res)
+    if isinstance(res, str):
+        token = res.strip().lower()
+        mapping = {
+            "1m": "1",
+            "5m": "5",
+            "15m": "15",
+            "30m": "30",
+            "1h": "60",
+            "4h": "240",
+            "1d": "D",
+        }
+        if token in mapping:
+            return mapping[token]
+        # Pass through common numeric strings like '60','240'
+        if token.isdigit():
+            return token
+        # Fallback: return original; server may accept
+        return res
+    return str(res)
 
 # ---------------------------
 # AMM math (keep)
@@ -100,12 +157,22 @@ def normalize_subnet_live_row(row: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 def normalize_subnet_hist_row(row: Dict[str, Any]) -> Dict[str, Any]:
-    ts = _to_int(row.get("timestamp"))
+    # API returns timestamp as ISO string, need to convert to unix timestamp
+    timestamp_iso = row.get("timestamp")  # e.g., "2025-09-04T16:29:36.001Z"
+    ts = None
+    if timestamp_iso:
+        try:
+            from datetime import datetime
+            dt = datetime.fromisoformat(timestamp_iso.replace('Z', '+00:00'))
+            ts = int(dt.timestamp())
+        except Exception:
+            ts = None
+    
     return {
         "netuid": _to_int(row.get("netuid")),
         "block_number": _to_int(row.get("block_number")),
         "timestamp_unix": ts,
-        "timestamp_iso": to_iso(ts) if ts is not None else None,
+        "timestamp_iso": timestamp_iso,
         "price_tao_per_alpha": _to_float(row.get("price")),
         "tao_reserve": _safe_rao_to_tao(row.get("total_tao")),
         "alpha_reserve": _safe_rao_to_tao(row.get("alpha_in_pool")),
@@ -136,7 +203,7 @@ def fetch_subnet_ohlc_windowed(
     netuid: int,
     start_unix: int,
     end_unix: int,
-    res: str = "60",
+    res: Union[str, int] = "60",
     window_seconds: int = 7 * 24 * 3600,
 ) -> Dict[str, Any]:
     """Walks the time range in windows and merges UDF payloads."""
@@ -151,14 +218,14 @@ def fetch_subnet_ohlc_windowed(
                 merged[k].extend(part.get(k, []))
         # 'no_data' or other statuses: just advance
         cursor = window_end
-        time.sleep(0.2)
+        # No fixed sleep here; the global token bucket limiter governs QPS.
     return merged
 
 def fetch_subnet_ohlc_windowed_to_csv(
     netuid: int,
     start_unix: int,
     end_unix: int,
-    res: str = "60",
+    res: Union[str, int] = "60",
     window_seconds: int = 7 * 24 * 3600,
     out_name: Optional[str] = None,
 ) -> int:
@@ -184,7 +251,7 @@ def page_pool_history_normalized(
     per_page: int = 200,
     max_pages: int = 50,
     start_before_block: Optional[int] = None,
-    per_call_delay: float = 0.25,
+    per_call_delay: float = 0.0,
 ) -> List[Dict[str, Any]]:
     """
     Pager that returns **normalized** pool history rows in-memory (no CSV).
@@ -208,24 +275,81 @@ def fetch_subnet_pool_history_paged_to_csv(
     per_page: int = 200,
     max_pages: int = 50,
     start_before_block: Optional[int] = None,
-    per_call_delay: float = 0.25,
+    per_call_delay: float = 0.0,
 ) -> int:
-    norm = page_pool_history_normalized(
-        netuid=int(subnet_id),
-        per_page=per_page,
-        max_pages=max_pages,
-        start_before_block=start_before_block,
-        per_call_delay=per_call_delay,
-    )
-    out_path = os.path.join("data", "subnetPoolHistPaged", path)
-    return _write_csv(norm, out_path)
+    data_export_logger.info(f"Starting fetch_subnet_pool_history_paged_to_csv() - subnet {subnet_id} to {path}")
+    
+    try:
+        norm = page_pool_history_normalized(
+            netuid=int(subnet_id),
+            per_page=per_page,
+            max_pages=max_pages,
+            start_before_block=start_before_block,
+            per_call_delay=per_call_delay,
+        )
+        out_path = os.path.join("data", "subnetPoolHistPaged", path)
+        rows_written = _write_csv(norm, out_path)
+        
+        log_data_export(
+            operation="fetch_subnet_pool_history_paged_to_csv",
+            data_type="subnet_pool_history",
+            file_path=out_path,
+            rows_written=rows_written,
+            params={
+                "subnet_id": subnet_id,
+                "per_page": per_page,
+                "max_pages": max_pages,
+                "start_before_block": start_before_block
+            },
+            success=True
+        )
+        
+        return rows_written
+    except Exception as e:
+        log_data_export(
+            operation="fetch_subnet_pool_history_paged_to_csv",
+            data_type="subnet_pool_history",
+            file_path=path,
+            rows_written=0,
+            params={"subnet_id": subnet_id},
+            success=False,
+            error=str(e)
+        )
+        raise
 
 def write_subnets_live_snapshot(csv_path: str) -> int:
     """Optional: persist a live snapshot for liquidity screening."""
-    rows = [normalize_subnet_live_row(p) for p in fetch_subnets_live()]
-    rows.sort(key=lambda x: (x.get("netuid") or 0))
-    out = os.path.join("data", "subnetsCurrent", csv_path)
-    return _write_csv(rows, out)
+    data_export_logger.info(f"Starting write_subnets_live_snapshot() - saving to {csv_path}")
+    
+    try:
+        raw_data = fetch_subnets_live()
+        rows = [normalize_subnet_live_row(p) for p in raw_data]
+        rows.sort(key=lambda x: (x.get("netuid") or 0))
+        out = os.path.join("data", "subnetsCurrent", csv_path)
+        
+        rows_written = _write_csv(rows, out)
+        
+        log_data_export(
+            operation="write_subnets_live_snapshot",
+            data_type="subnets_live",
+            file_path=out,
+            rows_written=rows_written,
+            params={"csv_path": csv_path},
+            success=True
+        )
+        
+        return rows_written
+    except Exception as e:
+        log_data_export(
+            operation="write_subnets_live_snapshot",
+            data_type="subnets_live", 
+            file_path=csv_path,
+            rows_written=0,
+            params={"csv_path": csv_path},
+            success=False,
+            error=str(e)
+        )
+        raise
 
 # ---------------------------
 # Internal CSV helper

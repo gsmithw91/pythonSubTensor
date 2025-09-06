@@ -48,6 +48,10 @@ def log_tool_wrapper(tool_name: str):
 @log_tool_wrapper("btcli_wallet_balance")
 def btcli_wallet_balance(wallet_name: Optional[str] = None) -> Dict[str, Any]:
     """Get wallet balance parsed as JSON-like dict. Args: wallet_name (optional)."""
+    # Use configured wallet name if none provided
+    if wallet_name is None:
+        from config.config import get_default_wallet_name
+        wallet_name = get_default_wallet_name()
     return st.wallet_balance_json(wallet_name=wallet_name)
 
 
@@ -91,31 +95,6 @@ def btcli_stake_list(wallet_name: Optional[str] = None) -> Dict[str, Any]:
     return stake_data
 
 
-@_lc_tool
-@log_tool_wrapper("btcli_stake_add")
-def btcli_stake_add(
-    netuids: Optional[str] = None,
-    amount: Optional[str] = None,
-    wallet_name: Optional[str] = None,
-    wallet_hotkey: Optional[str] = None,
-    netuid: Optional[int] = None,
-    dest_hotkey: Optional[str] = None,
-    auto_confirm: bool = True,
-    extra_args: Optional[List[str]] = None,
-) -> Dict[str, Any]:
-    """Non-interactive stake add when possible. Prefer providing amount and either netuid or netuids.
-    Optional: wallet_name, wallet_hotkey, dest_hotkey, auto_confirm.
-    Returns {'returncode', 'stdout', 'stderr'}."""
-    return st.stake_add_exec(
-        wallet_name=wallet_name,
-        wallet_hotkey=wallet_hotkey,
-        netuid=netuid,
-        dest_hotkey=dest_hotkey,
-        netuids_csv=netuids,
-        amount=amount,
-        auto_confirm=auto_confirm,
-        extra_args=extra_args,
-    )
 
 
 @_lc_tool

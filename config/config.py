@@ -2,28 +2,159 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List
+from pathlib import Path
 
-# Load environment variables from .env file manually
+# Centralized configuration loading with comprehensive validation
+class ConfigManager:
+    """Centralized configuration manager for the Bittensor system."""
+    
+    def __init__(self):
+        self._loaded = False
+        self._env_vars = {}
+        self._missing_vars = []
+        self._config_errors = []
+        
+    def load_environment(self, force_reload: bool = False) -> Dict[str, Any]:
+        """Load and validate all environment variables."""
+        if self._loaded and not force_reload:
+            return self._get_status()
+            
+        self._env_vars = {}
+        self._missing_vars = []
+        self._config_errors = []
+        
+        # Load .env file first
+        self._load_env_file()
+        
+        # Load and validate required environment variables
+        self._load_required_vars()
+        
+        # Load optional environment variables
+        self._load_optional_vars()
+        
+        self._loaded = True
+        return self._get_status()
+    
+    def _load_env_file(self):
+        """Load environment variables from .env file."""
+        env_file = Path(__file__).parent.parent / '.env'
+        if env_file.exists():
+            try:
+                with open(env_file, 'r') as f:
+                    for line_num, line in enumerate(f, 1):
+                        line = line.strip()
+                        if line and not line.startswith('#') and '=' in line:
+                            try:
+                                key, value = line.split('=', 1)
+                                key = key.strip()
+                                value = value.strip().strip('"\'')
+                                os.environ[key] = value
+                            except Exception as e:
+                                self._config_errors.append(f"Error parsing .env line {line_num}: {e}")
+            except Exception as e:
+                self._config_errors.append(f"Error reading .env file: {e}")
+    
+    def _load_required_vars(self):
+        """Load and validate required environment variables."""
+        required_vars = {
+            'BTCLI_PASSWORD': 'Password for btcli operations',
+            'COLDKEY_WALLET_NAME': 'Default coldkey wallet name',
+            'HOTKEY_WALLET_NAME': 'Default hotkey wallet name',
+            'OLLAMA_MODEL': 'Ollama model for AI operations'
+        }
+        
+        for var, description in required_vars.items():
+            value = os.getenv(var)
+            if value:
+                self._env_vars[var] = {
+                    'value': value,
+                    'description': description,
+                    'required': True,
+                    'loaded': True
+                }
+            else:
+                self._missing_vars.append(var)
+                self._env_vars[var] = {
+                    'value': None,
+                    'description': description,
+                    'required': True,
+                    'loaded': False
+                }
+    
+    def _load_optional_vars(self):
+        """Load optional environment variables."""
+        optional_vars = {
+            'BTCLI_PATH': 'Custom path to btcli executable',
+            'LOG_LEVEL': 'Logging level (DEBUG, INFO, WARNING, ERROR)',
+            'MAX_CONCURRENT_OPERATIONS': 'Maximum concurrent staking operations',
+            'DEFAULT_TIMEOUT': 'Default timeout for operations in seconds',
+            'OLLAMA_MODEL_SIMPLE': 'Ollama model for simple agents (default: llama3.1:latest)',
+            'OLLAMA_MODEL_COMPLEX': 'Ollama model for complex agents (default: gpt-oss:20b)'
+        }
+        
+        for var, description in optional_vars.items():
+            value = os.getenv(var)
+            self._env_vars[var] = {
+                'value': value,
+                'description': description,
+                'required': False,
+                'loaded': value is not None
+            }
+    
+    def _get_status(self) -> Dict[str, Any]:
+        """Get current configuration status."""
+        return {
+            'loaded': self._loaded,
+            'env_vars': self._env_vars,
+            'missing_required': self._missing_vars,
+            'config_errors': self._config_errors,
+            'is_valid': len(self._missing_vars) == 0 and len(self._config_errors) == 0
+        }
+    
+    def get_var(self, var_name: str, default: Any = None) -> Any:
+        """Get environment variable value with fallback."""
+        if not self._loaded:
+            self.load_environment()
+        
+        var_info = self._env_vars.get(var_name)
+        if var_info and var_info['loaded']:
+            return var_info['value']
+        return default
+    
+    def validate_configuration(self) -> Dict[str, Any]:
+        """Validate current configuration and return detailed status."""
+        status = self.load_environment()
+        
+        validation_result = {
+            'is_valid': status['is_valid'],
+            'summary': {
+                'total_vars': len(self._env_vars),
+                'loaded_vars': sum(1 for v in self._env_vars.values() if v['loaded']),
+                'missing_required': len(self._missing_vars),
+                'config_errors': len(self._config_errors)
+            },
+            'details': status
+        }
+        
+        return validation_result
+
+# Global configuration manager instance
+config_manager = ConfigManager()
+
+# Legacy function for backward compatibility
 def load_env_file():
-    """Load environment variables from .env file."""
-    env_file = os.path.join(os.path.dirname(os.path.dirname(__file__)), '.env')
-    if os.path.exists(env_file):
-        with open(env_file, 'r') as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith('#') and '=' in line:
-                    key, value = line.split('=', 1)
-                    # Remove quotes if present
-                    value = value.strip('"\'')
-                    os.environ[key] = value
+    """Legacy function - use config_manager.load_environment() instead."""
+    config_manager.load_environment()
 
-# Load .env file
-load_env_file()
+# Auto-load environment on import
+config_manager.load_environment()
 
 HEADER = {
     "accept": "application/json",
-    "Authorization": "tao-2c6b0722-d580-4562-892a-c600a4eff397:48c959c3",
+    # Authorization key should be provided via environment in production;
+    # the following value is a placeholder in local dev only.
+    "Authorization": os.getenv("TAOSTATS_AUTH", "tao-2c6b0722-d580-4562-892a-c600a4eff397:48c959c3"),
 }
 
 TAO_LIVE_URL = "https://api.taostats.io/api/price/latest/v1"
@@ -35,24 +166,20 @@ SUBNET_LIVE_URL = "https://api.taostats.io/api/dtao/pool/latest/v1"  # snapshot
 SUBNET_HIST_URL = "https://api.taostats.io/api/dtao/pool/history/v1"  # reserves history
 SUBNET_UDF_URL = "https://api.taostats.io/api/dtao/tradingview/udf/history"  # OHCL
 
-# Default wallet configuration
-DEFAULT_WALLET_CONFIG = {
-    "default_wallet_name": "STSCryptoVid",
-    "default_wallet_hotkey": "TestHotKey",
-    "default_extra_args": ["--unsafe"]  # Only --unsafe, let stdin handle confirmation
-}
-
-
-
+# Default wallet configuration using centralized config manager
 def get_default_wallet_config() -> Dict[str, Any]:
-    """Get default wallet configuration, with optional override from config file."""
-    config_file = os.path.join(os.path.dirname(__file__), "wallet_config.json")
+    """Get default wallet configuration using centralized config manager."""
+    config_file = Path(__file__).parent / "wallet_config.json"
     
-    # Start with defaults
-    config = DEFAULT_WALLET_CONFIG.copy()
+    # Start with environment-based defaults
+    config = {
+        "default_wallet_name": config_manager.get_var('COLDKEY_WALLET_NAME', 'STSCryptoVid'),
+        "default_wallet_hotkey": config_manager.get_var('HOTKEY_WALLET_NAME', 'TestHotKey'),
+        "default_extra_args": ["--unsafe"]  # Only --unsafe, let stdin handle confirmation
+    }
     
     # Override with file config if it exists
-    if os.path.exists(config_file):
+    if config_file.exists():
         try:
             with open(config_file, 'r') as f:
                 file_config = json.load(f)
@@ -62,9 +189,9 @@ def get_default_wallet_config() -> Dict[str, Any]:
     
     return config
 
-def save_wallet_config(wallet_name: Optional[str] = None, wallet_hotkey: Optional[str] = None, extra_args: Optional[list] = None) -> None:
+def save_wallet_config(wallet_name: Optional[str] = None, wallet_hotkey: Optional[str] = None, extra_args: Optional[List[str]] = None) -> None:
     """Save wallet configuration to file."""
-    config_file = os.path.join(os.path.dirname(__file__), "wallet_config.json")
+    config_file = Path(__file__).parent / "wallet_config.json"
     
     config = get_default_wallet_config()
     
@@ -80,3 +207,68 @@ def save_wallet_config(wallet_name: Optional[str] = None, wallet_hotkey: Optiona
             json.dump(config, f, indent=2)
     except Exception as e:
         print(f"Warning: Could not save wallet config: {e}")
+
+# Convenience functions for accessing configuration
+def get_btcli_password() -> Optional[str]:
+    """Get BTCLI password from centralized config."""
+    return config_manager.get_var('BTCLI_PASSWORD')
+
+def get_default_wallet_name() -> str:
+    """Get default wallet name from centralized config."""
+    return config_manager.get_var('COLDKEY_WALLET_NAME', 'STSCryptoVid')
+
+def get_default_hotkey_name() -> str:
+    """Get default hotkey name from centralized config."""
+    return config_manager.get_var('HOTKEY_WALLET_NAME', 'TestHotKey')
+
+def get_ollama_model() -> str:
+    """Get Ollama model from centralized config."""
+    return config_manager.get_var('OLLAMA_MODEL', 'gpt-oss:20b')
+
+# Agent complexity classification for model selection
+AGENT_COMPLEXITY = {
+    # Complex agents - require advanced reasoning (use gpt-oss:20b)
+    'analysis_agent': 'complex', 
+    'strategy_agent': 'complex',
+    'decision_agent': 'complex',
+    'orchestrator_agent': 'complex',  # Needs smart delegation and reasoning
+    
+    # Simple agents - execute straightforward operations (use llama3.1:latest)
+    'stake_agent': 'simple',
+    'subnet_data_agent': 'simple',
+    'data_loader_agent': 'simple',
+    'data_manager_agent': 'simple'
+}
+
+def get_agent_model(agent_name: str) -> str:
+    """Get appropriate model for specific agent based on complexity."""
+    complexity = AGENT_COMPLEXITY.get(agent_name, 'complex')  # Default to complex for safety
+    
+    if complexity == 'simple':
+        return config_manager.get_var('OLLAMA_MODEL_SIMPLE', 'llama3.1:latest')
+    else:
+        return config_manager.get_var('OLLAMA_MODEL_COMPLEX', 'gpt-oss:20b')
+
+def get_ollama_llm(agent_name: str = None, temperature: float = 0.0):
+    """
+    Get configured Ollama LLM instance for agents.
+    
+    Args:
+        agent_name: Name of the agent (determines model complexity)
+        temperature: Model temperature for response variability
+        
+    Returns:
+        ChatOllama instance configured for the agent
+    """
+    try:
+        from langchain_ollama import ChatOllama
+    except ImportError:
+        raise ImportError("langchain-ollama not installed. Install: pip install langchain-ollama")
+    
+    if agent_name:
+        model = get_agent_model(agent_name)
+    else:
+        # Fallback to default model if no agent specified
+        model = get_ollama_model()
+    
+    return ChatOllama(model=model, temperature=temperature)

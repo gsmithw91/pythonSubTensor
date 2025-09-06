@@ -1,0 +1,12 @@
+FROM node:18-alpine
+
+WORKDIR /app/react_ui
+
+COPY react_ui/package.json react_ui/package-lock.json* ./
+RUN npm ci || npm install
+
+COPY react_ui/ /app/react_ui/
+
+EXPOSE 3000
+CMD ["npm", "start"]
+

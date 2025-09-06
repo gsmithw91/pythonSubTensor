@@ -1,7 +1,12 @@
+#!/usr/bin/env python3
 from __future__ import annotations
 
 import argparse
 import sys
+import os
+
+# Add project root to Python path
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tools import stakeTools as st
 
