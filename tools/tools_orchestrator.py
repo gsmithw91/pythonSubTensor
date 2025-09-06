@@ -1339,6 +1339,31 @@ def _execute_stake_agent_direct(command: str, parameters: Dict[str, Any]) -> Dic
 def _execute_analysis_agent_direct(command: str, parameters: Dict[str, Any]) -> Dict[str, Any]:
     """Execute analysis agent commands by calling the real agent implementation"""
     try:
+        # Fast-path: direct tools that don't need LLM reasoning
+        if command in {"quick_returns_summary"}:
+            try:
+                from tools.tools_returns_quick import quick_returns_summary
+                result = quick_returns_summary.invoke(parameters) if hasattr(quick_returns_summary, 'invoke') else quick_returns_summary(**parameters)
+                return {
+                    "agent": "analysis_agent",
+                    "command": command,
+                    "status": "completed" if result.get("success", True) else "failed",
+                    "success": bool(result.get("success", True)),
+                    "timestamp": datetime.now().isoformat(),
+                    "result": result,
+                    "message": result.get("message", "Quick returns summary")
+                }
+            except Exception as e:
+                return {
+                    "agent": "analysis_agent",
+                    "command": command,
+                    "status": "failed",
+                    "success": False,
+                    "error": str(e),
+                    "timestamp": datetime.now().isoformat(),
+                    "message": f"Failed to run quick_returns_summary: {str(e)}"
+                }
+
         # Import and build the real analysis agent
         from agents.analysis_agent import build_analysis_agent
         from langchain_core.messages import HumanMessage

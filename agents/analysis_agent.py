@@ -169,6 +169,8 @@ def build_analysis_agent():
         smart_file_selector,
         load_csv_data,
         describe_dataset,
+        # Quick returns from local CSVs
+        __import__('tools.tools_returns_quick').tools_returns_quick.quick_returns_summary,
         correlation_analysis,
         time_series_analysis,
         comparative_analysis,

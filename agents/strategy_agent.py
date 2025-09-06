@@ -154,6 +154,8 @@ def build_strategy_agent():
         backtest_strategy,
         track_strategy_performance,
         compare_strategies,
+        # Quick returns for rapid ranking inputs
+        __import__('tools.tools_returns_quick').tools_returns_quick.quick_returns_summary,
         # Core strategy tools
         discover_analysis_files,
         get_latest_analysis_summary,
