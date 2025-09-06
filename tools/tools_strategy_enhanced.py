@@ -70,12 +70,20 @@ def backtest_strategy(
         Dict containing backtest results and performance metrics
     """
     try:
-        # Discover historical data if not provided
+        # Discover historical data if not provided (prefer analysis_ready, then combined)
         if not historical_data:
-            data_files = list(Path("data/combined").glob("*.csv"))
-            if not data_files:
-                return {"success": False, "error": "No historical data found"}
-            historical_data = str(sorted(data_files)[-1])
+            candidates = []
+            try:
+                candidates.extend(list(Path("data/analysis_ready").glob("*.csv")))
+            except Exception:
+                pass
+            try:
+                candidates.extend(list(Path("data/combined").glob("*.csv")))
+            except Exception:
+                pass
+            if not candidates:
+                return {"success": False, "error": "No historical data found in analysis_ready or combined"}
+            historical_data = str(sorted(candidates)[-1])
         
         # Load historical data
         df = pd.read_csv(historical_data)

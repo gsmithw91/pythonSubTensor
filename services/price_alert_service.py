@@ -50,6 +50,12 @@ class PriceAlertService:
         self._state: Dict[str, Any] = {"last": {}}  # {netuid: price}
         self._orchestrator = orchestrator
         self._discord = discord_service
+        # Tier manager (optional)
+        try:
+            from services.alert_tier_manager import AlertTierManager
+            self._tiers = AlertTierManager()
+        except Exception:
+            self._tiers = None
 
         try:
             Path(self.state_path).parent.mkdir(parents=True, exist_ok=True)
@@ -224,7 +230,45 @@ class PriceAlertService:
                         msg += "\n\n" + qr.get("message")
         except Exception:
             pass
+        # Update tier manager (promotions/demotions)
+        try:
+            if self._tiers is not None:
+                self._tiers.update_with_changes(changes)
+                # Demote idle based on configured windows; use our interval as window length
+                self._tiers.run_demotions(window_seconds=self.interval_seconds)
+        except Exception:
+            pass
+
         self._send_discord(msg)
+
+        # Optional: send targeted trade alerts for top movers (limit to budget)
+        try:
+            if self._discord is not None and os.getenv("PRICE_ALERT_TRADE_ALERTS", "1") in ("1","true","True"):
+                top_n = int(os.getenv("ALERT_TOP_ALERTS_PER_CYCLE", "3") or 3)
+                # sort by abs change descending
+                movers = sorted([c for c in changes if c.get("change_pct") is not None], key=lambda x: abs(x.get("change_pct") or 0), reverse=True)[:top_n]
+                default_amt = os.getenv("ALERT_ACTION_DEFAULT_BUDGET_TAO", "0.5")
+                for c in movers:
+                    n = c.get("netuid")
+                    if self._tiers and not self._tiers.can_alert(n):
+                        continue
+                    payload = {
+                        "title": "Momentum Alert" if (c.get("change_pct") or 0) > 0 else "Drop Alert",
+                        "description": "Potential opportunity detected.",
+                        "netuid": n,
+                        "price": c.get("price"),
+                        "change_pct": c.get("change_pct"),
+                        "tier": "15m",
+                        "suggested_amount": default_amt,
+                    }
+                    try:
+                        self._discord.notify_trade_alert(payload, channel_id=self.alert_channel_id)
+                        if self._tiers:
+                            self._tiers.record_alert(n)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
         logger.info("Sent price alert for %d netuids", len(lines))
         return {"success": True, "notified": len(lines), "changes": changes}
 

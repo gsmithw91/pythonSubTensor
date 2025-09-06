@@ -111,10 +111,17 @@ def combine_subnet_histories(
         if not output_folder or output_folder.strip() == "":
             output_folder = "combined"
             
+        # Optional default-to-analysis_ready via env to avoid breaking existing flows
+        try:
+            import os as _os
+            if (output_folder == "combined") and (_os.getenv("DATA_LOADER_DEFAULT_ANALYSIS_READY", "0") in ("1","true","True")):
+                output_folder = "analysis_ready"
+        except Exception:
+            pass
         # Create output directory if it doesn't exist (safe)
         output_dir = _resolve_in_base(base_dir, output_folder)
         output_dir.mkdir(exist_ok=True)
-        
+
         # Load and combine data
         df_combined = dl.get_all_subnet_histories(
             subnets=subnet_ids,
@@ -130,6 +137,17 @@ def combine_subnet_histories(
                 "message": f"No data available for subnets: {subnet_ids}"
             }
         
+        # Standardize output filename if missing/blank
+        if not output_filename or not str(output_filename).strip():
+            try:
+                from tools.file_naming import combined_subnets_filename
+                output_filename = combined_subnets_filename(subnet_ids=subnet_ids)
+            except Exception:
+                # Fallback: simple subnets_<ids>_<ts>.csv
+                ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+                ids_part = "_".join(str(int(n)) for n in sorted(set(subnet_ids)))[:80]
+                output_filename = f"subnets_{ids_part}_{ts}.csv"
+
         # Save to specified location
         output_path = (output_dir / output_filename)
         df_combined.to_csv(output_path)

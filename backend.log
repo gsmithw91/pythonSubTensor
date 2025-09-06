@@ -1,0 +1,61 @@
+nohup: ignoring input
+/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/pydantic/_internal/_fields.py:198: UserWarning: Field name "schema" in "CreateDatabaseTable" shadows an attribute in parent "ValidatedFunction.create_model.<locals>.DecoratorBaseModel"
+  warnings.warn(
+/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/pydantic/_internal/_fields.py:198: UserWarning: Field name "schema" in "create_database_table" shadows an attribute in parent "BaseModel"
+  warnings.warn(
+2025-09-06 14:12:57,324 - server - INFO - ✅ Enhanced orchestrator agent initialized successfully
+INFO:server:✅ Enhanced orchestrator agent initialized successfully
+2025-09-06 14:12:57,324 - orchestrator - INFO - Orchestrator agent ready for API operations
+INFO:orchestrator:Orchestrator agent ready for API operations
+2025-09-06 14:12:57,324 - server - INFO - Orchestrator initialization result: True
+INFO:server:Orchestrator initialization result: True
+2025-09-06 14:12:57,338 - server - INFO - Enhanced server starting up...
+INFO:server:Enhanced server starting up...
+2025-09-06 14:12:57,339 - server - INFO - Enhanced Bittensor server starting
+INFO:server:Enhanced Bittensor server starting
+2025-09-06 14:12:57,339 - orchestrator - INFO - Orchestrator integration status: True
+INFO:orchestrator:Orchestrator integration status: True
+2025-09-06 14:12:57,339 - server - INFO - DiscordBotService started successfully
+INFO:server:DiscordBotService started successfully
+WARNING:discord.client:PyNaCl is not installed, voice will NOT be supported
+2025-09-06 14:12:57,340 - server - INFO - OHLCMinuteService started successfully
+2025-09-06 14:12:57,340 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+INFO:discord.client:logging in using static token
+INFO:ohlc_minute_service:OHLCMinuteService loop started (interval 3600s).
+INFO:server:OHLCMinuteService started successfully
+2025-09-06 14:12:57,343 - server - INFO - PriceAlertService config: interval=900s min_change_pct=0.0 channel_id=1366996788493418617
+INFO:server:PriceAlertService config: interval=900s min_change_pct=0.0 channel_id=1366996788493418617
+2025-09-06 14:12:57,343 - price_alert - INFO - PriceAlertService started with interval=900s
+INFO:price_alert:PriceAlertService started with interval=900s
+2025-09-06 14:12:57,343 - server - INFO - PriceAlertService started successfully
+INFO:server:PriceAlertService started successfully
+2025-09-06 14:12:57,343 - server - INFO - AllSubnetsAlertService config: interval=3600s top_n=10 channel_id=1366996788493418617
+INFO:server:AllSubnetsAlertService config: interval=3600s top_n=10 channel_id=1366996788493418617
+2025-09-06 14:12:57,354 - all_subnet_alert - INFO - AllSubnetsAlertService started with interval=3600s top_n=10
+INFO:all_subnet_alert:AllSubnetsAlertService started with interval=3600s top_n=10
+2025-09-06 14:12:57,364 - server - INFO - AllSubnetsAlertService started successfully
+2025-09-06 14:12:57,364 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 14:12:57,365 - stake - INFO - Starting enhanced stake operation: get_portfolio_status
+INFO:server:AllSubnetsAlertService started successfully
+INFO:stake:Starting enhanced stake operation: get_portfolio_status
+INFO:data_export:Starting fetch_subnets_live() API call
+2025-09-06 14:12:57,365 - btcli_agent - INFO - Executing command: /media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/bin/btcli stake list --json-output --wallet.name STSCryptoVid
+WARNING:werkzeug:Werkzeug appears to be used in a production deployment. Consider switching to a production web server instead.
+INFO:btcli_agent:Executing command: /media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/bin/btcli stake list --json-output --wallet.name STSCryptoVid
+2025-09-06 14:12:57,366 - btcli_agent - INFO - Non-interactive command - will execute directly without expect script
+INFO:btcli_agent:Non-interactive command - will execute directly without expect script
+
+============================================================
+🚀 ENHANCED BITTENSOR FRONTEND & API SERVER
+============================================================
+✅ Orchestrator Ready: True
+📊 React Frontend: http://localhost:5001
+🔌 WebSocket Support: Enabled
+🌐 API Endpoints: /api/*
+📈 Real-time Updates: Enabled
+📝 Logging: Enhanced with logs/logger.py
+============================================================
+ * Serving Flask app 'app_enhanced'
+ * Debug mode: off
+Address already in use
+Port 5001 is in use by another program. Either identify and stop that program, or start the server with a different port.

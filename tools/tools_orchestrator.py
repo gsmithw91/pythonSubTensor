@@ -657,7 +657,8 @@ def create_workflow_state_enhanced(
     workflow_name: str, 
     parameters: Optional[Dict[str, Any]] = None,
     output_format: str = "json",
-    enable_real_time_updates: bool = False
+    enable_real_time_updates: bool = False,
+    session_id: Optional[str] = None
 ) -> Dict[str, Any]:
     """
     Create enhanced workflow state with JSON output support and real-time updates.
@@ -682,6 +683,17 @@ def create_workflow_state_enhanced(
         workflow_id = f"{workflow_name}_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}"
         
         # Create enhanced workflow state
+        # Optionally merge session memory into initial shared context
+        initial_shared_context: Dict[str, Any] = {}
+        if session_id:
+            try:
+                sess = _load_session_memory(session_id)
+                if isinstance(sess, dict):
+                    initial_shared_context["session_id"] = session_id
+                    initial_shared_context["session_memory"] = sess.get("data", {})
+            except Exception:
+                pass
+
         workflow_state = {
             "workflow_id": workflow_id,
             "workflow_name": workflow_name,
@@ -709,7 +721,7 @@ def create_workflow_state_enhanced(
                     "completed_at": None
                 } for i, step in enumerate(template["steps"])
             ],
-            "shared_context": {},  # Cross-agent state sharing
+            "shared_context": initial_shared_context,  # Cross-agent state sharing
             "agent_results": {},
             "execution_history": [],
             "json_output": {
@@ -739,6 +751,279 @@ def create_workflow_state_enhanced(
         if orchestrator_logger:
             orchestrator_logger.error(error_msg)
         return {"error": error_msg}
+
+
+# ---------- Shared Context Helpers ----------
+
+def _load_workflow_state_enhanced(workflow_id: str) -> Dict[str, Any]:
+    try:
+        wf_dir = Path("data/workflows")
+        # New files created by create_workflow_state_enhanced write the full state; also accept non _state suffix
+        candidates = list(wf_dir.glob(f"{workflow_id}*.json"))
+        if not candidates:
+            return {"error": f"Workflow state not found for {workflow_id}"}
+        # Prefer exact match or latest mtime
+        candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        with open(candidates[0], "r") as f:
+            return json.load(f)
+    except Exception as e:
+        return {"error": f"Failed to load workflow state: {e}"}
+
+
+def _save_workflow_state_enhanced(workflow_id: str, state: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        wf_dir = Path("data/workflows")
+        wf_dir.mkdir(parents=True, exist_ok=True)
+        # Persist under a stable filename for the given id
+        outp = wf_dir / f"{workflow_id}.json"
+        with open(outp, "w") as f:
+            json.dump(state, f, indent=2)
+        return {"success": True, "path": str(outp)}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+# ---------- Session Memory Helpers ----------
+
+def _session_file(session_id: str) -> Path:
+    d = Path("data/sessions")
+    d.mkdir(parents=True, exist_ok=True)
+    return d / f"{session_id}.json"
+
+
+def _load_session_memory(session_id: str) -> Dict[str, Any]:
+    try:
+        p = _session_file(session_id)
+        if not p.exists():
+            return {"session_id": session_id, "data": {}, "events": []}
+        with open(p, "r") as f:
+            return json.load(f)
+    except Exception as e:
+        return {"error": str(e)}
+
+
+def _save_session_memory(session_id: str, data: Dict[str, Any], events: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    try:
+        payload = {"session_id": session_id, "data": data or {}, "events": events or []}
+        with open(_session_file(session_id), "w") as f:
+            json.dump(payload, f, indent=2)
+        return {"success": True}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@tool
+def get_session_memory(session_id: str) -> Dict[str, Any]:
+    """Get session-scoped memory (data + events)."""
+    return _load_session_memory(session_id)
+
+
+@tool
+def update_session_memory(session_id: str, updates: Dict[str, Any], mode: str = "merge") -> Dict[str, Any]:
+    """Update session memory. mode: merge|replace on the 'data' section."""
+    try:
+        sess = _load_session_memory(session_id)
+        if "error" in sess:
+            return sess
+        cur = sess.get("data", {}) if isinstance(sess.get("data"), dict) else {}
+        if mode == "replace":
+            cur = updates or {}
+        else:
+            cur.update(updates or {})
+        events = sess.get("events", []) if isinstance(sess.get("events"), list) else []
+        _save_session_memory(session_id, cur, events)
+        return {"success": True, "session_id": session_id, "data": cur}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@tool
+def append_session_event(session_id: str, event: Dict[str, Any]) -> Dict[str, Any]:
+    """Append a compact event to the session event log."""
+    try:
+        sess = _load_session_memory(session_id)
+        if "error" in sess:
+            return sess
+        events = sess.get("events", []) if isinstance(sess.get("events"), list) else []
+        event = dict(event or {})
+        event.setdefault("timestamp", datetime.now().isoformat())
+        events.append(event)
+        data = sess.get("data", {}) if isinstance(sess.get("data"), dict) else {}
+        _save_session_memory(session_id, data, events)
+        return {"success": True, "count": len(events)}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@tool
+def get_shared_context(workflow_id: str) -> Dict[str, Any]:
+    """Return the current shared_context for a workflow, including any artifacts and summary."""
+    state = _load_workflow_state_enhanced(workflow_id)
+    if "error" in state:
+        return state
+    return {
+        "success": True,
+        "workflow_id": workflow_id,
+        "shared_context": state.get("shared_context", {}),
+        "artifacts": state.get("artifacts", [])
+    }
+
+
+@tool
+def update_shared_context(workflow_id: str, updates: Dict[str, Any], mode: str = "merge") -> Dict[str, Any]:
+    """Update a workflow's shared_context. mode: 'merge' or 'replace'."""
+    try:
+        state = _load_workflow_state_enhanced(workflow_id)
+        if "error" in state:
+            return state
+        if mode not in ("merge", "replace"):
+            mode = "merge"
+        if mode == "replace":
+            state["shared_context"] = updates or {}
+        else:
+            sc = state.get("shared_context", {})
+            if not isinstance(sc, dict):
+                sc = {}
+            sc.update(updates or {})
+            state["shared_context"] = sc
+        state["updated_at"] = datetime.now().isoformat()
+        _save_workflow_state_enhanced(workflow_id, state)
+        return {"success": True, "workflow_id": workflow_id, "shared_context": state.get("shared_context", {})}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@tool
+def attach_artifact(workflow_id: str, label: str, path: str, metadata: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Attach a file artifact (under data/) to the workflow for discovery by other agents."""
+    try:
+        base = Path("data").resolve()
+        p = (base / path).resolve() if not str(path).startswith(str(base)) else Path(path).resolve()
+        if not str(p).startswith(str(base)):
+            return {"success": False, "error": "Path must be under data/"}
+        exists = p.exists() and p.is_file()
+        state = _load_workflow_state_enhanced(workflow_id)
+        if "error" in state:
+            return state
+        artifacts = state.get("artifacts", [])
+        artifacts.append({
+            "label": label,
+            "path": str(p) if exists else str(p),
+            "exists": exists,
+            "size": (p.stat().st_size if exists else 0),
+            "added_at": datetime.now().isoformat(),
+            "metadata": metadata or {}
+        })
+        state["artifacts"] = artifacts
+        sc = state.get("shared_context", {}) if isinstance(state.get("shared_context"), dict) else {}
+        sc.setdefault("artifacts", []).append({"label": label, "path": str(p)})
+        state["shared_context"] = sc
+        state["updated_at"] = datetime.now().isoformat()
+        _save_workflow_state_enhanced(workflow_id, state)
+        return {"success": True, "workflow_id": workflow_id, "artifact_count": len(artifacts)}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@tool
+def list_artifacts(workflow_id: str) -> Dict[str, Any]:
+    """List artifacts attached to a workflow."""
+    state = _load_workflow_state_enhanced(workflow_id)
+    if "error" in state:
+        return state
+    return {"success": True, "workflow_id": workflow_id, "artifacts": state.get("artifacts", [])}
+
+
+@tool
+def search_context(workflow_id: str, query: str, limit: int = 20) -> Dict[str, Any]:
+    """Search shared_context keys/values and artifact labels/paths for a keyword.
+
+    Returns top matches with short snippets to help prompt assembly.
+    """
+    try:
+        q = (query or "").strip().lower()
+        state = _load_workflow_state_enhanced(workflow_id)
+        if "error" in state:
+            return state
+        results = []
+        # Search shared_context
+        sc = state.get("shared_context", {}) if isinstance(state.get("shared_context"), dict) else {}
+        def _add(k, v, where):
+            try:
+                snippet = str(v)
+                if len(snippet) > 200:
+                    snippet = snippet[:200] + "…"
+                results.append({"where": where, "key": k, "snippet": snippet})
+            except Exception:
+                pass
+        for k, v in sc.items():
+            try:
+                if q in k.lower() or (isinstance(v, str) and q in v.lower()):
+                    _add(k, v, "shared_context")
+            except Exception:
+                continue
+        # Search artifacts
+        arts = state.get("artifacts", []) or []
+        for a in arts:
+            try:
+                label = str(a.get("label", ""))
+                path = str(a.get("path", ""))
+                if q in label.lower() or q in path.lower():
+                    results.append({"where": "artifact", "label": label, "path": path})
+            except Exception:
+                continue
+        return {"success": True, "workflow_id": workflow_id, "query": query, "matches": results[:limit], "total": len(results)}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@tool
+def summarize_context(workflow_id: str, max_chars: int = 4000) -> Dict[str, Any]:
+    """Create a compact textual summary of the workflow's context and artifacts for prompt injection.
+
+    This uses a heuristic truncation/condensation (no LLM) to stay deterministic, and stores it under shared_context['summary'].
+    """
+    try:
+        state = _load_workflow_state_enhanced(workflow_id)
+        if "error" in state:
+            return state
+        parts: List[str] = []
+        parts.append(f"Workflow: {workflow_id}")
+        # Include template description
+        try:
+            tpl = state.get("template", {})
+            if isinstance(tpl, dict):
+                desc = tpl.get("description") or ""
+                if desc:
+                    parts.append(f"Template: {desc}")
+        except Exception:
+            pass
+        # Include last few step statuses
+        steps = state.get("steps_status", []) or []
+        recent = [s for s in steps if s.get("status") in ("completed","failed")][-5:]
+        for s in recent:
+            parts.append(f"Step {s.get('step_number')}: {s.get('agent')} -> {s.get('action')} [{s.get('status')}]")
+        # Include artifacts list
+        arts = state.get("artifacts", []) or []
+        if arts:
+            parts.append("Artifacts:")
+            for a in arts[-10:]:
+                parts.append(f"- {a.get('label')}: {Path(a.get('path','')).name} ({a.get('size',0)} bytes)")
+        # Include important keys from shared_context
+        sc = state.get("shared_context", {}) if isinstance(state.get("shared_context"), dict) else {}
+        for k in ("subnet_data_agent_results","analysis_agent_results","strategy_agent_results","decision_agent_results"):
+            if k in sc:
+                parts.append(f"{k}: available")
+        text = "\n".join(parts)
+        if len(text) > max_chars:
+            text = text[: max(1000, max_chars)] + "\n... (truncated)"
+        sc["summary"] = {"text": text, "updated_at": datetime.now().isoformat(), "max_chars": max_chars}
+        state["shared_context"] = sc
+        state["updated_at"] = datetime.now().isoformat()
+        _save_workflow_state_enhanced(workflow_id, state)
+        return {"success": True, "workflow_id": workflow_id, "summary_len": len(text)}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 @tool
@@ -812,11 +1097,36 @@ def execute_workflow_step_enhanced(
         else:
             step_info["status"] = "completed"
             step_info["result"] = execution_result
-            
-            # Update shared context with results for next steps
-            if "result" in execution_result and "data" in execution_result["result"]:
+            # Update shared context with compact results for next steps
+            try:
                 agent_name = step_info["agent"]
-                workflow_state["shared_context"][f"{agent_name}_results"] = execution_result["result"]["data"]
+                compact: Dict[str, Any] = {}
+                data_block = execution_result.get("data", {}) if isinstance(execution_result, dict) else {}
+                raw = data_block.get("raw_result") if isinstance(data_block, dict) else None
+                if isinstance(data_block, dict):
+                    # Keep only top-level scalars/short strings
+                    for k, v in list(data_block.items())[:20]:
+                        if k == "raw_result":
+                            continue
+                        if isinstance(v, (str, int, float, bool)):
+                            compact[k] = v
+                if isinstance(raw, dict):
+                    # Extract key hints
+                    for k in ("message","status","success"):
+                        if k in raw:
+                            compact[f"raw_{k}"] = raw.get(k)
+                    # Attach artifact if present
+                    for key in ("file_path","path","output_path"):
+                        if key in raw and raw.get(key):
+                            try:
+                                attach_artifact(workflow_id, label=f"{agent_name}:{step_info['action']}", path=str(raw.get(key)))
+                            except Exception:
+                                pass
+                sc = workflow_state.get("shared_context", {}) if isinstance(workflow_state.get("shared_context"), dict) else {}
+                sc[f"{agent_name}_results"] = compact or data_block or {}
+                workflow_state["shared_context"] = sc
+            except Exception:
+                pass
         
         step_info["execution_time"] = execution_time
         step_info["completed_at"] = end_time.isoformat()
@@ -841,6 +1151,13 @@ def execute_workflow_step_enhanced(
             }
             workflow_state["json_output"]["frontend_updates"].append(json_update)
         
+        # Optional: summarize context to respect context budget
+        try:
+            import os as _os
+            budget = int(_os.getenv("ORCHESTRATOR_CONTEXT_BUDGET_CHARS", "4000"))
+            summarize_context(workflow_id, max_chars=budget)
+        except Exception:
+            pass
         # Save updated workflow state
         _save_workflow_state_enhanced(workflow_id, workflow_state)
         
@@ -1111,9 +1428,41 @@ def execute_agent_command(
     """
     try:
         orchestrator_logger.info(f"Executing command on {agent_name}: {command}")
-        
+
         if parameters is None:
             parameters = {}
+
+        # Fast-path: expose core file ops directly via API without requiring agent indirection
+        # Supports: explore_directory, find_files_by_pattern, check_file_exists
+        try:
+            if command in {"explore_directory", "find_files_by_pattern", "check_file_exists"}:
+                # Map to local tool functions
+                if command == "explore_directory":
+                    func = explore_directory  # type: ignore[name-defined]
+                elif command == "find_files_by_pattern":
+                    func = find_files_by_pattern  # type: ignore[name-defined]
+                else:
+                    func = check_file_exists  # type: ignore[name-defined]
+
+                raw_result = func.invoke(parameters) if hasattr(func, 'invoke') else func(**parameters)  # type: ignore[misc]
+                success_flag = bool(raw_result.get("success", True)) if isinstance(raw_result, dict) else True
+                return ResponseFormatter.format_orchestrator_response(
+                    operation=f"execute:{agent_name}:{command}",
+                    success=success_flag,
+                    data={"raw_result": raw_result},
+                    message=raw_result.get("message", "") if isinstance(raw_result, dict) else "",
+                    workflow_id=parameters.get("workflow_id") if parameters else None
+                ).to_dict()
+        except Exception as e:
+            if orchestrator_logger:
+                orchestrator_logger.error(f"Direct file-op command failed: {e}")
+            return ResponseFormatter.format_orchestrator_response(
+                operation=f"execute:{agent_name}:{command}",
+                success=False,
+                data={"exception": str(e)},
+                message=str(e),
+                workflow_id=parameters.get("workflow_id") if parameters else None
+            ).to_dict()
             
         # Intercept data folder operations and use fast tools
         if agent_name == "data_loader_agent" and command == "list_data_folder_contents":

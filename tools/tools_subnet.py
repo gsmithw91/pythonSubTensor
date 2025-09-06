@@ -214,6 +214,10 @@ def save_subnet_ohlc_last_hours_csv(
 ) -> Dict[str, Any]:
     """Save subnet OHLC for last N hours to data/subnetOHLC/. Args: netuid, filename, hours_from_end, res, window_seconds."""
     try:
+        # Standardize filename if blank
+        if not filename or not str(filename).strip():
+            from tools.file_naming import subnet_ohlc_filename
+            filename = subnet_ohlc_filename(netuid=netuid, res=res, hours_from_end=hours_from_end)
         end_unix = int(_time.time())
         start_unix = end_unix - int(hours_from_end) * 3600
         rows_written = st.fetch_subnet_ohlc_windowed_to_csv(
@@ -268,10 +272,11 @@ def save_multi_subnet_ohlc_last_hours_csv(
         start_unix = end_unix - int(hours_from_end) * 3600
         ts = datetime.now(tz=timezone.utc).strftime("%Y%m%d_%H%M")
 
+        from tools.file_naming import subnet_ohlc_filename
         def _fname(n: int) -> str:
             if filename_template and "{netuid}" in filename_template:
                 return filename_template.format(netuid=int(n), res=res, hours=hours_from_end, ts=ts)
-            return f"subnet_{int(n)}_ohlc_{res}_{hours_from_end}h_{ts}.csv"
+            return subnet_ohlc_filename(int(n), res, hours_from_end, ts)
 
         results: List[Dict[str, Any]] = []
         failures: List[Dict[str, Any]] = []
@@ -342,10 +347,11 @@ def save_multi_subnet_pool_history_csv(
     try:
         ts = datetime.now(tz=timezone.utc).strftime("%Y%m%d_%H%M")
 
+        from tools.file_naming import subnet_pool_history_filename
         def _fname(n: int) -> str:
             if filename_template and "{netuid}" in filename_template:
                 return filename_template.format(netuid=int(n), ts=ts)
-            return f"subnet_{int(n)}_pool_history_{ts}.csv"
+            return subnet_pool_history_filename(int(n), ts)
 
         # Optionally resolve latest block per subnet to start from
         latest_by_netuid: Dict[int, Optional[int]] = {}

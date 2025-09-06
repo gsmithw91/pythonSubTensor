@@ -176,7 +176,8 @@ def test_enhanced_orchestrator():
             "data/analysis", 
             "data/strategies",
             "data/portfolios",
-            "data/combined"
+            "data/combined",
+            "data/analysis_ready"
         ]
         
         for dir_path in required_dirs:

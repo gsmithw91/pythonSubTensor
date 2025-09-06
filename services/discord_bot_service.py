@@ -217,6 +217,23 @@ class DiscordBotService:
                         logger.warning(f"Failed to create thread: {e}")
 
                 async with target_channel.typing():
+                    # Optional interim status embed to reduce uncertainty during longer runs
+                    interim_enabled = os.getenv("DISCORD_INTERIM_STATUS", "1") in ("1","true","True")
+                    status_msg = None
+                    start_monotonic = time.monotonic() if hasattr(time, 'monotonic') else time.time()
+                    if interim_enabled:
+                        try:
+                            embed, view = self._make_card(
+                                title="Processing your request…",
+                                description="Running orchestrator and agents. I’ll update you shortly.",
+                                color=0x2563EB,
+                                fields=[
+                                    {"name": "Status", "value": "Working", "inline": True},
+                                ],
+                            )
+                            status_msg = await target_channel.send(embed=embed, view=view)
+                        except Exception as e:
+                            logger.debug(f"Interim status send skipped: {e}")
                     # Resolve session id per channel
                     chan_id = (target_channel.id if hasattr(target_channel, 'id') else message.channel.id)
                     session_id = self._sessions.get(chan_id)
@@ -237,6 +254,51 @@ class DiscordBotService:
                         return r.json()
 
                     resp = await asyncio.to_thread(_chat)
+                    # Update interim status or start workflow watch if workflow_id present
+                    if status_msg is not None:
+                        try:
+                            wf_id = resp.get("workflow_id")
+                            meta = resp.get("orchestrator_result") or {}
+                            if isinstance(meta, dict):
+                                wf_id = wf_id or meta.get("workflow_id") or (meta.get("data", {}) if isinstance(meta.get("data"), dict) else {}).get("workflow_id")
+                            if wf_id:
+                                async def _watch(msg_obj, workflow_id: str):
+                                    try:
+                                        while True:
+                                            def _get():
+                                                r = requests.get(f"{self._backend_base}/api/orchestrator/workflow/{workflow_id}/status", timeout=15)
+                                                r.raise_for_status()
+                                                return r.json()
+                                            st = await asyncio.to_thread(_get)
+                                            cur = st.get("current_step", 0)
+                                            total = st.get("total_steps", 0)
+                                            pct = st.get("progress_percentage", 0)
+                                            status_val = st.get("status", "running")
+                                            em, _ = self._make_card(
+                                                title=f"Workflow {workflow_id}",
+                                                description=f"{cur}/{total} steps • {pct}%",
+                                                color=0xfbbf24 if status_val not in ("completed","failed") else (0x22c55e if status_val=="completed" else 0xef4444),
+                                            )
+                                            await msg_obj.edit(embed=em)
+                                            if status_val in ("completed","failed","stopped"):
+                                                break
+                                            await asyncio.sleep(3)
+                                    except Exception as e:
+                                        logger.debug(f"workflow watch failed: {e}")
+                                asyncio.create_task(_watch(status_msg, wf_id))
+                            else:
+                                elapsed = (time.monotonic() - start_monotonic) if hasattr(time, 'monotonic') else 0
+                                embed_done, view_done = self._make_card(
+                                    title="Completed",
+                                    description=f"Response ready in {elapsed:.1f}s",
+                                    color=0x22c55e,
+                                    fields=[
+                                        {"name": "Result", "value": "See message below", "inline": False}
+                                    ],
+                                )
+                                await status_msg.edit(embed=embed_done, view=view_done)
+                        except Exception as e:
+                            logger.debug(f"Interim status update skipped: {e}")
                     text = resp.get("response") or "(no response)"
                     # Discord message length cap 2000
                     for i in range(0, len(text), 1900):
@@ -250,6 +312,17 @@ class DiscordBotService:
                     await self._post_log("chat", f"{message.author} said: {content[:80]}", ok=True)
             except Exception as e:
                 logger.exception("Chat handler failed: %s", e)
+                # Try to update interim status with error if present
+                try:
+                    if 'status_msg' in locals() and status_msg is not None:
+                        embed_err, view_err = self._make_card(
+                            title="Error",
+                            description=str(e)[:1800],
+                            color=0xEF4444,
+                        )
+                        await status_msg.edit(embed=embed_err, view=view_err)
+                except Exception:
+                    pass
                 await target_channel.send(f"Error: {e}")
                 self._metrics["errors"] += 1
                 await self._post_log("chat_error", str(e), ok=False)
@@ -303,6 +376,47 @@ class DiscordBotService:
                 if not self._agent_command_allowed(ctx.author.id, agent_name, command):
                     await ctx.send("Not authorized to run this agent command.")
                     return
+                # Guarded confirmation for stake write operations
+                if self._is_stake_write_command(agent_name, command):
+                    class ConfirmView(discord.ui.View):
+                        def __init__(self, outer: 'DiscordBotService', agent_name: str, command: str, params_text: str):
+                            super().__init__(timeout=60)
+                            self._outer = outer
+                            self._agent = agent_name
+                            self._command = command
+                            self._params_text = params_text
+                        @discord.ui.button(label="Confirm", style=discord.ButtonStyle.danger)
+                        async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):  # type: ignore
+                            try:
+                                import json as _json
+                                payload = {
+                                    "agent_name": self._agent,
+                                    "command": self._command,
+                                    "parameters": _json.loads(self._params_text) if self._params_text.strip() else {},
+                                }
+                                def _call():
+                                    r = requests.post(f"{self._outer._backend_base}/api/orchestrator/agent/execute", json=payload, timeout=120)
+                                    r.raise_for_status()
+                                    return r.json()
+                                res = await asyncio.to_thread(_call)
+                                ok = bool(res.get("success", True))
+                                await interaction.response.send_message(f"Executed: {self._agent}.{self._command} => {'ok' if ok else 'failed'}", ephemeral=True)
+                            except Exception as e:
+                                await interaction.response.send_message(f"Error: {e}", ephemeral=True)
+                                return
+                            finally:
+                                self.stop()
+                        @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+                        async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):  # type: ignore
+                            await interaction.response.send_message("Cancelled.", ephemeral=True)
+                            self.stop()
+                    embed, _ = self._make_card(
+                        title="Confirm Stake Operation",
+                        description=f"Agent: {agent_name}\nCommand: {command}\nParams: {params[:2000]}",
+                        color=0xf59e0b,
+                    )
+                    await ctx.send(embed=embed, view=ConfirmView(self, agent_name, command, params))
+                    return
                 # Resolve tool
                 tool = None
                 if self.orchestrator is None:
@@ -343,6 +457,350 @@ class DiscordBotService:
         async def status_slash(interaction: discord.Interaction):
             embed, view = self._make_card("Bot Status", "Bot is running. Use /portfolio or /agent.", 0x4ade80, [], [])
             await interaction.response.send_message(embed=embed, view=view)
+
+        # ----- Alerts watchlist -----
+        @bot.tree.command(name="alerts_watchlist", description="Show or modify alert watchlist tiers")
+        async def alerts_watchlist_slash(
+            interaction: discord.Interaction,
+            action: str = "show",
+            netuid: int = 0,
+            tier: str = "15m",
+        ):
+            await interaction.response.defer(ephemeral=True)
+            try:
+                base = self._backend_base.rstrip('/')
+                if action == "show":
+                    res = await asyncio.to_thread(lambda: requests.get(f"{base}/api/services/alerts/tiers/snapshot", timeout=20).json())
+                    tiers = (res.get('tiers') or {}) if isinstance(res, dict) else {}
+                    fields = []
+                    for k in ("1m","5m","15m"):
+                        vals = ", ".join(str(n) for n in tiers.get(k, [])) or "(none)"
+                        fields.append({"name": k, "value": vals, "inline": False})
+                    embed, _ = self._make_card("Alerts Watchlist", "Current tiers", 0x60a5fa, fields, [])
+                    await interaction.followup.send(embed=embed, ephemeral=True)
+                    return
+                elif action == "promote" and netuid:
+                    _ = await asyncio.to_thread(lambda: requests.post(f"{base}/api/services/alerts/tiers/promote", json={"netuid": netuid, "tier": tier}, timeout=20))
+                    await interaction.followup.send(f"Promoted {netuid} to {tier}.", ephemeral=True)
+                elif action in ("demote","remove") and netuid:
+                    path = "demote" if action == "demote" else "remove"
+                    _ = await asyncio.to_thread(lambda: requests.post(f"{base}/api/services/alerts/tiers/{path}", json={"netuid": netuid}, timeout=20))
+                    await interaction.followup.send(f"{action.title()}d {netuid}.", ephemeral=True)
+                else:
+                    await interaction.followup.send("Invalid arguments.", ephemeral=True)
+            except Exception as e:
+                await interaction.followup.send(f"Error: {e}", ephemeral=True)
+
+        # ----- Alerts config -----
+        @bot.tree.command(name="alerts_config", description="Show or update alert thresholds and caps")
+        async def alerts_config_slash(
+            interaction: discord.Interaction,
+            key: str = "",
+            value: str = "",
+        ):
+            await interaction.response.defer(ephemeral=True)
+            try:
+                base = self._backend_base.rstrip('/')
+                if not key:
+                    res = await asyncio.to_thread(lambda: requests.get(f"{base}/api/services/alerts/config", timeout=20).json())
+                    cfg = (res.get('config') or {}) if isinstance(res, dict) else {}
+                    fields = [{"name": k, "value": str(v), "inline": True} for k, v in cfg.items()]
+                    embed, _ = self._make_card("Alerts Config", "Current thresholds and caps", 0x22c55e, fields, [])
+                    await interaction.followup.send(embed=embed, ephemeral=True)
+                    return
+                else:
+                    # update
+                    def _upd():
+                        import json
+                        # Try numeric coercion where possible
+                        try:
+                            v2 = float(value) if "." in value else int(value)
+                        except Exception:
+                            v2 = value
+                        r = requests.post(f"{base}/api/services/alerts/config", json={key: v2}, timeout=20)
+                        r.raise_for_status();
+                        return r.json()
+                    res2 = await asyncio.to_thread(_upd)
+                    ok = bool(res2.get('success', True))
+                    await interaction.followup.send(f"Update {'ok' if ok else 'failed'}.", ephemeral=True)
+            except Exception as e:
+                await interaction.followup.send(f"Error: {e}", ephemeral=True)
+
+        # ----- Stake paper (modal) -----
+        @bot.tree.command(name="stake_paper", description="Simulate a paper buy/sell for a subnet")
+        async def stake_paper_slash(interaction: discord.Interaction):
+            try:
+                class StakePaperModal(discord.ui.Modal, title="Stake Paper Simulation"):
+                    netuid = discord.ui.TextInput(label="Subnet ID (netuid)", placeholder="e.g., 82", required=True, max_length=6)
+                    amount = discord.ui.TextInput(label="Amount (TAO or alpha)", placeholder="e.g., 1.0", required=True)
+                    side = discord.ui.TextInput(label="Side (buy/sell)", placeholder="buy or sell", required=True, max_length=8)
+
+                    async def on_submit(self, modal_interaction: discord.Interaction):
+                        try:
+                            n = int(str(self.netuid.value).strip())
+                            amt = str(self.amount.value).strip()
+                            sd = str(self.side.value).strip().lower()
+                            if sd not in ("buy","sell"):
+                                await modal_interaction.response.send_message("Side must be 'buy' or 'sell'", ephemeral=True)
+                                return
+                            payload = {
+                                "agent_name": "stake_agent",
+                                "command": "auto_rebalance_portfolio_dry_run",
+                                "parameters": {"netuid": n, "amount": amt, "side": sd}
+                            }
+                            def _call():
+                                r = requests.post(f"{self_view._backend_base}/api/orchestrator/agent/execute", json=payload, timeout=90)
+                                r.raise_for_status()
+                                return r.json()
+                            res = await asyncio.to_thread(_call)
+                            ok = bool(res.get("success", True))
+                            # Build a compact results preview
+                            preview_fields = []
+                            try:
+                                raw = (res.get("data") or {}).get("raw_result") if isinstance(res, dict) else None
+                                if isinstance(raw, dict):
+                                    # Show a couple of generic fields if present
+                                    for k in ("status","message","summary","proposed_actions","risk_metrics"):
+                                        v = raw.get(k)
+                                        if v is None:
+                                            continue
+                                        if isinstance(v, (list, dict)):
+                                            v_str = json.dumps(v)[:1000]
+                                        else:
+                                            v_str = str(v)
+                                        preview_fields.append({"name": k.replace('_',' ').title(), "value": v_str[:1000], "inline": False})
+                            except Exception:
+                                pass
+                            color = 0x22c55e if ok else 0xef4444
+                            embed, _ = self_view._make_card(
+                                title=f"Paper {sd.title()} Simulation",
+                                description=f"Subnet {n} — {'ok' if ok else 'failed'}",
+                                color=color,
+                                fields=preview_fields[:4],
+                            )
+                            await modal_interaction.response.send_message(embed=embed, ephemeral=True)
+                        except Exception as e:
+                            await modal_interaction.response.send_message(f"Error: {e}", ephemeral=True)
+
+                # Bind self into modal
+                self_view = self
+                await interaction.response.send_modal(StakePaperModal())
+            except Exception as e:
+                await interaction.response.send_message(f"Error: {e}", ephemeral=True)
+
+        # ----- Stake execute (admin-only, guarded) -----
+        @bot.tree.command(name="stake_execute", description="Execute a stake operation (admin-only, confirmation required)")
+        async def stake_execute_slash(interaction: discord.Interaction, command: str, params_json: str = "{}", plan_path: str = ""):
+            try:
+                # Enforce admin and sensitive DM-only policy
+                if self._sensitive_dm_only and interaction.guild is not None:
+                    await interaction.response.send_message("This command is only available in DM.", ephemeral=True)
+                    return
+                if self._admin_user_ids and int(interaction.user.id) not in self._admin_user_ids:
+                    await interaction.response.send_message("Not authorized for this command.", ephemeral=True)
+                    return
+                # Only allow stake_agent commands; block if not clearly write
+                if not self._is_stake_write_command("stake_agent", command):
+                    await interaction.response.send_message("Command is not a guarded stake write operation.", ephemeral=True)
+                    return
+                # Validate params JSON or load plan_path (under data/decisions)
+                import json as _json
+                try:
+                    if plan_path and plan_path.strip():
+                        # Resolve under data/decisions for safety
+                        base = os.path.abspath("data/decisions")
+                        abs_path = os.path.abspath(os.path.join(base, plan_path.lstrip("/\\")))
+                        if not abs_path.startswith(base + os.sep) and abs_path != base:
+                            await interaction.response.send_message("Invalid plan_path (must be under data/decisions)", ephemeral=True)
+                            return
+                        if not os.path.exists(abs_path) or not os.path.isfile(abs_path):
+                            await interaction.response.send_message("Plan file not found.", ephemeral=True)
+                            return
+                        with open(abs_path, 'r') as f:
+                            parsed = _json.load(f)
+                    else:
+                        parsed = _json.loads(params_json) if params_json.strip() else {}
+                except Exception as e:
+                    await interaction.response.send_message(f"Invalid params_json: {e}", ephemeral=True)
+                    return
+
+                class ExecConfirmView(discord.ui.View):
+                    def __init__(self, outer: 'DiscordBotService', cmd: str, params: dict):
+                        super().__init__(timeout=60)
+                        self._outer = outer
+                        self._cmd = cmd
+                        self._params = params
+                    @discord.ui.button(label="Confirm Execute", style=discord.ButtonStyle.danger)
+                    async def confirm(self, inter: discord.Interaction, button: discord.ui.Button):  # type: ignore
+                        try:
+                            payload = {"agent_name":"stake_agent","command":self._cmd,"parameters":self._params}
+                            def _call():
+                                r = requests.post(f"{self._outer._backend_base}/api/orchestrator/agent/execute", json=payload, timeout=180)
+                                r.raise_for_status()
+                                return r.json()
+                            res = await asyncio.to_thread(_call)
+                            ok = bool(res.get("success", True))
+                            await inter.response.send_message(f"Execution => {'ok' if ok else 'failed'}", ephemeral=True)
+                        except Exception as e:
+                            await inter.response.send_message(f"Error: {e}", ephemeral=True)
+                        finally:
+                            self.stop()
+                    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+                    async def cancel(self, inter: discord.Interaction, button: discord.ui.Button):  # type: ignore
+                        await inter.response.send_message("Cancelled.", ephemeral=True)
+                        self.stop()
+
+                embed, view = self._make_card(
+                    title="Confirm Stake Execution",
+                    description=f"Command: {command}\nParams: {str(parsed)[:1000]}\nThis may move funds.",
+                    color=0xf59e0b,
+                )
+                await interaction.response.send_message(embed=embed, view=ExecConfirmView(self, command, parsed), ephemeral=True)
+            except Exception as e:
+                await interaction.response.send_message(f"Error: {e}", ephemeral=True)
+
+        # ----- Files search (calls orchestrator direct file-ops) -----
+        @bot.tree.command(name="files_search", description="Find files by pattern under data/")
+        async def files_search_slash(
+            interaction: discord.Interaction,
+            pattern: str,
+            file_extension: str = "",
+            search_path: str = "data",
+            max_results: int = 10,
+        ):
+            await interaction.response.defer(ephemeral=True)
+            try:
+                payload = {
+                    "agent_name": "orchestrator",
+                    "command": "find_files_by_pattern",
+                    "parameters": {
+                        "search_path": search_path or "data",
+                        "pattern": pattern,
+                        "file_extension": (file_extension or None),
+                        "max_results": int(max_results)
+                    }
+                }
+                def _call():
+                    r = requests.post(f"{self._backend_base}/api/orchestrator/agent/execute", json=payload, timeout=30)
+                    r.raise_for_status()
+                    return r.json()
+                res = await asyncio.to_thread(_call)
+                raw = (res.get("data") or {}).get("raw_result") if isinstance(res, dict) else None
+                files = (raw or {}).get("files", []) if isinstance(raw, dict) else []
+                fields = []
+                for f in files[:10]:
+                    fields.append({"name": f.get("name","(file)"), "value": f.get("path",""), "inline": False})
+                # Add up to 3 "Send" buttons for top files
+                class FileSendView(discord.ui.View):
+                    def __init__(self, outer: 'DiscordBotService', paths: list[str]):
+                        super().__init__(timeout=60)
+                        self._outer = outer
+                        self._paths = paths[:3]
+                        for idx, p in enumerate(self._paths):
+                            label = f"Send {idx+1}"
+                            async def _cb(inter: discord.Interaction, path=p):
+                                try:
+                                    base = os.path.abspath("data")
+                                    abs_path = os.path.abspath(os.path.join(base, path.lstrip("/\\")))
+                                    if not abs_path.startswith(base + os.sep) and abs_path != base:
+                                        await inter.response.send_message("Invalid path.", ephemeral=True)
+                                        return
+                                    if not os.path.exists(abs_path) or not os.path.isfile(abs_path):
+                                        await inter.response.send_message("File not found.", ephemeral=True)
+                                        return
+                                    max_bytes = int(os.getenv("DISCORD_MAX_ATTACHMENT_BYTES", str(8 * 1024 * 1024)))
+                                    if os.path.getsize(abs_path) > max_bytes:
+                                        await inter.response.send_message(f"File too large (> {max_bytes} bytes)", ephemeral=True)
+                                        return
+                                    await inter.response.send_message(file=discord.File(abs_path, filename=os.path.basename(abs_path)), ephemeral=True)
+                                except Exception as e:
+                                    await inter.response.send_message(f"Error: {e}", ephemeral=True)
+                            self.add_item(discord.ui.Button(label=label, style=discord.ButtonStyle.primary, custom_id=f"send_{idx+1}"))
+                            # Bind the callback dynamically
+                            self.children[-1].callback = _cb  # type: ignore[attr-defined]
+
+                embed, view = self._make_card("File Search Results", f"Pattern: {pattern}", 0x60a5fa, fields, [])
+                paths_list = [f.get("path","") for f in files[:3] if f.get("path")]
+                extra_view = FileSendView(self, paths_list) if paths_list else None
+                await interaction.followup.send(embed=embed, view=extra_view, ephemeral=True)
+                self._metrics["commands"] += 1
+                await self._post_log("/files_search", f"pattern={pattern}", ok=True)
+            except Exception as e:
+                logger.exception("/files_search failed: %s", e)
+                await interaction.followup.send(f"Error: {e}", ephemeral=True)
+                self._metrics["errors"] += 1
+                await self._post_log("/files_search_error", str(e), ok=False)
+
+        @bot.tree.command(name="files_send", description="Send a file from data/ as an attachment (size-limited)")
+        async def files_send_slash(
+            interaction: discord.Interaction,
+            path: str,
+        ):
+            await interaction.response.defer(ephemeral=True)
+            try:
+                # Validate and resolve path under data/
+                base = os.path.abspath("data")
+                abs_path = os.path.abspath(os.path.join(base, path.lstrip("/\\")))
+                if not abs_path.startswith(base + os.sep) and abs_path != base:
+                    await interaction.followup.send("Invalid path.", ephemeral=True)
+                    return
+                if not os.path.exists(abs_path) or not os.path.isfile(abs_path):
+                    await interaction.followup.send("File not found.", ephemeral=True)
+                    return
+                max_bytes = int(os.getenv("DISCORD_MAX_ATTACHMENT_BYTES", str(8 * 1024 * 1024)))
+                if os.path.getsize(abs_path) > max_bytes:
+                    await interaction.followup.send(f"File too large (> {max_bytes} bytes)", ephemeral=True)
+                    return
+                import discord
+                await interaction.followup.send(file=discord.File(abs_path, filename=os.path.basename(abs_path)), ephemeral=True)
+                self._metrics["commands"] += 1
+                await self._post_log("/files_send", f"path={path}", ok=True)
+            except Exception as e:
+                logger.exception("/files_send failed: %s", e)
+                await interaction.followup.send(f"Error: {e}", ephemeral=True)
+                self._metrics["errors"] += 1
+                await self._post_log("/files_send_error", str(e), ok=False)
+
+        # ----- Workflow watcher -----
+        @bot.tree.command(name="workflow_watch", description="Watch orchestrator workflow progress and updates")
+        async def workflow_watch_slash(interaction: discord.Interaction, workflow_id: str):
+            await interaction.response.defer()
+            try:
+                title = f"Workflow {workflow_id}"
+                embed, _ = self._make_card(title, "Starting monitoring…", 0xfbbf24, [], [])
+                msg = await interaction.followup.send(embed=embed)
+
+                async def _poll_and_update(message_obj):
+                    try:
+                        while True:
+                            def _get():
+                                r = requests.get(f"{self._backend_base}/api/orchestrator/workflow/{workflow_id}/status", timeout=20)
+                                r.raise_for_status()
+                                return r.json()
+                            status = await asyncio.to_thread(_get)
+                            cur = status.get("current_step", 0)
+                            total = status.get("total_steps", 0)
+                            pct = status.get("progress_percentage", 0)
+                            st = status.get("status", "unknown")
+                            fields = [
+                                {"name": "Status", "value": st, "inline": True},
+                                {"name": "Progress", "value": f"{cur}/{total} ({pct}%)", "inline": True},
+                            ]
+                            em, _ = self._make_card(title, "Monitoring…", 0xfbbf24 if st not in ("completed","failed") else (0x22c55e if st=="completed" else 0xef4444), fields, [])
+                            await message_obj.edit(embed=em)
+                            if st in ("completed", "failed", "stopped"):
+                                break
+                            await asyncio.sleep(3)
+                    except Exception as e:
+                        try:
+                            em, _ = self._make_card(title, f"Watcher error: {e}", 0xef4444, [], [])
+                            await message_obj.edit(embed=em)
+                        except Exception:
+                            pass
+
+                asyncio.create_task(_poll_and_update(msg))
+            except Exception as e:
+                await interaction.followup.send(f"Error: {e}")
 
         @bot.tree.command(name="portfolio", description="Get portfolio status via stake_agent")
         async def portfolio_slash(interaction: discord.Interaction):
@@ -539,9 +997,10 @@ class DiscordBotService:
                         # Build view: URL button + optional Show More
                         if has_more and full_text:
                             class ReturnsMoreView(discord.ui.View):
-                                def __init__(self, url_btn_label: str, url_btn: str, text: str):
+                                def __init__(self, url_btn_label: str, url_btn: str, text: str, backend_base: str):
                                     super().__init__()
                                     self._text = text
+                                    self._backend = backend_base
                                     self.add_item(discord.ui.Button(label=url_btn_label, url=url_btn))
                                 @discord.ui.button(label="Show More", style=discord.ButtonStyle.secondary)
                                 async def show_more(self, interaction2: discord.Interaction, button: discord.ui.Button):  # type: ignore
@@ -549,10 +1008,64 @@ class DiscordBotService:
                                         await interaction2.response.send_message(self._text[:1900], ephemeral=True)
                                     except Exception:
                                         pass
-                            view = ReturnsMoreView("Open Returns", url, full_text)
+                                @discord.ui.button(label="Paper Buy", style=discord.ButtonStyle.success)
+                                async def paper_buy(self, interaction2: discord.Interaction, button: discord.ui.Button):  # type: ignore
+                                    try:
+                                        payload = {"agent_name":"stake_agent","command":"auto_rebalance_portfolio_dry_run","parameters":{}}
+                                        def _call():
+                                            r = requests.post(f"{self._backend}/api/orchestrator/agent/execute", json=payload, timeout=60)
+                                            r.raise_for_status()
+                                            return r.json()
+                                        res = await asyncio.to_thread(_call)
+                                        await interaction2.response.send_message("Paper Buy simulation complete.", ephemeral=True)
+                                    except Exception as e:
+                                        await interaction2.response.send_message(f"Error: {e}", ephemeral=True)
+                                @discord.ui.button(label="Paper Sell", style=discord.ButtonStyle.danger)
+                                async def paper_sell(self, interaction2: discord.Interaction, button: discord.ui.Button):  # type: ignore
+                                    try:
+                                        payload = {"agent_name":"stake_agent","command":"auto_rebalance_portfolio_dry_run","parameters":{}}
+                                        def _call():
+                                            r = requests.post(f"{self._backend}/api/orchestrator/agent/execute", json=payload, timeout=60)
+                                            r.raise_for_status()
+                                            return r.json()
+                                        _ = await asyncio.to_thread(_call)
+                                        await interaction2.response.send_message("Paper Sell simulation complete.", ephemeral=True)
+                                    except Exception as e:
+                                        await interaction2.response.send_message(f"Error: {e}", ephemeral=True)
+                            view = ReturnsMoreView("Open Returns", url, full_text, self._backend_base)
                             embed, _ = self._make_card("Returns Summary", msg, 0x22c55e, fields, [])
                         else:
-                            embed, view = self._make_card("Returns Summary", msg, 0x22c55e, fields, [{"label":"Open Returns","url":url}])
+                            class ReturnsActionsView(discord.ui.View):
+                                def __init__(self, url_btn_label: str, url_btn: str, backend_base: str):
+                                    super().__init__()
+                                    self.add_item(discord.ui.Button(label=url_btn_label, url=url_btn))
+                                    self._backend = backend_base
+                                @discord.ui.button(label="Paper Buy", style=discord.ButtonStyle.success)
+                                async def paper_buy(self, interaction2: discord.Interaction, button: discord.ui.Button):  # type: ignore
+                                    try:
+                                        payload = {"agent_name":"stake_agent","command":"auto_rebalance_portfolio_dry_run","parameters":{}}
+                                        def _call():
+                                            r = requests.post(f"{self._backend}/api/orchestrator/agent/execute", json=payload, timeout=60)
+                                            r.raise_for_status()
+                                            return r.json()
+                                        _ = await asyncio.to_thread(_call)
+                                        await interaction2.response.send_message("Paper Buy simulation complete.", ephemeral=True)
+                                    except Exception as e:
+                                        await interaction2.response.send_message(f"Error: {e}", ephemeral=True)
+                                @discord.ui.button(label="Paper Sell", style=discord.ButtonStyle.danger)
+                                async def paper_sell(self, interaction2: discord.Interaction, button: discord.ui.Button):  # type: ignore
+                                    try:
+                                        payload = {"agent_name":"stake_agent","command":"auto_rebalance_portfolio_dry_run","parameters":{}}
+                                        def _call():
+                                            r = requests.post(f"{self._backend}/api/orchestrator/agent/execute", json=payload, timeout=60)
+                                            r.raise_for_status()
+                                            return r.json()
+                                        _ = await asyncio.to_thread(_call)
+                                        await interaction2.response.send_message("Paper Sell simulation complete.", ephemeral=True)
+                                    except Exception as e:
+                                        await interaction2.response.send_message(f"Error: {e}", ephemeral=True)
+                            view = ReturnsActionsView("Open Returns", url, self._backend_base)
+                            embed, _ = self._make_card("Returns Summary", msg, 0x22c55e, fields, [])
                     except Exception:
                         embed, view = self._make_card("Returns Summary", msg, 0x22c55e, fields, [])
                     await interaction.followup.send(embed=embed, view=view)
@@ -683,10 +1196,6 @@ class DiscordBotService:
                 logger.exception("/returns_csv failed: %s", e)
                 embed, view = self._make_card("Returns CSV", f"Error: {e}", 0xef4444, [], [])
                 await interaction.followup.send(embed=embed, view=view, ephemeral=True)
-            except Exception as e:
-                logger.exception("/returns failed: %s", e)
-                await interaction.followup.send(f"Error: {e}")
-                await self._post_log("/returns_error", str(e), ok=False)
 
         @bot.tree.command(name="agent", description="Run an agent command")
         async def agent_slash(
@@ -1559,6 +2068,41 @@ class DiscordBotService:
         async def whoami_slash(interaction: discord.Interaction):
             await interaction.response.send_message(f"Your ID: {interaction.user.id}", ephemeral=True)
 
+        # ----- Send a file from data/ as an attachment -----
+        @bot.tree.command(name="send_file", description="Send a file from the data/ folder")
+        @app_commands.describe(path="Path under data/ (e.g. combined/subnets_82_94.csv)")
+        async def send_file_slash(interaction: discord.Interaction, path: str):
+            await interaction.response.defer(ephemeral=True)
+            try:
+                # Allow only data/ paths; normalize input
+                rel = (path or "").strip().lstrip("/\\")
+                if rel.startswith("data/"):
+                    rel = rel[len("data/"):]
+                abs_path = os.path.abspath(os.path.join("data", rel))
+                base = os.path.abspath("data")
+                # Enforce base directory to prevent traversal
+                if not abs_path.startswith(base + os.sep) and abs_path != base:
+                    await interaction.followup.send("Invalid path. Must be under data/.", ephemeral=True)
+                    return
+                if not os.path.exists(abs_path) or not os.path.isfile(abs_path):
+                    await interaction.followup.send("File not found.", ephemeral=True)
+                    return
+                # Discord attachment size safety (<= 8 MiB typical default)
+                try:
+                    size = os.path.getsize(abs_path)
+                    if size > 8 * 1024 * 1024:
+                        await interaction.followup.send(f"File too large to send ({size} bytes).", ephemeral=True)
+                        return
+                except Exception:
+                    pass
+                try:
+                    await interaction.followup.send(file=discord.File(abs_path, filename=os.path.basename(abs_path)), ephemeral=True)
+                except Exception as e:
+                    await interaction.followup.send(f"Failed to send file: {e}", ephemeral=True)
+            except Exception as e:
+                logger.exception("/send_file failed: %s", e)
+                await interaction.followup.send(f"Error: {e}", ephemeral=True)
+
         @bot.tree.command(name="config", description="Show bot config flags (no secrets)")
         async def config_slash(interaction: discord.Interaction):
             fields = [
@@ -1757,6 +2301,10 @@ class DiscordBotService:
                     await self._send_ohlc_summary_async(item["summary"], item.get("channel_id"))
                 elif item.get("type") == "embed":
                     await self._send_embed_async(item.get("embed"), item.get("channel_id"))
+                elif item.get("type") == "file":
+                    await self._send_file_async(item.get("path"), item.get("channel_id"))
+                elif item.get("type") == "trade_alert":
+                    await self._send_trade_alert_async(item.get("alert"), item.get("channel_id"))
             except Exception as e:
                 logger.exception("Outbound processing error: %s", e)
 
@@ -1810,6 +2358,113 @@ class DiscordBotService:
         except Exception as e:
             logger.warning(f"Failed to send embed: {e}")
 
+    async def _send_trade_alert_async(self, alert: Dict[str, Any], channel_id: Optional[int] = None):
+        try:
+            if not alert:
+                return
+            title = alert.get("title") or "Trade Alert"
+            desc = alert.get("description") or ""
+            netuid = alert.get("netuid")
+            change = alert.get("change_pct")
+            price = alert.get("price")
+            tier = alert.get("tier") or "15m"
+            suggested = alert.get("suggested_amount", "0.5")
+            color = 0xf59e0b if (change is not None and change < 0) else 0x22c55e
+            fields = [
+                {"name": "Subnet", "value": str(netuid), "inline": True},
+                {"name": "Δ%", "value": f"{change:+.2f}%" if isinstance(change,(int,float)) else "—", "inline": True},
+                {"name": "Price", "value": f"{float(price):.6f} TAO/α" if isinstance(price,(int,float)) else "—", "inline": True},
+                {"name": "Tier", "value": tier, "inline": True},
+                {"name": "Suggest", "value": f"{suggested} TAO", "inline": True},
+            ]
+
+            class TradeAlertView(discord.ui.View):
+                def __init__(self, outer: 'DiscordBotService', netuid: int, amount: str):
+                    super().__init__(timeout=90)
+                    self._outer = outer
+                    self._netuid = int(netuid)
+                    self._amount = str(amount)
+                @discord.ui.button(label="Paper Buy", style=discord.ButtonStyle.success)
+                async def paper_buy(self, interaction: discord.Interaction, button: discord.ui.Button):  # type: ignore
+                    try:
+                        payload = {"agent_name":"stake_agent","command":"auto_rebalance_portfolio_dry_run","parameters":{"netuid": self._netuid, "amount": self._amount, "side":"buy"}}
+                        def _call():
+                            r = requests.post(f"{self._outer._backend_base}/api/orchestrator/agent/execute", json=payload, timeout=90)
+                            r.raise_for_status();
+                            return r.json()
+                        _ = await asyncio.to_thread(_call)
+                        await interaction.response.send_message("Paper Buy simulation started.", ephemeral=True)
+                    except Exception as e:
+                        await interaction.response.send_message(f"Error: {e}", ephemeral=True)
+                @discord.ui.button(label="Paper Sell", style=discord.ButtonStyle.secondary)
+                async def paper_sell(self, interaction: discord.Interaction, button: discord.ui.Button):  # type: ignore
+                    try:
+                        payload = {"agent_name":"stake_agent","command":"auto_rebalance_portfolio_dry_run","parameters":{"netuid": self._netuid, "amount": self._amount, "side":"sell"}}
+                        def _call():
+                            r = requests.post(f"{self._outer._backend_base}/api/orchestrator/agent/execute", json=payload, timeout=90)
+                            r.raise_for_status();
+                            return r.json()
+                        _ = await asyncio.to_thread(_call)
+                        await interaction.response.send_message("Paper Sell simulation started.", ephemeral=True)
+                    except Exception as e:
+                        await interaction.response.send_message(f"Error: {e}", ephemeral=True)
+                @discord.ui.button(label="Execute (admin)", style=discord.ButtonStyle.danger)
+                async def exec_admin(self, interaction: discord.Interaction, button: discord.ui.Button):  # type: ignore
+                    try:
+                        if self._outer._admin_user_ids and int(interaction.user.id) not in self._outer._admin_user_ids:
+                            await interaction.response.send_message("Not authorized.", ephemeral=True)
+                            return
+                        payload = {"agent_name":"stake_agent","command":"execute_investment_strategy","parameters":{"netuid": self._netuid, "amount": self._amount, "side":"buy"}}
+                        def _call():
+                            r = requests.post(f"{self._outer._backend_base}/api/orchestrator/agent/execute", json=payload, timeout=180)
+                            r.raise_for_status();
+                            return r.json()
+                        _ = await asyncio.to_thread(_call)
+                        await interaction.response.send_message("Execution submitted.", ephemeral=True)
+                    except Exception as e:
+                        await interaction.response.send_message(f"Error: {e}", ephemeral=True)
+                @discord.ui.button(label="Snooze 15m", style=discord.ButtonStyle.primary)
+                async def snooze(self, interaction: discord.Interaction, button: discord.ui.Button):  # type: ignore
+                    try:
+                        def _call():
+                            # For now, mark snooze in server via workflow session if implemented; stub via /api/sessions
+                            r = requests.post(f"{self._outer._backend_base}/api/sessions/{interaction.user.id}", json={"updates": {f"snooze_{self._netuid}": True}, "mode": "merge"}, timeout=20)
+                            r.raise_for_status();
+                            return r.json()
+                        _ = await asyncio.to_thread(_call)
+                        await interaction.response.send_message("Snoozed.", ephemeral=True)
+                    except Exception as e:
+                        await interaction.response.send_message(f"Error: {e}", ephemeral=True)
+                @discord.ui.button(label="Promote 5m", style=discord.ButtonStyle.primary)
+                async def promote5(self, interaction: discord.Interaction, button: discord.ui.Button):  # type: ignore
+                    try:
+                        def _call():
+                            r = requests.post(f"{self._outer._backend_base}/api/services/alerts/tiers/promote", json={"netuid": self._netuid, "tier": "5m"}, timeout=20)
+                            r.raise_for_status();
+                            return r.json()
+                        _ = await asyncio.to_thread(_call)
+                        await interaction.response.send_message("Promoted to 5m.", ephemeral=True)
+                    except Exception as e:
+                        await interaction.response.send_message(f"Error: {e}", ephemeral=True)
+                @discord.ui.button(label="Remove Watch", style=discord.ButtonStyle.secondary)
+                async def remwatch(self, interaction: discord.Interaction, button: discord.ui.Button):  # type: ignore
+                    try:
+                        def _call():
+                            r = requests.post(f"{self._outer._backend_base}/api/services/alerts/tiers/remove", json={"netuid": self._netuid}, timeout=20)
+                            r.raise_for_status();
+                            return r.json()
+                        _ = await asyncio.to_thread(_call)
+                        await interaction.response.send_message("Removed from watchlist.", ephemeral=True)
+                    except Exception as e:
+                        await interaction.response.send_message(f"Error: {e}", ephemeral=True)
+
+            embed, _ = self._make_card(title, desc, color, fields, [])
+            chan = await self._resolve_channel(channel_id)
+            if chan is not None:
+                await chan.send(embed=embed, view=TradeAlertView(self, int(netuid), str(suggested)))
+        except Exception as e:
+            logger.warning(f"Failed to send trade alert: {e}")
+
     async def _resolve_channel(self, channel_id: Optional[int]):
         cid = int(channel_id or self.default_channel_id or 0)
         if cid and self._bot is not None:
@@ -1822,6 +2477,34 @@ class DiscordBotService:
                     chan = None
             return chan
         return None
+
+    async def _send_file_async(self, path: str, channel_id: Optional[int] = None):
+        try:
+            if not path:
+                return
+            # Only allow files under data/
+            base = os.path.abspath("data")
+            abs_path = os.path.abspath(path if path.startswith(base) else os.path.join(base, path.lstrip("/\\")))
+            if not abs_path.startswith(base + os.sep) and abs_path != base:
+                logger.warning(f"Blocked file send outside data/: {abs_path}")
+                return
+            if not os.path.exists(abs_path) or not os.path.isfile(abs_path):
+                logger.warning(f"File not found for Discord send: {abs_path}")
+                return
+            # Size cap (default 8 MiB unless overridden)
+            try:
+                max_bytes = int(os.getenv("DISCORD_MAX_ATTACHMENT_BYTES", str(8 * 1024 * 1024)))
+                if os.path.getsize(abs_path) > max_bytes:
+                    logger.warning(f"File too large to send ({abs_path})")
+                    return
+            except Exception:
+                pass
+            chan = await self._resolve_channel(channel_id)
+            if chan is not None:
+                import discord
+                await chan.send(file=discord.File(abs_path, filename=os.path.basename(abs_path)))
+        except Exception as e:
+            logger.warning(f"Failed to send file attachment: {e}")
 
     def _save_sessions(self) -> None:
         try:
@@ -1898,6 +2581,14 @@ class DiscordBotService:
 
     def notify_embed(self, embed: Dict[str, Any], channel_id: Optional[int] = None):
         self._outbound.put({"type": "embed", "embed": embed, "channel_id": channel_id})
+
+    def notify_file(self, path: str, channel_id: Optional[int] = None):
+        """Queue a file (under data/) to be sent as an attachment to a channel."""
+        self._outbound.put({"type": "file", "path": path, "channel_id": channel_id})
+
+    def notify_trade_alert(self, alert: Dict[str, Any], channel_id: Optional[int] = None):
+        """Queue a trade alert with interactive actions (paper/execute/snooze)."""
+        self._outbound.put({"type": "trade_alert", "alert": alert, "channel_id": channel_id})
 
     def start(self) -> bool:
         if self._running:

@@ -271,4 +271,8 @@ def get_ollama_llm(agent_name: str = None, temperature: float = 0.0):
         # Fallback to default model if no agent specified
         model = get_ollama_model()
     
+    # Allow overriding the Ollama endpoint for containerized deployments
+    base_url = os.getenv("OLLAMA_BASE_URL") or os.getenv("OLLAMA_HOST")
+    if base_url:
+        return ChatOllama(model=model, temperature=temperature, base_url=base_url)
     return ChatOllama(model=model, temperature=temperature)

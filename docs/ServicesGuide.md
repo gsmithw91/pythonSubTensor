@@ -51,5 +51,6 @@ Discord:
 
 Notes:
 - Discovers netuids via live snapshot; computes returns via quick_returns_summary when CSV data is available
+- Prefer processed datasets under `data/analysis_ready` (with fallbacks to `data/combined` where applicable)
 - Falls back to live price ranking if returns are unavailable
-- Posts rich embeds with Returns Explorer link
+- Posts rich embeds with Returns Explorer link; CSV exports saved under `data/exports/`

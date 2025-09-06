@@ -30,6 +30,7 @@ from services.ohlc_minute_service import OHLCMinuteService
 from services.price_alert_service import PriceAlertService
 from services.all_subnets_alert_service import AllSubnetsAlertService
 from services.discord_bot_service import DiscordBotService
+from services.alert_tier_manager import AlertTierManager
 # Load .env at process start so env vars apply
 try:
     from dotenv import load_dotenv
@@ -91,6 +92,7 @@ ohlc_service: OHLCMinuteService | None = None
 discord_service: DiscordBotService | None = None
 price_alert_service: PriceAlertService | None = None
 all_subnet_alert_service: AllSubnetsAlertService | None = None
+alert_tier_manager: AlertTierManager | None = None
 
 def start_background_services():
     """Start background services like the OHLC minute collector."""
@@ -937,6 +939,63 @@ def api_price_alert_run_now():
         return jsonify(result)
     except Exception as e:
         server_logger.error(f"Error triggering PriceAlertService: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+# -------- Alert Tier Manager Endpoints --------
+@app.route('/api/services/alerts/tiers/snapshot', methods=['GET'])
+def api_alert_tiers_snapshot():
+    try:
+        from services.alert_tier_manager import AlertTierManager
+        mgr = AlertTierManager()
+        return jsonify({"success": True, "tiers": mgr.tiers_snapshot()})
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route('/api/services/alerts/tiers/promote', methods=['POST'])
+def api_alert_tiers_promote():
+    try:
+        payload = request.get_json(force=True) or {}
+        netuid = int(payload.get("netuid"))
+        tier = str(payload.get("tier") or "15m")
+        from services.alert_tier_manager import AlertTierManager
+        mgr = AlertTierManager()
+        return jsonify(mgr.promote(netuid, tier))
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+
+@app.route('/api/services/alerts/tiers/demote', methods=['POST'])
+def api_alert_tiers_demote():
+    try:
+        payload = request.get_json(force=True) or {}
+        netuid = int(payload.get("netuid"))
+        from services.alert_tier_manager import AlertTierManager
+        mgr = AlertTierManager()
+        return jsonify(mgr.demote(netuid))
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+
+@app.route('/api/services/alerts/tiers/remove', methods=['POST'])
+def api_alert_tiers_remove():
+    try:
+        payload = request.get_json(force=True) or {}
+        netuid = int(payload.get("netuid"))
+        from services.alert_tier_manager import AlertTierManager
+        mgr = AlertTierManager()
+        return jsonify(mgr.remove(netuid))
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+
+@app.route('/api/services/alerts/config', methods=['GET','POST'])
+def api_alerts_config():
+    try:
+        from services.alert_tier_manager import AlertTierManager
+        mgr = AlertTierManager()
+        if request.method == 'GET':
+            return jsonify({"success": True, "config": mgr.get_config()})
+        payload = request.get_json(force=True) or {}
+        return jsonify(mgr.update_config(payload))
+    except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
 
 
@@ -1972,6 +2031,43 @@ def download_data_file(rel_path: str):
         server_logger.error(f"Error downloading file '{rel_path}': {e}")
         return jsonify({"error": str(e)}), 500
 
+@app.route('/api/services/discord/send-file', methods=['POST'])
+def api_discord_send_file():
+    """Request the Discord bot to send a file from data/ to its default channel.
+
+    Body: { "path": "analysis_ready/combined_data.csv" | "combined/subnets_82_94.csv", "channel_id": 1234567890? }
+    Only allows files under data/. Enforces a size cap via DISCORD_MAX_ATTACHMENT_BYTES.
+    """
+    try:
+        if 'discord_service' not in globals() or discord_service is None:
+            return jsonify({"success": False, "error": "Discord service not available"}), 503
+
+        payload = request.get_json(force=True) or {}
+        rel_path = str(payload.get('path', '')).strip()
+        channel_id = payload.get('channel_id')
+
+        if not rel_path:
+            return jsonify({"success": False, "error": "path is required"}), 400
+
+        base_dir = (project_root / 'data').resolve()
+        requested_path = (base_dir / rel_path).resolve()
+
+        if not str(requested_path).startswith(str(base_dir)):
+            return jsonify({"success": False, "error": "Invalid path"}), 400
+        if not requested_path.exists() or not requested_path.is_file():
+            return jsonify({"success": False, "error": "File not found"}), 404
+
+        # Queue the file send on the bot's outbound queue
+        try:
+            discord_service.notify_file(str(requested_path), channel_id=channel_id)
+            return jsonify({"success": True, "queued": True})
+        except Exception as e:
+            server_logger.error(f"Failed to queue discord file send: {e}")
+            return jsonify({"success": False, "error": str(e)}), 500
+    except Exception as e:
+        server_logger.error(f"Error in discord send-file API: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
 @app.route('/api/chat', methods=['POST'])
 def chat_with_orchestrator():
     """Chat interface with orchestrator agent - CLI-like experience"""
@@ -1993,15 +2089,22 @@ def chat_with_orchestrator():
         
         # Log the interaction
         log_agent_interaction(user_message, "Processing with orchestrator agent...", [])
-        
+
         # Process message with actual orchestrator agent
         try:
             from agents.orchestrator_agent import OrchestratorState
+            # Load session memory (for multi-interface continuity)
+            try:
+                from tools.tools_orchestrator import get_session_memory as _get_session_memory
+                sess = _get_session_memory.invoke({"session_id": session_id}) if hasattr(_get_session_memory, 'invoke') else _get_session_memory(session_id=session_id)
+                session_memory = (sess.get('data') if isinstance(sess, dict) else {}) or {}
+            except Exception:
+                session_memory = {}
             
             # Create orchestrator state
             initial_state = OrchestratorState(
                 messages=[{"role": "user", "content": user_message}],
-                workflow_context={"session_id": session_id},
+                workflow_context={"session_id": session_id, "session_memory": session_memory},
                 agent_results={},
                 execution_history=[]
             )
@@ -2060,13 +2163,42 @@ def chat_with_orchestrator():
             duration = time.time() - start_time
             log_agent_interaction(user_message, response, [])
             log_api_call("/api/chat", {"message_length": len(user_message)}, len(response), duration)
+            # Append session event for continuity
+            try:
+                from tools.tools_orchestrator import append_session_event as _append_session_event
+                _ = _append_session_event.invoke({
+                    "session_id": session_id,
+                    "event": {
+                        "type": "chat",
+                        "request_preview": user_message[:200],
+                        "response_preview": (response or "")[:200],
+                        "duration_s": round(duration, 3)
+                    }
+                })
+            except Exception:
+                pass
             
+            # Extract workflow_id if present, or optionally synthesize one
+            workflow_id = None
+            try:
+                if isinstance(result, dict):
+                    # Common locations the orchestrator might set
+                    workflow_id = (
+                        result.get("workflow_id")
+                        or (result.get("agent_results", {}) or {}).get("workflow_id")
+                    )
+            except Exception:
+                workflow_id = None
+            if not workflow_id and os.getenv("ORCHESTRATOR_ALWAYS_RETURN_WORKFLOW_ID", "0") in ("1","true","True"):
+                workflow_id = f"adhoc_{uuid.uuid4().hex[:8]}"
+
             # Emit chat activity via WebSocket
             socketio.emit('chat_message', {
                 "user_message": user_message,
                 "assistant_response": response,
                 "session_id": session_id,
                 "orchestrator_result": result.get("agent_results", {}) if isinstance(result, dict) else {},
+                "workflow_id": workflow_id,
                 "timestamp": datetime.now().isoformat()
             })
             
@@ -2077,6 +2209,7 @@ def chat_with_orchestrator():
                 "response": response,
                 "session_id": session_id,
                 "orchestrator_result": result.get("agent_results", {}) if isinstance(result, dict) else {},
+                "workflow_id": workflow_id,
                 "processing_time": duration,
                 "timestamp": datetime.now().isoformat()
             })
@@ -2108,6 +2241,80 @@ def chat_with_orchestrator():
     except Exception as e:
         server_logger.error(f"Error in chat endpoint: {e}")
         return jsonify({"error": str(e)}), 500
+
+@app.route('/api/orchestrator/workflow/<workflow_id>/context', methods=['GET','POST'])
+def api_workflow_context(workflow_id: str):
+    if request.method == 'GET':
+        try:
+            from tools.tools_orchestrator import get_shared_context
+            res = get_shared_context.invoke({"workflow_id": workflow_id})
+            return jsonify(res)
+        except Exception as e:
+            return jsonify({"success": False, "error": str(e)}), 500
+    else:
+        try:
+            payload = request.get_json(force=True) or {}
+            from tools.tools_orchestrator import update_shared_context
+            res = update_shared_context.invoke({
+                "workflow_id": workflow_id,
+                "updates": payload.get("updates", {}),
+                "mode": payload.get("mode", "merge")
+            })
+            return jsonify(res)
+        except Exception as e:
+            return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route('/api/orchestrator/workflow/<workflow_id>/artifacts', methods=['GET','POST'])
+def api_workflow_artifacts(workflow_id: str):
+    if request.method == 'GET':
+        try:
+            from tools.tools_orchestrator import list_artifacts
+            res = list_artifacts.invoke({"workflow_id": workflow_id})
+            return jsonify(res)
+        except Exception as e:
+            return jsonify({"success": False, "error": str(e)}), 500
+    else:
+        try:
+            payload = request.get_json(force=True) or {}
+            from tools.tools_orchestrator import attach_artifact
+            res = attach_artifact.invoke({
+                "workflow_id": workflow_id,
+                "label": payload.get("label", "artifact"),
+                "path": payload.get("path", ""),
+                "metadata": payload.get("metadata", {})
+            })
+            return jsonify(res)
+        except Exception as e:
+            return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route('/api/orchestrator/workflow/<workflow_id>/search', methods=['GET'])
+def api_workflow_search(workflow_id: str):
+    try:
+        q = request.args.get('q', '')
+        from tools.tools_orchestrator import search_context
+        res = search_context.invoke({"workflow_id": workflow_id, "query": q})
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route('/api/sessions/<session_id>', methods=['GET','POST'])
+def api_sessions(session_id: str):
+    try:
+        if request.method == 'GET':
+            from tools.tools_orchestrator import get_session_memory
+            res = get_session_memory.invoke({"session_id": session_id})
+            return jsonify(res)
+        else:
+            payload = request.get_json(force=True) or {}
+            from tools.tools_orchestrator import update_session_memory
+            res = update_session_memory.invoke({
+                "session_id": session_id,
+                "updates": payload.get("updates", {}),
+                "mode": payload.get("mode", "merge")
+            })
+            return jsonify(res)
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
 
 def start_workflow_streaming(workflow_id: str):
     """Start real-time workflow progress streaming"""

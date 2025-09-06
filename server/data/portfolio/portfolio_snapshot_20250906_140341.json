@@ -1,0 +1,68 @@
+{
+  "timestamp": "2025-09-06T14:03:41.250022",
+  "wallet_name": "STSCryptoVid",
+  "total_balance": 3.257140152,
+  "staked_amount": 2.13825105,
+  "free_balance": 1.118913413,
+  "positions": [
+    {
+      "netuid": 83,
+      "tao_value": 0.720676243,
+      "alpha_amount": 53.286121055,
+      "hotkey": "5DU4wLyFigCH3eb7bb3E3Fro1tmcDbE748wDDq7vEdcqJH5q",
+      "allocation_pct": 22.12604338064726
+    },
+    {
+      "netuid": 62,
+      "tao_value": 0.613709219,
+      "alpha_amount": 8.633965284,
+      "hotkey": "5DU4wLyFigCH3eb7bb3E3Fro1tmcDbE748wDDq7vEdcqJH5q",
+      "allocation_pct": 18.84196535488842
+    },
+    {
+      "netuid": 93,
+      "tao_value": 0.396320979,
+      "alpha_amount": 25.402217641,
+      "hotkey": "5DU4wLyFigCH3eb7bb3E3Fro1tmcDbE748wDDq7vEdcqJH5q",
+      "allocation_pct": 12.167759460907595
+    },
+    {
+      "netuid": 18,
+      "tao_value": 0.2109316,
+      "alpha_amount": 20.089820179,
+      "hotkey": "5DU4wLyFigCH3eb7bb3E3Fro1tmcDbE748wDDq7vEdcqJH5q",
+      "allocation_pct": 6.475975553906714
+    },
+    {
+      "netuid": 36,
+      "tao_value": 0.196613009,
+      "alpha_amount": 41.316546608,
+      "hotkey": "5DU4wLyFigCH3eb7bb3E3Fro1tmcDbE748wDDq7vEdcqJH5q",
+      "allocation_pct": 6.036369324767085
+    }
+  ],
+  "allocation": {
+    "83": 22.12604338064726,
+    "62": 18.84196535488842,
+    "93": 12.167759460907595,
+    "18": 6.475975553906714,
+    "36": 6.036369324767085
+  },
+  "risk_metrics": {
+    "concentration_risk": 0.10710118384153926,
+    "exposure_ratio": 0.6564811307511708,
+    "cash_reserve_ratio": 0.3435263331585371,
+    "position_count": 5,
+    "largest_position_pct": 22.12604338064726,
+    "risk_score": 0
+  },
+  "performance": {
+    "total_return_pct": 0.0,
+    "daily_return_pct": 0.0,
+    "volatility": 0.0,
+    "sharpe_ratio": 0.0,
+    "max_drawdown_pct": 0.0,
+    "win_rate": 0.0
+  },
+  "recommendations": []
+}

@@ -4,6 +4,7 @@ PythonSubTensor — Data + Stake Tools
 This repo contains:
 - TAO/subnet data fetchers (`taoTools.py`, `subnetTools.py`)
 - Lightweight wrappers for managing Bittensor stake via `btcli` (`stakeTools.py` + `scripts/stake_cli.py`)
+- Data processing and analysis helpers; processed datasets are written under `data/analysis_ready` (preferred) with some tools also supporting `data/combined` for backward compatibility.
 
 Prerequisites
 - `btcli` installed and available on PATH (Bittensor/Finney).
@@ -67,3 +68,9 @@ Caveats
   If your environment uses dotted options (`--wallet.name`, etc.), pass them via `extra_args=[...]`.
   Slippage flags also vary; by default we use `--min-slippage <pct>`. If your btcli expects a different flag (e.g., `--max-slippage`), pass `slippage_flag='--max-slippage'`.
   All action tools return `{'returncode','stdout','stderr'}` so agents can decide on retries or display details.
+
+Data locations and conventions
+- Preferred processed datasets: `data/analysis_ready/*.csv`
+- Legacy/compat datasets: `data/combined/*.csv`
+- Quick exports and ad‑hoc CSVs: `data/exports/`
+- You can set `DATA_LOADER_DEFAULT_ANALYSIS_READY=1` to direct combined outputs to `analysis_ready` by default.

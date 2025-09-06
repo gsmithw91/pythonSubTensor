@@ -37,6 +37,19 @@ def _url(path: str, base_url: Optional[str] = None) -> str:
     return f"{base}{path}"
 
 
+def discord_send_file(path: str, channel_id: Optional[int] = None, base_url: Optional[str] = None, timeout: float = 30.0) -> Dict[str, Any]:
+    """Ask backend Discord service to send a file from data/ to the default or specified channel.
+
+    Path must be under data/ (e.g., 'analysis_ready/combined_subnets.csv' or 'combined/subnets_82_94.csv').
+    """
+    payload: Dict[str, Any] = {"path": str(path)}
+    if channel_id is not None:
+        payload["channel_id"] = int(channel_id)
+    r = requests.post(_url("/api/services/discord/send-file", base_url), json=payload, timeout=timeout)
+    r.raise_for_status()
+    return r.json()
+
+
 def run_ohlc_now(base_url: Optional[str] = None, timeout: float = 60.0) -> Dict[str, Any]:
     """Trigger an immediate OHLC cycle using current service configuration."""
     r = requests.post(_url("/api/services/ohlc-minute/run-now", base_url), timeout=timeout)
@@ -86,6 +99,9 @@ def backfill_ohlc(
 # ----- LangChain Tools -----
 
 @_lc_tool
+def discord_send_file_tool(path: str) -> Dict[str, Any]:
+    """Send a file from the backend's data/ folder to Discord (path relative to data/)."""
+    return discord_send_file(path)
 def ohlc_run_now_tool() -> Dict[str, Any]:
     """Trigger an immediate OHLC minute service run (aligned scheduler still applies for next cycles)."""
     return run_ohlc_now()
@@ -131,6 +147,8 @@ def ohlc_backfill_preset_tool(preset: str) -> Dict[str, Any]:
 __all__ = [
     "run_ohlc_now",
     "backfill_ohlc",
+    "discord_send_file",
+    "discord_send_file_tool",
     "ohlc_run_now_tool",
     "ohlc_backfill_tool",
     "ohlc_backfill_preset_tool",

@@ -172,6 +172,43 @@ class OrchestratorAPI {
     return this.request('/api/orchestrator/workflows/active');
   }
 
+  // Alerts / Tiers APIs
+  async getAlertTiersSnapshot() {
+    return this.request('/api/services/alerts/tiers/snapshot');
+  }
+
+  async promoteAlertTier({ netuid, tier }) {
+    return this.request('/api/services/alerts/tiers/promote', {
+      method: 'POST',
+      body: JSON.stringify({ netuid, tier })
+    });
+  }
+
+  async demoteAlertTier({ netuid }) {
+    return this.request('/api/services/alerts/tiers/demote', {
+      method: 'POST',
+      body: JSON.stringify({ netuid })
+    });
+  }
+
+  async removeAlertTier({ netuid }) {
+    return this.request('/api/services/alerts/tiers/remove', {
+      method: 'POST',
+      body: JSON.stringify({ netuid })
+    });
+  }
+
+  async getAlertsConfig() {
+    return this.request('/api/services/alerts/config');
+  }
+
+  async updateAlertsConfig(update) {
+    return this.request('/api/services/alerts/config', {
+      method: 'POST',
+      body: JSON.stringify(update)
+    });
+  }
+
   // Stop a running workflow
   async stopWorkflow({ workflow_id }) {
     return this.request('/api/orchestrator/workflow/stop', {

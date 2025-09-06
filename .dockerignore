@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.tox/
+.coverage
+htmlcov/
+
+# Venvs / tools
+.venv/
+venv/
+env/
+.uv_cache/
+pip-cache/
+pip-wheel-metadata/
+
+# Node / misc
+node_modules/
+react_ui/node_modules/
+dist/
+build/
+target/
+react_ui/build/
+react_ui/.cache/
+react_ui/.vite/
+react_ui/.parcel-cache/
+
+# Large runtime data not needed for builds
+data/
+
+# VCS & OS cruft
+.git/
+.gitignore
+.gitattributes
+.DS_Store
+Thumbs.db
+
+# Logs & env
+*.log
+.env
+.env.*

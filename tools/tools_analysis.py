@@ -61,12 +61,12 @@ def load_csv_data(
     """Load a CSV with automatic parsing and optional indexing.
 
     Args:
-        file_path: Full path to CSV (e.g., 'data/combined/subnets_82_94.csv').
+        file_path: Full path to CSV (e.g., 'data/analysis_ready/combined_subnets.csv' or 'data/combined/subnets_82_94.csv').
         date_columns: Columns to try parsing as dates.
         index_column: Column name to set as index, if desired.
 
     Tip:
-        Use discover_available_files() or the Data Loader agent to find file paths, then pass the full path here.
+        Use discover_available_files() or the Data Loader agent to find file paths (prefer files under 'data/analysis_ready').
     """
     start_time = time.time()
     analysis_logger.info(f"Starting CSV load: {file_path}")

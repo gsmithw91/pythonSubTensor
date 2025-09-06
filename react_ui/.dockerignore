@@ -1,0 +1,7 @@
+node_modules/
+build/
+.cache/
+.vite/
+.parcel-cache/
+*.log
+

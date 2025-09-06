@@ -116,6 +116,10 @@ def save_tao_history_csv(
 ) -> Dict[str, Any]:
     """Save TAO historical data to CSV file in data/taoHistory/. Args: filename, hours_from_end, end_unix, page, limit, order."""
     try:
+        # Standardize filename if blank
+        if not filename or not str(filename).strip():
+            from tools.file_naming import tao_history_filename
+            filename = tao_history_filename(hours_from_end=hours_from_end)
         rows_written = tt.fetch_TAO_history_to_csv(
             path=filename,
             hours_from_end=hours_from_end,
@@ -151,6 +155,10 @@ def save_tao_ohlc_csv(
 ) -> Dict[str, Any]:
     """Save TAO OHLC data to CSV file in data/taoOHLC/. Args: filename, period ('1h'|'1d'|'1m'), hours_from_end, end_unix, page, limit."""
     try:
+        # Standardize filename if blank
+        if not filename or not str(filename).strip():
+            from tools.file_naming import tao_ohlc_filename
+            filename = tao_ohlc_filename(period=period, hours_from_end=hours_from_end)
         rows_written = tt.fetch_TAO_ohlc_to_csv(
             path=filename,
             period=period,
