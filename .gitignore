@@ -9,6 +9,9 @@ node_modules
 *.csv
 *.db
 
+data/**
+logs/**
+
 # Virtual environments
 .venv
 .env
