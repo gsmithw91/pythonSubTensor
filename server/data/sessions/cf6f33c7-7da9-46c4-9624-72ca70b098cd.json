@@ -22,6 +22,13 @@
       "response_preview": "Here\u2019s the current stake status for your wallet:\n\n**Staked Subnets**\n\n| Subnet | Netuid | Value (TAO) | Stake Value | Rate | Registered |\n|--------|--------|-------------|-------------|------|--------",
       "duration_s": 23.947,
       "timestamp": "2025-09-06T14:24:53.282750"
+    },
+    {
+      "type": "chat",
+      "request_preview": "Can you get live subnet price information for all of the subnetworks?",
+      "response_preview": "**Result from `subnet_data_agent`:**\n\n```\nFAILED: Failed to save live subnets snapshot: log_data_export() got an unexpected keyword argument 'operation'.\n```\n\nThe agent encountered an internal error w",
+      "duration_s": 24.93,
+      "timestamp": "2025-09-06T15:33:42.992363"
     }
   ]
 }

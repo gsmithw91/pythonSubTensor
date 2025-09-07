@@ -1,0 +1,215 @@
+2025-09-06 14:53:47 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 14:55:02 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 15:00:00 - ohlc_minute_service - INFO - Starting OHLC collection: 1m for last 1h across 1..128
+2025-09-06 15:04:02 - ohlc_minute_service - ERROR - Service loop error: log_tool_call() got an unexpected keyword argument 'success'
+Traceback (most recent call last):
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/tools/tools_subnet.py", line 32, in wrapper
+    log_tool_call(tool_name, kwargs, result, success=True)
+TypeError: log_tool_call() got an unexpected keyword argument 'success'
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/ohlc_minute_service.py", line 91, in run_cycle
+    collect = save_all_subnets_ohlc_data.invoke(params)  # type: ignore[attr-defined]
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 604, in invoke
+    return self.run(tool_input, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 888, in run
+    raise error_to_raise
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 857, in run
+    response = context.run(self._run, *tool_args, **tool_kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/structured.py", line 93, in _run
+    return self.func(*args, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/tools/tools_subnet.py", line 35, in wrapper
+    log_tool_call(tool_name, kwargs, None, success=False, error=str(e))
+TypeError: log_tool_call() got an unexpected keyword argument 'success'
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/ohlc_minute_service.py", line 197, in _loop
+    self.run_cycle()
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/ohlc_minute_service.py", line 96, in run_cycle
+    collect = save_all_subnets_ohlc_data(params)  # type: ignore[misc]
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/_api/deprecation.py", line 190, in warning_emitting_wrapper
+    return wrapped(*args, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 1018, in __call__
+    return self.run(tool_input, callbacks=callbacks)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 888, in run
+    raise error_to_raise
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 857, in run
+    response = context.run(self._run, *tool_args, **tool_kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/structured.py", line 93, in _run
+    return self.func(*args, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/tools/tools_subnet.py", line 35, in wrapper
+    log_tool_call(tool_name, kwargs, None, success=False, error=str(e))
+TypeError: log_tool_call() got an unexpected keyword argument 'success'
+2025-09-06 15:04:02 - ohlc_minute_service - INFO - OHLCMinuteService loop stopped.
+2025-09-06 15:10:12,818 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 15:11:02,544 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 15:11:51,965 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 15:12:07,548 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 15:12:11,650 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 15:12:33,854 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 15:13:51,923 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 15:14:15,769 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 15:15:47,402 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 15:16:27,662 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 15:22:48,851 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 15:32:05,333 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 15:32:21,978 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 15:32:24,972 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 15:33:04,410 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 15:50:30,525 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 15:54:25,950 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 15:55:17,765 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 16:00:50,254 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 16:02:04,673 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 16:05:36,290 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 16:25:24,066 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 16:46:22,209 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 17:00:00,002 - ohlc_minute_service - INFO - Starting OHLC collection: 1m for last 1h across 1..128
+2025-09-06 17:00:00,003 - ohlc_minute_service - ERROR - Service loop error: BaseTool.__call__() got an unexpected keyword argument 'hours_from_end'
+Traceback (most recent call last):
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/ohlc_minute_service.py", line 91, in run_cycle
+    collect = save_all_subnets_ohlc_data.invoke(params)  # type: ignore[attr-defined]
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 604, in invoke
+    return self.run(tool_input, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 888, in run
+    raise error_to_raise
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 857, in run
+    response = context.run(self._run, *tool_args, **tool_kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/structured.py", line 93, in _run
+    return self.func(*args, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/tools/tools_subnet.py", line 31, in wrapper
+    result = func(*args, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/tools/tools_subnet.py", line 686, in save_all_subnets_ohlc_data
+    return save_all_subnets_ohlc_data_async(
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/_api/deprecation.py", line 190, in warning_emitting_wrapper
+    return wrapped(*args, **kwargs)
+TypeError: BaseTool.__call__() got an unexpected keyword argument 'hours_from_end'
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/ohlc_minute_service.py", line 197, in _loop
+    self.run_cycle()
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/ohlc_minute_service.py", line 96, in run_cycle
+    collect = save_all_subnets_ohlc_data(params)  # type: ignore[misc]
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/_api/deprecation.py", line 190, in warning_emitting_wrapper
+    return wrapped(*args, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 1018, in __call__
+    return self.run(tool_input, callbacks=callbacks)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 888, in run
+    raise error_to_raise
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 857, in run
+    response = context.run(self._run, *tool_args, **tool_kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/structured.py", line 93, in _run
+    return self.func(*args, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/tools/tools_subnet.py", line 31, in wrapper
+    result = func(*args, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/tools/tools_subnet.py", line 686, in save_all_subnets_ohlc_data
+    return save_all_subnets_ohlc_data_async(
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/_api/deprecation.py", line 190, in warning_emitting_wrapper
+    return wrapped(*args, **kwargs)
+TypeError: BaseTool.__call__() got an unexpected keyword argument 'hours_from_end'
+2025-09-06 17:00:00,003 - ohlc_minute_service - INFO - OHLCMinuteService loop stopped.
+2025-09-06 20:06:46,838 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 20:35:34,427 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 21:00:00,001 - ohlc_minute_service - INFO - Starting OHLC collection: 1m for last 1h across 1..128
+2025-09-06 21:00:00,003 - ohlc_minute_service - ERROR - Service loop error: BaseTool.__call__() got an unexpected keyword argument 'hours_from_end'
+Traceback (most recent call last):
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/ohlc_minute_service.py", line 91, in run_cycle
+    collect = save_all_subnets_ohlc_data.invoke(params)  # type: ignore[attr-defined]
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 604, in invoke
+    return self.run(tool_input, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 888, in run
+    raise error_to_raise
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 857, in run
+    response = context.run(self._run, *tool_args, **tool_kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/structured.py", line 93, in _run
+    return self.func(*args, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/tools/tools_subnet.py", line 31, in wrapper
+    result = func(*args, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/tools/tools_subnet.py", line 686, in save_all_subnets_ohlc_data
+    return save_all_subnets_ohlc_data_async(
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/_api/deprecation.py", line 190, in warning_emitting_wrapper
+    return wrapped(*args, **kwargs)
+TypeError: BaseTool.__call__() got an unexpected keyword argument 'hours_from_end'
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/ohlc_minute_service.py", line 197, in _loop
+    self.run_cycle()
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/ohlc_minute_service.py", line 96, in run_cycle
+    collect = save_all_subnets_ohlc_data(params)  # type: ignore[misc]
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/_api/deprecation.py", line 190, in warning_emitting_wrapper
+    return wrapped(*args, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 1018, in __call__
+    return self.run(tool_input, callbacks=callbacks)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 888, in run
+    raise error_to_raise
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 857, in run
+    response = context.run(self._run, *tool_args, **tool_kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/structured.py", line 93, in _run
+    return self.func(*args, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/tools/tools_subnet.py", line 31, in wrapper
+    result = func(*args, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/tools/tools_subnet.py", line 686, in save_all_subnets_ohlc_data
+    return save_all_subnets_ohlc_data_async(
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/_api/deprecation.py", line 190, in warning_emitting_wrapper
+    return wrapped(*args, **kwargs)
+TypeError: BaseTool.__call__() got an unexpected keyword argument 'hours_from_end'
+2025-09-06 21:00:00,003 - ohlc_minute_service - INFO - OHLCMinuteService loop stopped.
+2025-09-06 21:23:53,375 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 21:26:19,739 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 21:41:24,146 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 22:00:00,004 - ohlc_minute_service - INFO - Starting OHLC collection: 1m for last 1h across 1..128
+2025-09-06 22:00:00,006 - ohlc_minute_service - ERROR - Service loop error: BaseTool.__call__() got an unexpected keyword argument 'hours_from_end'
+Traceback (most recent call last):
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/ohlc_minute_service.py", line 91, in run_cycle
+    collect = save_all_subnets_ohlc_data.invoke(params)  # type: ignore[attr-defined]
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 604, in invoke
+    return self.run(tool_input, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 888, in run
+    raise error_to_raise
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 857, in run
+    response = context.run(self._run, *tool_args, **tool_kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/structured.py", line 93, in _run
+    return self.func(*args, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/tools/tools_subnet.py", line 31, in wrapper
+    result = func(*args, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/tools/tools_subnet.py", line 686, in save_all_subnets_ohlc_data
+    return save_all_subnets_ohlc_data_async(
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/_api/deprecation.py", line 190, in warning_emitting_wrapper
+    return wrapped(*args, **kwargs)
+TypeError: BaseTool.__call__() got an unexpected keyword argument 'hours_from_end'
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/ohlc_minute_service.py", line 197, in _loop
+    self.run_cycle()
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/ohlc_minute_service.py", line 96, in run_cycle
+    collect = save_all_subnets_ohlc_data(params)  # type: ignore[misc]
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/_api/deprecation.py", line 190, in warning_emitting_wrapper
+    return wrapped(*args, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 1018, in __call__
+    return self.run(tool_input, callbacks=callbacks)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 888, in run
+    raise error_to_raise
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/base.py", line 857, in run
+    response = context.run(self._run, *tool_args, **tool_kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/tools/structured.py", line 93, in _run
+    return self.func(*args, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/tools/tools_subnet.py", line 31, in wrapper
+    result = func(*args, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/tools/tools_subnet.py", line 686, in save_all_subnets_ohlc_data
+    return save_all_subnets_ohlc_data_async(
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/langchain_core/_api/deprecation.py", line 190, in warning_emitting_wrapper
+    return wrapped(*args, **kwargs)
+TypeError: BaseTool.__call__() got an unexpected keyword argument 'hours_from_end'
+2025-09-06 22:00:00,007 - ohlc_minute_service - INFO - OHLCMinuteService loop stopped.
+2025-09-06 22:10:53,389 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).
+2025-09-06 22:23:08,486 - ohlc_minute_service - INFO - OHLCMinuteService loop started (interval 3600s).

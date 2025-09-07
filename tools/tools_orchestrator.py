@@ -118,11 +118,25 @@ AGENT_REGISTRY = {
             "performance_tracking",
             "strategy_comparison",
             "ml_integration",
-            "risk_management"
+            "risk_management",
+            "strategy_automation",
+            "conditional_execution",
+            "alert_integration",
+            "multi_timeframe_monitoring"
         ],
         "input_types": ["analysis_reports", "market_data", "historical_data", "portfolio_status"],
         "output_types": ["investment_strategies", "risk_assessments", "recommendations", "backtest_results", "performance_reports"],
         "description": "Advanced investment strategy generation with backtesting, performance tracking, and ML capabilities"
+    },
+    "taostats_agent": {
+        "module": "agents.taostats_agent",
+        "build_function": "build_taostats_agent",
+        "capabilities": [
+            "discover_subnets", "scrape_subnets", "export_csv"
+        ],
+        "input_types": ["subnet_ids", "crawl_all", "output_paths"],
+        "output_types": ["rows", "csv_paths"],
+        "description": "Scrapes taostats.io subnet sidebar metrics via Playwright (Chromium)"
     },
     "decision_agent": {
         "module": "agents.decision_agent",
@@ -178,6 +192,27 @@ AGENT_REGISTRY = {
         "output_types": ["formatted_messages", "analysis_summaries"],
         "description": "Consumes alerts, generates summaries via analysis, and formats messages for Discord"
     }
+    ,
+    "knowledge_agent": {
+        "module": "agents.knowledge_agent",
+        "build_function": "build_knowledge_agent",
+        "capabilities": [
+            "build_index", "search", "rag_context", "list_documents", "render_images"
+        ],
+        "input_types": ["queries", "document_paths", "index_paths"],
+        "output_types": ["snippets", "contexts", "document_lists", "image_paths"],
+        "description": "Centralized PDF-backed knowledge service providing RAG-style snippets and context"
+    },
+    "mcp_agent": {
+        "module": "agents.mcp_ollama_agent",
+        "build_function": "MCPOllamaAgent",  # class-based; we call directly via executor
+        "capabilities": [
+            "mcp_tool_use", "list_tools", "react_agent"
+        ],
+        "input_types": ["prompts", "tool_calls"],
+        "output_types": ["answers", "tool_results"],
+        "description": "Ollama ReAct agent with access to MCP tools via local gateway"
+    }
 }
 
 # Enhanced Workflow Templates with state tracking and JSON output
@@ -192,13 +227,16 @@ WORKFLOW_TEMPLATES = {
         "dependencies": ["subnet_ids", "analysis_type"]
     },
     "investment_strategy": {
-        "description": "Data-driven investment strategy execution",
+        "description": "Data-driven investment strategy execution with enhanced TAO allocation",
         "steps": [
-            {"agent": "subnet_data_agent", "action": "get_live_data"},
-            {"agent": "analysis_agent", "action": "analyze_opportunities"},
-            {"agent": "stake_agent", "action": "execute_strategy"}
+            {"agent": "subnet_data_agent", "action": "get_live_data", "inputs": ["subnet_ids"], "outputs": ["live_data"]},
+            {"agent": "data_loader_agent", "action": "combine_datasets", "inputs": ["live_data"], "outputs": ["combined_data"]},
+            {"agent": "analysis_agent", "action": "generate_analysis", "inputs": ["combined_data"], "outputs": ["analysis_insights"]},
+            {"agent": "strategy_agent", "action": "generate_investment_strategy", "inputs": ["analysis_insights", "investment_amount", "risk_tolerance", "target_timeframe"], "outputs": ["investment_strategy"]},
+            {"agent": "decision_agent", "action": "convert_to_execution_plan", "inputs": ["investment_strategy"], "outputs": ["execution_plan"]},
+            {"agent": "stake_agent", "action": "execute_staking_actions", "inputs": ["execution_plan"], "outputs": ["execution_results"]}
         ],
-        "dependencies": ["investment_amount", "risk_tolerance"]
+        "dependencies": ["investment_amount", "risk_tolerance", "target_timeframe"]
     },
     "portfolio_review": {
         "description": "Enhanced portfolio analysis with risk metrics and rebalancing recommendations",
@@ -210,39 +248,83 @@ WORKFLOW_TEMPLATES = {
         ],
         "dependencies": ["wallet_name"]
     },
-    "complete_investment_pipeline": {
-        "description": "Full end-to-end investment workflow from data to execution",
+    "strategy_with_knowledge": {
+        "description": "Fetch knowledge context, then generate a returns-driven strategy with citations",
         "steps": [
-            {"agent": "subnet_data_agent", "action": "export_comprehensive_data"},
-            {"agent": "data_loader_agent", "action": "prepare_analysis_datasets"},
-            {"agent": "analysis_agent", "action": "generate_comprehensive_analysis"},
-            {"agent": "strategy_agent", "action": "generate_investment_strategy"},
-            {"agent": "decision_agent", "action": "convert_to_execution_plan"},
-            {"agent": "stake_agent", "action": "execute_staking_actions"}
+            {"agent": "knowledge_agent", "action": "knowledge_context_for_agents"},
+            {"agent": "strategy_agent", "action": "generate_returns_strategy", "outputs": ["investment_strategy"]}
         ],
-        "dependencies": ["investment_amount", "risk_tolerance", "subnet_ids"]
+        "dependencies": ["query", "investment_amount", "risk_tolerance", "target_timeframe", "top_n"]
+    },
+    "mcp_chain_with_knowledge": {
+        "description": "Inject knowledge context, run a small MCP tool chain, then generate a strategy",
+        "steps": [
+            {"agent": "knowledge_agent", "action": "knowledge_context_for_agents"},
+            {"agent": "orchestrator", "action": "execute_mcp_chain"},
+            {"agent": "strategy_agent", "action": "generate_returns_strategy", "outputs": ["investment_strategy"]}
+        ],
+        "dependencies": ["query", "investment_amount", "risk_tolerance", "target_timeframe", "top_n", "mcp_tool_name", "mcp_arguments_json"]
+    },
+    "mcp_pandas_inline_demo": {
+        "description": "Run a simple pandas_inline pipeline via MCP (deterministic)",
+        "steps": [
+            {"agent": "orchestrator", "action": "execute_mcp_chain"}
+        ],
+        "dependencies": ["mcp_tool_name", "mcp_arguments_json"]
+    },
+    "taostats_scrape_to_csv": {
+        "description": "Scrape taostats.io sidebar metrics and save to CSV",
+        "steps": [
+            {"agent": "taostats_agent", "action": "taostats_scrape_subnets", "outputs": ["rows", "csv_path"]}
+        ],
+        "dependencies": ["crawl_all", "subnet_ids", "out_csv_path", "headless"]
+    },
+    "complete_investment_pipeline": {
+        "description": "Full investment pipeline from data collection to strategy execution with enhanced TAO allocation",
+        "steps": [
+            {"agent": "subnet_data_agent", "action": "export_comprehensive_data", "inputs": ["subnet_ids", "target_timeframe"], "outputs": ["comprehensive_data"], "output_format": "json"},
+            {"agent": "data_loader_agent", "action": "prepare_analysis_datasets", "inputs": ["comprehensive_data"], "outputs": ["analysis_datasets"], "output_format": "json"},
+            {"agent": "analysis_agent", "action": "generate_investment_insights", "inputs": ["analysis_datasets", "target_timeframe"], "outputs": ["investment_insights"], "output_format": "json"},
+            {"agent": "strategy_agent", "action": "generate_investment_strategy", "inputs": ["investment_insights", "investment_amount", "risk_tolerance", "target_timeframe", "netuids", "top_n"], "outputs": ["investment_strategy"], "output_format": "json"},
+            {"agent": "decision_agent", "action": "create_execution_plan", "inputs": ["investment_strategy"], "outputs": ["execution_plan"], "output_format": "json"},
+            {"agent": "stake_agent", "action": "execute_investment_strategy", "inputs": ["execution_plan"], "outputs": ["execution_results"], "output_format": "json"}
+        ],
+        "dependencies": ["investment_amount", "risk_tolerance", "target_timeframe", "netuids", "top_n"],
+        "output_format": "json",
+        "coordination_mode": "pipeline"
+    },
+    "stake_by_timeframe_returns": {
+        "description": "Backfill OHLC, rank top subnets by returns, generate strategy, and produce execution plan",
+        "steps": [
+            {"agent": "strategy_agent", "action": "ohlc_backfill_tool", "inputs": ["hours_from_end", "res", "netuids"], "outputs": ["ohlc_status"], "output_format": "json"},
+            {"agent": "strategy_agent", "action": "generate_returns_strategy", "inputs": ["remaining_tao", "investment_amount", "strategy_type", "risk_tolerance", "timeframe", "netuids", "top_n"], "outputs": ["investment_strategy"], "output_format": "json"},
+            {"agent": "decision_agent", "action": "convert_strategy_to_staking_actions", "inputs": ["investment_strategy", "diversification_mode", "wallet_balance"], "outputs": ["execution_plan"], "output_format": "json"},
+            {"agent": "decision_agent", "action": "validate_execution_feasibility", "inputs": ["execution_plan", "wallet_balance"], "outputs": ["validation"], "output_format": "json"}
+        ],
+        "dependencies": ["remaining_tao", "timeframe", "res", "netuids", "top_n"],
+        "output_format": "json",
+        "coordination_mode": "pipeline"
     },
     "strategy_development": {
-        "description": "Develop investment strategy from analysis outputs",
+        "description": "Advanced strategy development with backtesting, optimization, and enhanced allocation logic",
         "steps": [
-            {"agent": "analysis_agent", "action": "discover_analysis_files"},
-            {"agent": "strategy_agent", "action": "load_analysis_and_generate_strategy"},
-            {"agent": "decision_agent", "action": "validate_and_prepare_execution"}
+            {"agent": "analysis_agent", "action": "discover_analysis_files", "inputs": ["target_timeframe"], "outputs": ["available_analyses"]},
+            {"agent": "strategy_agent", "action": "load_analysis_and_generate_strategy", "inputs": ["available_analyses", "strategy_type", "investment_amount", "netuids", "top_n"], "outputs": ["strategy_with_allocations"]},
+            {"agent": "decision_agent", "action": "validate_strategy_feasibility", "inputs": ["strategy_with_allocations"], "outputs": ["validated_strategy"]}
         ],
-        "dependencies": ["strategy_type", "risk_tolerance"]
+        "dependencies": ["strategy_type", "investment_amount", "target_timeframe", "netuids", "top_n"]
     },
     "automated_rebalancing": {
-        "description": "Automated portfolio rebalancing with enhanced risk controls",
+        "description": "Automated portfolio rebalancing with ML-driven timing optimization and enhanced TAO allocation",
         "steps": [
-            {"agent": "stake_agent", "action": "get_portfolio_status_with_risk_metrics"},
-            {"agent": "subnet_data_agent", "action": "get_latest_performance_data"},
-            {"agent": "analysis_agent", "action": "analyze_portfolio_vs_market"},
-            {"agent": "strategy_agent", "action": "generate_rebalancing_strategy"},
-            {"agent": "decision_agent", "action": "create_rebalancing_plan"},
-            {"agent": "stake_agent", "action": "validate_batch_risk_limits"},
-            {"agent": "stake_agent", "action": "auto_rebalance_portfolio"}
+            {"agent": "stake_agent", "action": "get_portfolio_status", "inputs": [], "outputs": ["portfolio_status"]},
+            {"agent": "subnet_data_agent", "action": "get_market_data", "inputs": ["target_timeframe"], "outputs": ["market_data"]},
+            {"agent": "analysis_agent", "action": "analyze_portfolio_vs_market", "inputs": ["portfolio_status", "market_data"], "outputs": ["rebalancing_analysis"]},
+            {"agent": "strategy_agent", "action": "generate_rebalancing_strategy", "inputs": ["rebalancing_analysis", "max_rebalance_amount", "risk_tolerance"], "outputs": ["rebalancing_strategy"]},
+            {"agent": "decision_agent", "action": "optimize_execution_timing", "inputs": ["rebalancing_strategy"], "outputs": ["optimized_plan"]},
+            {"agent": "stake_agent", "action": "execute_rebalancing", "inputs": ["optimized_plan"], "outputs": ["rebalancing_results"]}
         ],
-        "dependencies": ["wallet_name", "rebalancing_threshold", "target_allocations"]
+        "dependencies": ["rebalancing_threshold", "max_rebalance_amount", "risk_tolerance", "target_timeframe"]
     },
     "complete_portfolio_analysis": {
         "description": "Comprehensive portfolio analysis with recommendations and JSON output for frontend",
@@ -259,16 +341,16 @@ WORKFLOW_TEMPLATES = {
     "investment_pipeline_with_execution": {
         "description": "Full investment pipeline from analysis to execution with real-time progress",
         "steps": [
-            {"agent": "subnet_data_agent", "action": "export_comprehensive_data", "output_format": "json"},
-            {"agent": "data_loader_agent", "action": "prepare_analysis_datasets", "output_format": "json"},
-            {"agent": "analysis_agent", "action": "generate_investment_insights", "output_format": "json"},
-            {"agent": "strategy_agent", "action": "generate_investment_strategy", "output_format": "json"},
-            {"agent": "decision_agent", "action": "create_execution_plan", "output_format": "json"},
-            {"agent": "stake_agent", "action": "execute_investment_strategy", "output_format": "json"}
+            {"agent": "subnet_data_agent", "action": "export_comprehensive_data", "inputs": ["subnet_ids", "target_timeframe"], "outputs": ["comprehensive_data"], "output_format": "json"},
+            {"agent": "data_loader_agent", "action": "prepare_analysis_datasets", "inputs": ["comprehensive_data"], "outputs": ["analysis_datasets"], "output_format": "json"},
+            {"agent": "analysis_agent", "action": "generate_investment_insights", "inputs": ["analysis_datasets", "target_timeframe"], "outputs": ["investment_insights"], "output_format": "json"},
+            {"agent": "strategy_agent", "action": "generate_investment_strategy", "inputs": ["investment_insights", "investment_amount", "risk_tolerance", "target_timeframe", "netuids", "top_n"], "outputs": ["investment_strategy"], "output_format": "json"},
+            {"agent": "decision_agent", "action": "create_execution_plan", "inputs": ["investment_strategy"], "outputs": ["execution_plan"], "output_format": "json"},
+            {"agent": "stake_agent", "action": "execute_investment_strategy", "inputs": ["execution_plan"], "outputs": ["execution_results"], "output_format": "json"}
         ],
-        "dependencies": ["investment_amount", "risk_tolerance", "subnet_ids"],
+        "dependencies": ["investment_amount", "risk_tolerance", "target_timeframe", "netuids", "top_n"],
         "output_format": "json",
-        "frontend_compatible": True,
+        "coordination_mode": "pipeline",
         "real_time_updates": True
     },
     "risk_assessment_workflow": {
@@ -331,6 +413,28 @@ WORKFLOW_TEMPLATES = {
             {"agent": "stake_agent", "action": "get_portfolio_status"}
         ],
         "dependencies": ["stake_operations", "wallet_name"]
+    },
+    "automated_strategy_execution": {
+        "description": "Select, configure, and execute strategies with alert-based monitoring",
+        "steps": [
+            {"agent": "strategy_agent", "action": "list_available_strategies", "inputs": [], "outputs": ["available_strategies"]},
+            {"agent": "strategy_agent", "action": "select_and_execute_strategy", "inputs": ["strategy_selection", "execution_mode", "conditions"], "outputs": ["execution_config"]},
+            {"agent": "decision_agent", "action": "validate_execution_feasibility", "inputs": ["execution_config"], "outputs": ["validation_result"]},
+            {"agent": "stake_agent", "action": "execute_strategy_now", "inputs": ["execution_config"], "outputs": ["execution_results"]}
+        ],
+        "dependencies": ["execution_mode", "strategy_selection"],
+        "output_format": "json"
+    },
+    "conditional_strategy_monitoring": {
+        "description": "Setup multi-timeframe alert monitoring for conditional strategy execution",
+        "steps": [
+            {"agent": "strategy_agent", "action": "create_conditional_strategy_alerts", "inputs": ["strategy_id", "price_conditions", "timeframes"], "outputs": ["alert_configs"]},
+            {"agent": "alert_agent", "action": "activate_monitoring", "inputs": ["alert_configs"], "outputs": ["monitoring_status"]},
+            {"agent": "strategy_agent", "action": "list_strategy_executions", "inputs": ["status_filter"], "outputs": ["execution_status"]}
+        ],
+        "dependencies": ["strategy_id", "price_conditions", "timeframes"],
+        "output_format": "json",
+        "coordination_mode": "monitoring"
     }
 }
 
@@ -732,7 +836,8 @@ def create_workflow_state_enhanced(
         }
         
         # Save workflow state
-        workflow_dir = Path("data/workflows")
+        # Allow overriding workflow state directory via env
+        workflow_dir = Path(os.getenv("WORKFLOW_STATE_DIR", "data/workflows"))
         workflow_dir.mkdir(parents=True, exist_ok=True)
         
         workflow_file = workflow_dir / f"{workflow_id}.json"
@@ -757,7 +862,7 @@ def create_workflow_state_enhanced(
 
 def _load_workflow_state_enhanced(workflow_id: str) -> Dict[str, Any]:
     try:
-        wf_dir = Path("data/workflows")
+        wf_dir = Path(os.getenv("WORKFLOW_STATE_DIR", "data/workflows"))
         # New files created by create_workflow_state_enhanced write the full state; also accept non _state suffix
         candidates = list(wf_dir.glob(f"{workflow_id}*.json"))
         if not candidates:
@@ -772,7 +877,7 @@ def _load_workflow_state_enhanced(workflow_id: str) -> Dict[str, Any]:
 
 def _save_workflow_state_enhanced(workflow_id: str, state: Dict[str, Any]) -> Dict[str, Any]:
     try:
-        wf_dir = Path("data/workflows")
+        wf_dir = Path(os.getenv("WORKFLOW_STATE_DIR", "data/workflows"))
         wf_dir.mkdir(parents=True, exist_ok=True)
         # Persist under a stable filename for the given id
         outp = wf_dir / f"{workflow_id}.json"
@@ -1478,6 +1583,8 @@ def execute_agent_command(
             exec_result = _execute_data_loader_agent_direct(command, parameters)
         elif agent_name == "analysis_agent":
             exec_result = _execute_analysis_agent_direct(command, parameters)
+        elif agent_name == "taostats_agent":
+            exec_result = _execute_taostats_agent_direct(command, parameters)
         elif agent_name == "alert_agent":
             exec_result = _execute_alert_agent_direct(command, parameters)
         elif agent_name == "strategy_agent":
@@ -1490,6 +1597,15 @@ def execute_agent_command(
             exec_result = _execute_data_manager_agent_direct(command, parameters)
         elif agent_name == "fast_data_tools":
             exec_result = _execute_fast_data_tools_direct(command, parameters)
+        elif agent_name == "knowledge_agent":
+            exec_result = _execute_knowledge_agent_direct(command, parameters)
+        elif agent_name == "mcp_agent":
+            exec_result = _execute_mcp_agent_direct(command, parameters)
+        elif agent_name in {"orchestrator", "orchestrator_agent"}:
+            if command == "execute_mcp_chain":
+                exec_result = _execute_mcp_chain(parameters)
+            else:
+                exec_result = {"success": False, "error": f"Unknown orchestrator command: {command}"}
         else:
             raw_result = {
                 "success": False,
@@ -1794,6 +1910,245 @@ def _execute_analysis_agent_direct(command: str, parameters: Dict[str, Any]) -> 
         }
 
 
+def _execute_taostats_agent_direct(command: str, parameters: Dict[str, Any]) -> Dict[str, Any]:
+    """Execute taostats agent commands by building the real agent implementation"""
+    try:
+        from agents.taostats_agent import build_taostats_agent
+        from langchain_core.messages import HumanMessage
+        agent = build_taostats_agent()
+        formatted_command = f"{command}"
+        if parameters:
+            formatted_command += f" with parameters: {parameters}"
+        initial_state = {"messages": [HumanMessage(content=formatted_command)]}
+        result = agent.invoke(initial_state)
+        if result.get("messages") and len(result["messages"]) > 0:
+            last_message = result["messages"][-1]
+            response_content = getattr(last_message, 'content', str(last_message))
+            return {
+                "agent": "taostats_agent",
+                "command": command,
+                "status": "completed",
+                "timestamp": datetime.now().isoformat(),
+                "result": response_content,
+                "message": "TaoStats agent executed successfully"
+            }
+        else:
+            return {
+                "agent": "taostats_agent",
+                "command": command,
+                "status": "failed",
+                "timestamp": datetime.now().isoformat(),
+                "error": "No response from taostats agent",
+                "message": "TaoStats agent did not provide a response"
+            }
+    except Exception as e:
+        return {
+            "agent": "taostats_agent",
+            "command": command,
+            "status": "failed",
+            "error": str(e),
+            "timestamp": datetime.now().isoformat(),
+            "message": f"Failed to execute taostats agent: {str(e)}"
+        }
+
+
+def _execute_knowledge_agent_direct(command: str, parameters: Dict[str, Any]) -> Dict[str, Any]:
+    """Execute knowledge agent by building the real agent and invoking the command."""
+    try:
+        from agents.knowledge_agent import build_knowledge_agent
+        from langchain_core.messages import HumanMessage
+        agent = build_knowledge_agent()
+        formatted_command = f"{command}"
+        if parameters:
+            formatted_command += f" with parameters: {parameters}"
+        initial_state = {"messages": [HumanMessage(content=formatted_command)]}
+        result = agent.invoke(initial_state)
+        if result.get("messages") and len(result["messages"]) > 0:
+            last_message = result["messages"][-1]
+            response_content = getattr(last_message, 'content', str(last_message))
+            return {
+                "agent": "knowledge_agent",
+                "command": command,
+                "status": "completed",
+                "timestamp": datetime.now().isoformat(),
+                "result": response_content,
+                "message": "Knowledge agent executed successfully"
+            }
+        else:
+            return {
+                "agent": "knowledge_agent",
+                "command": command,
+                "status": "failed",
+                "timestamp": datetime.now().isoformat(),
+                "error": "No response from knowledge agent",
+                "message": "Knowledge agent did not provide a response"
+            }
+    except Exception as e:
+        return {
+            "agent": "knowledge_agent",
+            "command": command,
+            "status": "failed",
+            "error": str(e),
+            "timestamp": datetime.now().isoformat(),
+            "message": f"Failed to execute knowledge agent: {str(e)}"
+        }
+
+
+def _execute_mcp_agent_direct(command: str, parameters: Dict[str, Any]) -> Dict[str, Any]:
+    """Execute MCP Ollama Agent commands.
+
+    Supported commands:
+    - list_tools
+    - run (parameters: prompt)
+    - use_tool (parameters: tool_name, arguments: dict)
+    Optional parameters: model_name, gateway_url
+    """
+    try:
+        try:
+            from agents.mcp_ollama_agent import MCPOllamaAgent
+        except Exception as e:
+            return {
+                "agent": "mcp_agent",
+                "command": command,
+                "status": "failed",
+                "error": f"Import failed (ensure 'mcp' and dependencies installed): {e}",
+                "timestamp": datetime.now().isoformat(),
+            }
+
+        model_name = parameters.get("model_name") or os.getenv("MCP_AGENT_MODEL", "llama3.2")
+        gateway_url = parameters.get("gateway_url") or os.getenv("MCP_GATEWAY_URL", "http://127.0.0.1:8010/sse")
+        agent = MCPOllamaAgent(model_name=model_name, gateway_url=gateway_url)
+
+        # list_tools
+        if command in {"list_tools", "mcp_list_tools"}:
+            import asyncio
+            tools = asyncio.run(agent.discover_tools())
+            return {
+                "success": True,
+                "agent": "mcp_agent",
+                "command": command,
+                "tools": [t.name for t in tools],
+                "count": len(tools),
+                "message": f"Discovered {len(tools)} MCP tools"
+            }
+
+        # list_tools_full (include schemas)
+        if command in {"list_tools_full", "mcp_list_tools_full"}:
+            import asyncio
+            tools = asyncio.run(agent.discover_tools())
+            tools_full = [
+                {
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": t.parameters or {},
+                    "required": getattr(t, 'required', []) or []
+                }
+                for t in tools
+            ]
+            return {
+                "success": True,
+                "agent": "mcp_agent",
+                "command": command,
+                "tools": tools_full,
+                "count": len(tools_full),
+                "message": f"Discovered {len(tools_full)} MCP tools (with schemas)"
+            }
+
+        # run free-form prompt
+        if command in {"run", "chat", "ask"}:
+            prompt = parameters.get("prompt") or parameters.get("input") or "Describe available tools"
+            import asyncio
+            out = asyncio.run(agent.run(prompt))
+            return {
+                "success": True,
+                "agent": "mcp_agent",
+                "command": command,
+                "response": out,
+                "message": "Agent executed"
+            }
+
+        # use_tool via ReAct hint
+        if command in {"use_tool", "call_tool"}:
+            tool_name = parameters.get("tool_name")
+            arguments = parameters.get("arguments") or {}
+            if not tool_name:
+                return {"success": False, "error": "tool_name required"}
+            import json as _json
+            prompt = (
+                f"Use tool '{tool_name}' to accomplish the task. "
+                f"Action: {tool_name}\nAction Input: {_json.dumps(arguments)}"
+            )
+            import asyncio
+            out = asyncio.run(agent.run(prompt))
+            return {
+                "success": True,
+                "agent": "mcp_agent",
+                "command": command,
+                "response": out,
+                "message": f"Invoked MCP tool {tool_name} via ReAct prompt"
+            }
+
+        return {
+            "success": False,
+            "agent": "mcp_agent",
+            "command": command,
+            "error": f"Unsupported MCP command: {command}"
+        }
+    except Exception as e:
+        return {
+            "success": False,
+            "agent": "mcp_agent",
+            "command": command,
+            "error": str(e)
+        }
+
+
+def _execute_mcp_chain(parameters: Dict[str, Any]) -> Dict[str, Any]:
+    """Execute a small MCP tool chain deterministically (no LLM).
+
+    parameters:
+      steps: optional list of {tool_name, arguments}
+      mcp_tool_name: single tool name (used if steps missing)
+      mcp_arguments_json: JSON string for arguments
+      gateway_url, model_name: forwarded to mcp agent
+      knowledge_agent_results.context is injected into each step's arguments as 'context' if not provided
+    """
+    try:
+        steps = parameters.get("steps")
+        if not steps:
+            tname = parameters.get("mcp_tool_name")
+            arg_json = parameters.get("mcp_arguments_json") or "{}"
+            try:
+                args = json.loads(arg_json)
+            except Exception:
+                args = {}
+            if not tname:
+                return {"success": False, "error": "Provide steps or mcp_tool_name/mcp_arguments_json"}
+            steps = [{"tool_name": tname, "arguments": args}]
+        context = None
+        try:
+            kg = parameters.get("knowledge_agent_results") or {}
+            context = kg.get("context")
+        except Exception:
+            context = None
+        results = []
+        for i, st in enumerate(steps, 1):
+            tool_name = st.get("tool_name")
+            arguments = dict(st.get("arguments") or {})
+            if context and "context" not in arguments:
+                arguments["context"] = context
+            call_params = {
+                "tool_name": tool_name,
+                "arguments": arguments,
+                "model_name": parameters.get("model_name"),
+                "gateway_url": parameters.get("gateway_url"),
+            }
+            res = _execute_mcp_agent_direct("use_tool", call_params)
+            results.append({"tool_name": tool_name, "result": res.get("response") or res})
+        return {"success": True, "chain_results": results, "count": len(results)}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
 def _execute_strategy_agent_direct(command: str, parameters: Dict[str, Any]) -> Dict[str, Any]:
     """Execute strategy generation with sensible defaults and data awareness.
 
@@ -1807,6 +2162,149 @@ def _execute_strategy_agent_direct(command: str, parameters: Dict[str, Any]) -> 
 
         if is_generate:
             return _pipeline_generate_strategy(parameters or {})
+
+        # Strategy automation commands
+        if cmd in {"select_strategy", "execute_strategy", "select_and_execute_strategy"}:
+            try:
+                from tools.tools_strategy_automation import select_and_execute_strategy
+                
+                strategy_id = parameters.get("strategy_id")
+                strategy_file = parameters.get("strategy_file")
+                execution_mode = parameters.get("execution_mode", "immediate")
+                conditions = parameters.get("conditions", {})
+                auto_create_alerts = parameters.get("auto_create_alerts", True)
+                
+                result = select_and_execute_strategy.invoke({
+                    "strategy_id": strategy_id,
+                    "strategy_file": strategy_file,
+                    "execution_mode": execution_mode,
+                    "conditions": conditions,
+                    "auto_create_alerts": auto_create_alerts
+                })
+                
+                return {
+                    "agent": "strategy_agent",
+                    "command": command,
+                    "status": "completed" if result.get("success") else "failed",
+                    "timestamp": datetime.now().isoformat(),
+                    "result": result,
+                    "message": "Strategy execution configured"
+                }
+            except Exception as e:
+                return {
+                    "agent": "strategy_agent",
+                    "command": command,
+                    "status": "failed",
+                    "timestamp": datetime.now().isoformat(),
+                    "error": str(e)
+                }
+        
+        # Conditional monitoring commands
+        if cmd in {"create_conditional_alerts", "setup_monitoring", "create_strategy_alerts"}:
+            try:
+                from tools.tools_strategy_automation import create_conditional_strategy_alerts
+                
+                strategy_id = parameters.get("strategy_id")
+                price_conditions = parameters.get("price_conditions", {})
+                timeframes = parameters.get("timeframes", ["15m", "5m", "1m"])
+                execution_params = parameters.get("execution_params", {})
+                
+                result = create_conditional_strategy_alerts.invoke({
+                    "strategy_id": strategy_id,
+                    "price_conditions": price_conditions,
+                    "timeframes": timeframes,
+                    "execution_params": execution_params
+                })
+                
+                return {
+                    "agent": "strategy_agent",
+                    "command": command,
+                    "status": "completed" if result.get("success") else "failed",
+                    "timestamp": datetime.now().isoformat(),
+                    "result": result,
+                    "message": "Conditional monitoring configured"
+                }
+            except Exception as e:
+                return {
+                    "agent": "strategy_agent",
+                    "command": command,
+                    "status": "failed",
+                    "timestamp": datetime.now().isoformat(),
+                    "error": str(e)
+                }
+        
+        # List execution status
+        if cmd in {"list_executions", "execution_status", "list_strategy_executions"}:
+            try:
+                from tools.tools_strategy_automation import list_strategy_executions
+                
+                status_filter = parameters.get("status_filter")
+                result = list_strategy_executions.invoke({"status_filter": status_filter})
+                
+                return {
+                    "agent": "strategy_agent",
+                    "command": command,
+                    "status": "completed" if result.get("success") else "failed",
+                    "timestamp": datetime.now().isoformat(),
+                    "result": result,
+                    "message": f"Listed {result.get('count', 0)} executions"
+                }
+            except Exception as e:
+                return {
+                    "agent": "strategy_agent",
+                    "command": command,
+                    "status": "failed",
+                    "timestamp": datetime.now().isoformat(),
+                    "error": str(e)
+                }
+        
+        # Returns-driven strategy generation (bypass analysis pipeline)
+        if cmd in {"generate_returns_strategy", "generate_returns_based_strategy", "generate_quick_strategy"}:
+            try:
+                from tools.tools_strategy import generate_investment_strategy
+                # Normalize inputs
+                strategy_type = (parameters.get("strategy_type") or parameters.get("strategy") or "balanced")
+                if str(strategy_type).lower() in {"allocation", "alloc", "recommendation"}:
+                    strategy_type = "balanced"
+                investment_amount = float(parameters.get("investment_amount", parameters.get("remaining_tao", parameters.get("amount", 100.0))))
+                risk_tolerance = parameters.get("risk_tolerance") or "moderate"
+                target_timeframe = parameters.get("timeframe") or parameters.get("window") or parameters.get("period") or "24h"
+                netuids = parameters.get("netuids")
+                top_n = int(parameters.get("top_n", 5))
+                # Carry forward knowledge context if present (from knowledge_agent step)
+                analysis_insights = parameters.get("analysis_insights") or {}
+                if isinstance(parameters.get("knowledge_agent_results"), dict):
+                    kc = parameters["knowledge_agent_results"].get("context")
+                    if kc:
+                        analysis_insights = dict(analysis_insights)
+                        analysis_insights["knowledge_context"] = kc
+
+                gen_res = generate_investment_strategy.invoke({
+                    "analysis_insights": analysis_insights,  # Provide context; still uses returns-based path
+                    "strategy_type": strategy_type,
+                    "risk_tolerance": risk_tolerance,
+                    "investment_amount": investment_amount,
+                    "target_timeframe": target_timeframe,
+                    "netuids": netuids,
+                    "top_n": top_n,
+                    "use_ml": bool(parameters.get("use_ml", False)),
+                })
+                return {
+                    "agent": "strategy_agent",
+                    "command": command,
+                    "status": "completed" if gen_res.get("success") else "failed",
+                    "timestamp": datetime.now().isoformat(),
+                    "result": gen_res,
+                    "message": "Generated returns-driven strategy"
+                }
+            except Exception as e:
+                return {
+                    "agent": "strategy_agent",
+                    "command": command,
+                    "status": "failed",
+                    "timestamp": datetime.now().isoformat(),
+                    "error": str(e),
+                }
 
         # Direct list/load strategy helper commands
         if cmd == "list_available_strategies":
@@ -1824,6 +2322,15 @@ def _execute_strategy_agent_direct(command: str, parameters: Dict[str, Any]) -> 
         if cmd == "load_strategy":
             from tools.tools_strategy import load_strategy
             path = parameters.get("strategy_file_path") or parameters.get("file_path")
+            # Support friendly references like 'latest strategy'
+            if not path and parameters.get("strategy_ref"):
+                try:
+                    from tools.tools_file_resolver import resolve_file_reference as _resolve
+                    ref = _resolve.invoke({"file_ref": parameters.get("strategy_ref"), "file_type": "strategies"})
+                    if ref.get("success"):
+                        path = ref.get("file_path")
+                except Exception:
+                    path = None
             if not path:
                 return {
                     "agent": "strategy_agent",
@@ -1968,15 +2475,24 @@ def _pipeline_generate_strategy(parameters: Dict[str, Any]) -> Dict[str, Any]:
             "error": insights_res.get("error", "Failed to load analysis summary"),
         }
 
-    strategy_type = parameters.get("strategy_type") or parameters.get("strategy") or parameters.get("risk_profile") or "balanced"
+    # Normalize inputs
+    strategy_type = (parameters.get("strategy_type") or parameters.get("strategy") or parameters.get("risk_profile") or "balanced")
+    if str(strategy_type).lower() in {"allocation", "alloc", "recommendation"}:
+        strategy_type = "balanced"
     risk_tolerance = parameters.get("risk_tolerance") or parameters.get("risk_profile") or "moderate"
-    investment_amount = float(parameters.get("investment_amount", 100.0))
+    investment_amount = float(parameters.get("investment_amount", parameters.get("remaining_tao", parameters.get("amount", 100.0))))
+    target_timeframe = parameters.get("timeframe") or parameters.get("window") or parameters.get("period")
+    netuids = parameters.get("netuids")
+    top_n = parameters.get("top_n", 5)
 
     gen_res = generate_investment_strategy.invoke({
         "analysis_insights": insights_res.get("insights", {}),
         "strategy_type": strategy_type,
         "risk_tolerance": risk_tolerance,
-        "investment_amount": investment_amount
+        "investment_amount": investment_amount,
+        "target_timeframe": target_timeframe,
+        "netuids": netuids,
+        "top_n": top_n,
     })
     if not gen_res.get("success"):
         return {

@@ -132,6 +132,27 @@ echo -e "${GREEN}✅ Python environment ready${NC}"
 echo -e "\n${BLUE}🧹 Cleaning up existing processes...${NC}"
 check_port 5001
 
+# Load environment variables
+echo -e "\n${BLUE}🔧 Loading environment configuration...${NC}"
+if [[ -f "$PROJECT_ROOT/.env" ]]; then
+    echo -e "${GREEN}✅ Loading .env file${NC}"
+    set -a  # Export all variables
+    source "$PROJECT_ROOT/.env"
+    set +a  # Stop exporting
+else
+    echo -e "${YELLOW}⚠️  No .env file found. Using defaults.${NC}"
+    echo -e "${YELLOW}💡 Copy .env.example to .env and configure Discord token${NC}"
+fi
+
+# Check Discord configuration
+if [[ -n "$DISCORD_TOKEN" ]]; then
+    echo -e "${GREEN}✅ Discord bot token configured${NC}"
+    export ENABLE_DISCORD_BOT=1
+else
+    echo -e "${YELLOW}⚠️  No DISCORD_TOKEN found - Discord bot will be disabled${NC}"
+    export ENABLE_DISCORD_BOT=0
+fi
+
 # Start backend API server
 echo -e "\n${BLUE}🔧 Starting Enhanced Backend API...${NC}"
 cd "$SERVER_PATH"
@@ -143,6 +164,7 @@ export FLASK_ENV=production
 echo -e "${YELLOW}Backend URL: http://localhost:5001${NC}"
 echo -e "${YELLOW}API Endpoints: http://localhost:5001/api/*${NC}"
 echo -e "${YELLOW}WebSocket: ws://localhost:5001${NC}"
+echo -e "${YELLOW}Discord Bot: $([ "$ENABLE_DISCORD_BOT" = "1" ] && echo "Enabled" || echo "Disabled")${NC}"
 
 # Start backend
 if [[ ! -f "app_enhanced.py" ]]; then
@@ -189,6 +211,17 @@ echo -e "${GREEN}✅ Enhanced Orchestrator API${NC} - JSON output & real-time st
 echo -e "${GREEN}✅ Multi-Agent Coordination${NC} - Cross-agent state management"
 echo -e "${GREEN}✅ WebSocket Streaming${NC} - Live workflow progress updates"
 echo -e "${GREEN}✅ Frontend JSON Format${NC} - React-compatible data structures"
+echo ""
+echo -e "${YELLOW}DISCORD BOT SERVICE:${NC}"
+if [[ "$ENABLE_DISCORD_BOT" = "1" ]]; then
+    echo -e "${GREEN}✅ Discord Bot Service${NC} - Enabled and starting"
+    echo -e "${GREEN}✅ Thread Management${NC} - Enhanced session handling"
+    echo -e "${GREEN}✅ Slash Commands${NC} - Portfolio, alerts, and stake commands"
+    echo -e "${GREEN}✅ Orchestrator Integration${NC} - Multi-agent workflow support"
+else
+    echo -e "${YELLOW}⚠️  Discord Bot Service${NC} - Disabled (no DISCORD_TOKEN)"
+    echo -e "${YELLOW}💡 Configure DISCORD_TOKEN in .env to enable${NC}"
+fi
 echo ""
 echo "=============================================================="
 echo -e "${BLUE}💡 TIP: Test the API with: curl http://localhost:5001/api/status${NC}"

@@ -66,7 +66,7 @@ Should point to `<repo>/.venv`.
 chmod +x start_frontend.sh
 ./start_frontend.sh
 ```
-Serves on `http://localhost:3000`. Expects backend at `http://localhost:5001`.
+Serves on `http://localhost:3000`. The UI reads `REACT_APP_BACKEND_BASE_URL` for API calls and links (fallback: switch `:3000` → `:5001`). Ensure your backend is reachable at that base (e.g., `http://127.0.0.1:5001`).
 
 ## Wallets and btcli (optional)
 - Keep wallets at `~/.bittensor/wallets`

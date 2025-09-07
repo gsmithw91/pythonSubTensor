@@ -416,3 +416,334 @@ Please ask any clarification questions you may have
 
 
 
+
+
+Awesome project. Here’s a ready-to-run starter that uses Ollama + Playwright to visit each subnet’s /chart page, pull the sidebar stats (not OHLC), and spit out a CSV.
+
+I generated a small repo for you:
+
+scraper_agent.py – scraper + lightweight Ollama “agent”
+
+requirements.txt
+
+README.md
+
+Why this works
+
+It drives Chromium via Playwright, so it’s safe whether the site is server-rendered or hydrated client-side (Next.js, etc.).
+
+It visits https://taostats.io/subnets/{id}/chart, grabs the page text, and extracts the sidebar values by matching the labels you see (e.g., “Emissions”, “Root Proportion”, “Emissions / Day”, etc.).
+You can tweak the exact fields in the SIDEBAR_FIELDS list.
+
+It can crawl https://taostats.io/subnets to auto-discover subnet IDs, or accept a list you provide.
+
+The Ollama “agent” wraps scraping as a tool call so you can type things like “scrape all subnets to CSV”.
+
+> [!NOTE]
+> 
+
+"""
+taostats_agent: An Ollama-powered scraping agent that extracts sidebar metrics
+for Bittensor subnets from https://taostats.io/subnets/{id}/chart and returns CSV.
+
+Features
+- Uses Playwright (Chromium) to render dynamic pages (works if SSR or CSR).
+- Crawls the /subnets index to discover subnet IDs (or accept a list of IDs).
+- Extracts sidebar fields via resilient text-based regex parsing.
+- Saves results to CSV and optionally returns JSON.
+- Lightweight "agent" loop with Ollama to interpret high-level tasks and call tools.
+
+Usage examples
+--------------
+# 1) Scrape specific subnets and write CSV
+python scraper_agent.py scrape --subnets 3 56 --out taostats.csv
+
+# 2) Crawl all subnets currently listed and write CSV
+python scraper_agent.py scrape --all --out taostats.csv
+
+# 3) Chat agent mode (requires `ollama serve` running locally)
+python scraper_agent.py chat
+
+Requirements
+------------
+pip install -r requirements.txt
+python -m playwright install chromium
+"""
+
+import argparse
+import asyncio
+import csv
+import json
+import os
+import re
+import sys
+from dataclasses import dataclass, asdict
+from typing import List, Dict, Any, Optional
+
+# ---- Optional Ollama (agent) ----
+try:
+    import ollama  # pip install ollama
+    HAS_OLLAMA = True
+except Exception:
+    HAS_OLLAMA = False
+
+from playwright.async_api import async_playwright
+
+BASE = "https://taostats.io"
+LISTING = f"{BASE}/subnets"
+
+# Sidebar fields we want to extract. You can add/remove here.
+SIDEBAR_FIELDS = [
+    "Emissions",
+    "Root Proportion",
+    "Emissions / Day",
+    "Owner / Day",
+    "Miner / Day",
+    "Validator / Day",
+    "Reg Cost",
+    "Recycled / Day",
+    "UIDs",
+]
+
+VALUE_PATTERN = re.compile(r"""
+    (?:
+        ^|\n|\r                               # start or newline
+    )
+    (?P<label>{label})(?:\s*?:?)?            # the label
+    [^\S\r\n]*                                # optional whitespace
+    (?P<value>
+        [-+]?                                 # sign
+        (?:\d{1,3}(?:,\d{3})*|\d+)?           # integer part
+        (?:\.\d+)?                            # decimal
+        (?:%|[kKmMbB]|/|[\u03C4\u03C4]?)?     # % or suffix or TAO symbol
+        (?:\s*/\s*\d+)?                       # UIDs like 256/256
+        |
+        [\u03C4]\s*\S+                        # TAO symbol + number
+        |
+        [A-Za-z]+                             # fallback token like 'NA'
+    )
+""", re.VERBOSE)
+
+@dataclass
+class SubnetMetrics:
+    subnet_id: str
+    url: str
+    fields: Dict[str, str]
+
+async def get_text(page) -> str:
+    # Grab as much visible text as possible from the page
+    body_text = await page.locator("body").inner_text()
+    return body_text
+
+async def discover_subnet_ids(page) -> List[str]:
+    await page.goto(LISTING, wait_until="domcontentloaded")
+    # Wait for rows to render; use a generic wait for anchors with /subnets/<id>
+    await page.wait_for_timeout(1500)
+    links = await page.eval_on_selector_all("a[href*='/subnets/']", "els => els.map(e => e.getAttribute('href'))")
+    ids = set()
+    for href in links:
+        if not href:
+            continue
+        # Normalize like /subnets/56 or /subnets/56/chart
+        m = re.search(r"/subnets/(\d+)", href)
+        if m:
+            ids.add(m.group(1))
+    return sorted(ids, key=lambda x: int(x))
+
+async def scrape_sidebar_for_subnet(page, subnet_id: str) -> SubnetMetrics:
+    url = f"{BASE}/subnets/{subnet_id}/chart"
+    await page.goto(url, wait_until="domcontentloaded")
+    # Give time for any client-side render; increase if needed
+    await page.wait_for_timeout(1500)
+
+    # Try to prefer a container that includes "SUBNET DATA" if present.
+    text = await get_text(page)
+
+    extracted: Dict[str, str] = {}
+    for label in SIDEBAR_FIELDS:
+        # Build a label-specific regex
+        pattern = re.compile(VALUE_PATTERN.pattern.format(label=re.escape(label)), re.VERBOSE)
+        m = pattern.search(text)
+        if m:
+            value = m.group("value").strip()
+            # Cleanup: remove stray newlines and currency symbols that sneak in
+            value = re.sub(r"\s+", " ", value)
+            extracted[label] = value
+        else:
+            # Try a looser search: next token after label
+            m2 = re.search(re.escape(label) + r"\s+([^\n\r]+)", text)
+            if m2:
+                extracted[label] = m2.group(1).strip()
+            else:
+                extracted[label] = ""
+
+    return SubnetMetrics(subnet_id=subnet_id, url=url, fields=extracted)
+
+async def scrape_many(subnet_ids: Optional[List[str]] = None, crawl_all: bool = False) -> List[SubnetMetrics]:
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        page = await browser.new_page()
+        try:
+            ids: List[str]
+            if crawl_all or not subnet_ids:
+                ids = await discover_subnet_ids(page)
+            else:
+                ids = [str(i) for i in subnet_ids]
+
+            results: List[SubnetMetrics] = []
+            for sid in ids:
+                try:
+                    metrics = await scrape_sidebar_for_subnet(page, sid)
+                    results.append(metrics)
+                except Exception as e:
+                    # Capture the failure but keep going
+                    results.append(
+                        SubnetMetrics(subnet_id=sid, url=f"{BASE}/subnets/{sid}/chart", fields={"error": str(e)})
+                    )
+            return results
+        finally:
+            await browser.close()
+
+def write_csv(records: List[SubnetMetrics], out_path: str) -> None:
+    # Build header
+    fieldnames = ["subnet_id", "url"] + SIDEBAR_FIELDS
+    with open(out_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        for r in records:
+            row = {"subnet_id": r.subnet_id, "url": r.url}
+            for k in SIDEBAR_FIELDS:
+                row[k] = r.fields.get(k, "")
+            writer.writerow(row)
+
+# ---------------- Agent (very light) ----------------
+
+SYSTEM_PROMPT = """You are a helpful assistant that can decide when to call tools.
+You have these tools:
+- scrape(subnets: list[int] | null, all: bool) -> returns JSON of scraped sidebar metrics.
+- save_csv(filename: str, data: JSON) -> writes a CSV to disk and returns path.
+
+Only call tools when the user asks for scraping or CSV results. Otherwise, answer normally.
+"""
+
+def tool_scrape(args: Dict[str, Any]) -> Dict[str, Any]:
+    subnets = args.get("subnets")
+    all_flag = args.get("all", False)
+    results = asyncio.run(scrape_many(subnet_ids=subnets, crawl_all=all_flag))
+    # Convert to plain dicts
+    payload = [dict(subnet_id=r.subnet_id, url=r.url, **{k: r.fields.get(k, "") for k in SIDEBAR_FIELDS}) for r in results]
+    return {"ok": True, "data": payload}
+
+def tool_save_csv(args: Dict[str, Any]) -> Dict[str, Any]:
+    filename = args.get("filename", "taostats.csv")
+    data = args.get("data", [])
+    if not data:
+        return {"ok": False, "error": "No data provided."}
+    fieldnames = ["subnet_id", "url"] + SIDEBAR_FIELDS
+    with open(filename, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        for row in data:
+            writer.writerow(row)
+    return {"ok": True, "path": os.path.abspath(filename)}
+
+def chat_loop(model: str = "llama3.1:latest"):
+    if not HAS_OLLAMA:
+        print("Ollama not installed. Run `pip install ollama` and `ollama serve`.", file=sys.stderr)
+        sys.exit(1)
+
+    tools = {
+        "scrape": tool_scrape,
+        "save_csv": tool_save_csv,
+    }
+
+    tool_schemas = [
+        {
+            "type": "function",
+            "function": {
+                "name": "scrape",
+                "description": "Scrape taostats sidebar metrics for given subnets or all.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "subnets": {"type": "array", "items": {"type": "integer"}},
+                        "all": {"type": "boolean", "default": False},
+                    },
+                    "required": [],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "save_csv",
+                "description": "Save scraped data to a CSV file.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "filename": {"type": "string"},
+                        "data": {"type": "array"},
+                    },
+                    "required": ["data"],
+                },
+            },
+        },
+    ]
+
+    msgs = [{"role": "system", "content": SYSTEM_PROMPT}]
+    print("Agent ready. Type your request (e.g., 'scrape all subnets to CSV'). Ctrl+C to quit.")
+    while True:
+        user = input("\nYou: ")
+        msgs.append({"role": "user", "content": user})
+
+        resp = ollama.chat(model=model, messages=msgs, tools=tool_schemas)
+        msgs.append(resp["message"])
+
+        msg = resp["message"]
+        if "tool_calls" in msg and msg["tool_calls"]:
+            for call in msg["tool_calls"]:
+                name = call["function"]["name"]
+                args = json.loads(call["function"]["arguments"] or "{}")
+                if name in tools:
+                    result = tools[name](args)
+                    msgs.append({"role": "tool", "content": json.dumps(result), "name": name})
+                    # Continue the conversation so model can summarize / follow-up
+                    resp = ollama.chat(model=model, messages=msgs, tools=tool_schemas)
+                    msgs.append(resp["message"])
+                    print(f"Agent: {resp['message']['content']}")
+                else:
+                    print(f"[Unknown tool: {name}]")
+        else:
+            print(f"Agent: {msg['content']}")
+
+# ---------------- CLI ----------------
+
+def main():
+    parser = argparse.ArgumentParser(description="Scrape taostats.io subnet sidebar data.")
+    subparsers = parser.add_subparsers(dest="cmd", required=True)
+
+    sp_scrape = subparsers.add_parser("scrape", help="Scrape now and write CSV.")
+    sp_scrape.add_argument("--subnets", nargs="*", type=int, help="Subnet IDs to scrape, e.g. 3 56")
+    sp_scrape.add_argument("--all", action="store_true", help="Crawl index to scrape all subnets listed.")
+    sp_scrape.add_argument("--out", default="taostats.csv", help="Output CSV path")
+
+    sp_chat = subparsers.add_parser("chat", help="Run interactive Ollama agent.")
+    sp_chat.add_argument("--model", default="llama3.1:latest", help="Ollama model tag")
+
+    args = parser.parse_args()
+
+    if args.cmd == "scrape":
+        data = asyncio.run(scrape_many(subnet_ids=args.subnets, crawl_all=args.all))
+        out_path = args.out
+        write_csv(data, out_path)
+        print(f"Wrote {out_path} with {len(data)} rows.")
+    elif args.cmd == "chat":
+        chat_loop(model=args.model)
+    else:
+        parser.print_help()
+
+if __name__ == "__main__":
+    main()
+
+
+

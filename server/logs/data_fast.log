@@ -1,0 +1,24 @@
+2025-09-06 16:03:07,966 - data_fast_tools - INFO - Getting fast directory summary for: data
+2025-09-06 16:03:07,967 - data_fast_tools - INFO - Getting fast directory summary for: data
+2025-09-06 16:03:08,021 - data_fast_tools - INFO - Fast summary completed: 3169 files, 33 MB
+2025-09-06 16:03:08,021 - data_fast_tools - INFO - Fast summary completed: 3169 files, 33 MB
+2025-09-06 16:52:10,781 - data_fast_tools - INFO - Getting fast directory summary for: data
+2025-09-06 16:52:10,837 - data_fast_tools - INFO - Fast summary completed: 3300 files, 34 MB
+2025-09-06 16:52:12,327 - data_fast_tools - INFO - Getting fast directory summary for: data/strategies
+2025-09-06 16:52:12,344 - data_fast_tools - INFO - Fast summary completed: 7 files, 1 MB
+2025-09-06 16:52:16,271 - data_fast_tools - INFO - Getting fast directory summary for: data/strategies
+2025-09-06 16:52:16,286 - data_fast_tools - INFO - Fast summary completed: 7 files, 1 MB
+2025-09-06 20:07:55,546 - data_fast_tools - INFO - Getting fast directory summary for: data
+2025-09-06 20:07:55,605 - data_fast_tools - INFO - Fast summary completed: 3300 files, 34 MB
+2025-09-06 20:08:42,447 - data_fast_tools - INFO - Getting fast directory summary for: data/subnetOHLC
+2025-09-06 20:08:42,486 - data_fast_tools - INFO - Fast summary completed: 3176 files, 31 MB
+2025-09-06 20:08:43,812 - data_fast_tools - INFO - Getting fast directory summary for: data/subnetOHLC
+2025-09-06 20:08:43,849 - data_fast_tools - INFO - Fast summary completed: 3176 files, 31 MB
+2025-09-06 20:08:47,460 - data_fast_tools - INFO - Getting fast directory summary for: data/subnetOHLC
+2025-09-06 20:08:47,497 - data_fast_tools - INFO - Fast summary completed: 3176 files, 31 MB
+2025-09-06 20:08:49,369 - data_fast_tools - INFO - Getting fast directory summary for: data/subnetOHLC
+2025-09-06 20:08:49,409 - data_fast_tools - INFO - Fast summary completed: 3176 files, 31 MB
+2025-09-06 20:08:51,831 - data_fast_tools - INFO - Getting fast directory summary for: data/subnetOHLC
+2025-09-06 20:08:51,869 - data_fast_tools - INFO - Fast summary completed: 3176 files, 31 MB
+2025-09-06 20:08:54,547 - data_fast_tools - INFO - Getting fast directory summary for: data/subnetOHLC
+2025-09-06 20:08:54,584 - data_fast_tools - INFO - Fast summary completed: 3176 files, 31 MB

@@ -1,0 +1,5 @@
+2025-09-06 22:23:08,487 - minute_spike_service - INFO - MinuteSpikeCollectorService loop started (interval 300s)
+2025-09-06 22:23:08,488 - minute_spike_service - WARNING - Failed to read tiers: No module named 'services.alert_tier_manager'
+2025-09-06 22:28:08,546 - minute_spike_service - WARNING - Failed to read tiers: No module named 'services.alert_tier_manager'
+2025-09-06 22:33:08,646 - minute_spike_service - WARNING - Failed to read tiers: No module named 'services.alert_tier_manager'
+2025-09-06 22:38:08,711 - minute_spike_service - WARNING - Failed to read tiers: No module named 'services.alert_tier_manager'

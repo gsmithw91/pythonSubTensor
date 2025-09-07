@@ -1,0 +1,3 @@
+2025-09-06 22:31:18,148 - analysis_agent - INFO - Analysis Agent processing request
+2025-09-06 22:31:22,983 - analysis_agent - INFO - Analysis Agent calling tool: quick_returns_summary
+2025-09-06 22:31:25,372 - analysis_agent - INFO - Analysis Agent processing request

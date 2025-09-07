@@ -103,7 +103,7 @@ def test_alert_database():
     
     # Import alert service to trigger database creation
     try:
-        from services.alert_service import AlertDatabase
+        from services.alerts.alert_service import AlertDatabase
         
         alert_db = AlertDatabase("data/alerts/alerts.db")
         print("✅ Alert database initialized")

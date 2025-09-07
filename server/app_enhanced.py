@@ -27,10 +27,11 @@ sys.path.insert(0, str(project_root))
 
 # Background services
 from services.ohlc_minute_service import OHLCMinuteService
-from services.price_alert_service import PriceAlertService
-from services.all_subnets_alert_service import AllSubnetsAlertService
-from services.discord_bot_service import DiscordBotService
-from services.alert_tier_manager import AlertTierManager
+from services.alerts.price_alert_service import PriceAlertService
+from services.alerts.all_subnets_alert_service import AllSubnetsAlertService
+from services.alerts.portfolio_risk_alert_service import PortfolioRiskAlertService
+from services.discord.discord_bot_service_enhanced import DiscordBotService
+from services.alerts.alert_tier_manager import AlertTierManager
 # Load .env at process start so env vars apply
 try:
     from dotenv import load_dotenv
@@ -70,13 +71,33 @@ try:
         delete_alert_rule,
         get_recent_alerts,
         create_price_change_alert,
-        create_volume_spike_alert,
+        create_volume_spike_alert
+    )
+    from tools.tools_strategy_automation import (
+        select_and_execute_strategy,
+        execute_strategy_now,
+        create_conditional_strategy_alerts,
+        list_strategy_executions
     )
     from agents.orchestrator_agent import build_orchestrator_agent
     orchestrator_available = True
 except ImportError as e:
     print(f"Warning: Orchestrator components not available: {e}")
     orchestrator_available = False
+
+# Risk and stake helpers (do not require orchestrator)
+from tools.tools_risk import risk_dynamic_position_sizing as _risk_size
+from tools.tools_stake_enhanced import auto_rebalance_portfolio as _auto_rebalance
+
+# Knowledge tools (for REST proxy)
+from tools.tools_knowledge import (
+    knowledge_list_documents as _kb_list,
+    build_pdf_knowledge as _kb_build,
+    build_multi_pdf_knowledge as _kb_build_multi,
+    knowledge_search as _kb_search,
+    knowledge_context_for_agents as _kb_context,
+)
+from tools.tools_pdf import pdf_render_pages as _pdf_render
 
 # Initialize Flask app
 app = Flask(__name__, static_folder='../react_ui/build', static_url_path='')
@@ -92,6 +113,7 @@ ohlc_service: OHLCMinuteService | None = None
 discord_service: DiscordBotService | None = None
 price_alert_service: PriceAlertService | None = None
 all_subnet_alert_service: AllSubnetsAlertService | None = None
+portfolio_risk_service: PortfolioRiskAlertService | None = None
 alert_tier_manager: AlertTierManager | None = None
 
 def start_background_services():
@@ -112,23 +134,31 @@ def start_background_services():
         db_path = _abs_path(os.getenv("OHLC_DB_PATH", "data/market_data.db"), "data/market_data.db")
         snapshot_dir = _abs_path(os.getenv("OHLC_SNAPSHOT_DIR", "data/servicesnapshots"), "data/servicesnapshots")
 
-        # Optionally create Discord bot service
-        enable_discord = os.getenv("ENABLE_DISCORD_BOT", "0") in ("1", "true", "True")
+        # Discord bot service - enable by default if token is available
+        enable_discord = os.getenv("ENABLE_DISCORD_BOT", "1") in ("1", "true", "True")
         # Support DISCORD_BOT_TOKEN and DISCORD_TOKEN for convenience
         discord_token = os.getenv("DISCORD_BOT_TOKEN") or os.getenv("DISCORD_TOKEN")
         discord_channel_id = os.getenv("DISCORD_CHANNEL_ID")
-        if enable_discord and discord_token:
-            try:
-                discord_service = DiscordBotService(
-                    token=discord_token,
-                    default_channel_id=int(discord_channel_id) if discord_channel_id else None,
-                    orchestrator={"execute_agent_command": execute_agent_command} if orchestrator_ready else None,
-                )
-                discord_service.start()
-                server_logger.info("DiscordBotService started successfully")
-            except Exception as e:
-                server_logger.error(f"Failed to start DiscordBotService: {e}")
-
+        
+        if enable_discord:
+            if discord_token:
+                try:
+                    server_logger.info(f"Starting Discord bot service with token: {discord_token[:10]}...")
+                    discord_service = DiscordBotService(
+                        token=discord_token,
+                        orchestrator={"execute_agent_command": execute_agent_command} if orchestrator_ready else None,
+                    )
+                    discord_service.start()
+                    server_logger.info("✅ DiscordBotService started successfully")
+                except Exception as e:
+                    server_logger.error(f"❌ Failed to start DiscordBotService: {e}")
+                    server_logger.error("Check your DISCORD_TOKEN and bot permissions")
+            else:
+                server_logger.warning("⚠️ Discord bot enabled but no DISCORD_TOKEN found in environment")
+                server_logger.warning("Set DISCORD_TOKEN in .env file or disable with ENABLE_DISCORD_BOT=0")
+        else:
+            server_logger.info("Discord bot service disabled (ENABLE_DISCORD_BOT=0)")
+        
         # Define optional callback to notify Discord after OHLC cycles
         def _on_ohlc_complete(summary: dict):
             if discord_service is not None:
@@ -154,6 +184,41 @@ def start_background_services():
             server_logger.info("OHLCMinuteService started successfully")
         else:
             server_logger.warning("OHLCMinuteService was already running")
+
+        # Start Minute Spike Collector (hot 1m tier)
+        try:
+            from services.minute_spike_service import MinuteSpikeCollectorService
+            ms_interval = int(os.getenv("MINUTE_SPIKE_INTERVAL_SECONDS", "300").split()[0])
+            ms_hours = int(os.getenv("MINUTE_SPIKE_HOURS_FROM_END", "2").split()[0])
+            def _on_ms_complete(summary: dict):
+                try:
+                    hot = int(summary.get('evaluated', 0) or 0)
+                    ok = bool(summary.get('success', False))
+                    if discord_service is not None and hot > 0:
+                        fields = [
+                            {"name": "Status", "value": "ok" if ok else "failed", "inline": True},
+                            {"name": "Hot Count", "value": str(hot), "inline": True},
+                        ]
+                        discord_service.notify_embed({
+                            "title": "⚡ Minute Spike Collector",
+                            "description": "1m refresh for hot netuids",
+                            "color": 0xf59e0b if ok else 0xef4444,
+                            "fields": fields,
+                            "buttons": []
+                        })
+                except Exception:
+                    pass
+            global minute_spike_service
+            minute_spike_service = MinuteSpikeCollectorService(
+                interval_seconds=ms_interval,
+                hours_from_end=ms_hours,
+                res="1m",
+                on_cycle_complete=_on_ms_complete if enable_discord else None
+            )
+            if minute_spike_service.start():
+                server_logger.info("MinuteSpikeCollectorService started successfully")
+        except Exception as e:
+            server_logger.error(f"Failed to start MinuteSpikeCollectorService: {e}")
 
         # Optional: start Price Alert Service (portfolio live price updates)
         try:
@@ -229,6 +294,85 @@ def start_background_services():
                     server_logger.warning("AllSubnetsAlertService was already running")
         except Exception as e:
             server_logger.error(f"Failed to start AllSubnetsAlertService: {e}")
+
+        # Optional: start Five-Minute Alert Service (5m-tier summary)
+        try:
+            if os.getenv("ENABLE_FIVE_MINUTE_ALERT_SERVICE", "1") in ("1","true","True"):
+                def _parse_int_env(name: str, default_val: int) -> int:
+                    val = os.getenv(name)
+                    if val is None:
+                        return default_val
+                    try:
+                        token = str(val).strip().split()[0]
+                        return int(token)
+                    except Exception:
+                        return default_val
+                interval5 = _parse_int_env("FIVE_MINUTE_ALERT_INTERVAL_SECONDS", 300)
+                chan_env5 = os.getenv("DISCORD_ALERT_CHANNEL_ID")
+                chan_id5 = int(chan_env5) if chan_env5 else None
+                from services.alerts.five_minute_alert_service import FiveMinuteAlertService
+                global five_minute_alert_service
+                five_minute_alert_service = FiveMinuteAlertService(
+                    interval_seconds=interval5,
+                    alert_channel_id=chan_id5,
+                    orchestrator={"execute_agent_command": execute_agent_command} if orchestrator_ready else None,
+                    discord_service=discord_service,
+                )
+                server_logger.info(f"FiveMinuteAlertService config: interval={interval5}s channel_id={chan_id5}")
+                if five_minute_alert_service.start():
+                    server_logger.info("FiveMinuteAlertService started successfully")
+        except Exception as e:
+            server_logger.error(f"Failed to start FiveMinuteAlertService: {e}")
+
+        # Optional: start Portfolio Risk Alert Service
+        try:
+            if os.getenv("ENABLE_PORTFOLIO_RISK_ALERT_SERVICE", "1") in ("1","true","True"):
+                def _parse_int_env(name: str, default_val: int) -> int:
+                    val = os.getenv(name)
+                    if val is None:
+                        return default_val
+                    try:
+                        token = str(val).strip().split()[0]
+                        return int(token)
+                    except Exception:
+                        return default_val
+                def _parse_float_env(name: str, default_val: float) -> float:
+                    val = os.getenv(name)
+                    if val is None:
+                        return default_val
+                    try:
+                        token = str(val).strip().split()[0]
+                        return float(token)
+                    except Exception:
+                        return default_val
+                interval = _parse_int_env("PORTFOLIO_RISK_INTERVAL_SECONDS", 900)
+                exposure_cap = _parse_float_env("PORTFOLIO_RISK_EXPOSURE_CAP_PCT", 60.0)
+                var_cap = _parse_float_env("PORTFOLIO_RISK_VAR_CAP_TAO", 0.5)
+                max_weight_cap = _parse_float_env("PORTFOLIO_RISK_MAX_WEIGHT_CAP", 0.5)
+                cooldown = _parse_int_env("PORTFOLIO_RISK_COOLDOWN_SECONDS", 3600)
+                escalate_after = _parse_int_env("PORTFOLIO_RISK_ESCALATE_AFTER", 3)
+                chans = (os.getenv("PORTFOLIO_RISK_CHANNELS", "discord").split(","))
+                chan_env = os.getenv("DISCORD_ALERT_CHANNEL_ID")
+                chan_id = int(chan_env) if chan_env else None
+                global portfolio_risk_service
+                portfolio_risk_service = PortfolioRiskAlertService(
+                    interval_seconds=interval,
+                    exposure_cap_pct=exposure_cap,
+                    var_cap_tao=var_cap,
+                    max_weight_cap=max_weight_cap,
+                    cooldown_seconds=cooldown,
+                    escalate_after=escalate_after,
+                    channels=[c.strip() for c in chans if c.strip()],
+                    alert_channel_id=chan_id,
+                    discord_service=discord_service,
+                )
+                server_logger.info(f"PortfolioRiskAlertService config: interval={interval}s exposure_cap={exposure_cap}% var_cap={var_cap} max_weight_cap={max_weight_cap}")
+                if portfolio_risk_service.start():
+                    server_logger.info("PortfolioRiskAlertService started successfully")
+                else:
+                    server_logger.warning("PortfolioRiskAlertService was already running")
+        except Exception as e:
+            server_logger.error(f"Failed to start PortfolioRiskAlertService: {e}")
     except Exception as e:
         server_logger.error(f"Failed to start OHLCMinuteService: {e}")
 
@@ -369,6 +513,31 @@ def format_portfolio_for_dashboard(portfolio_data: Dict[str, Any]) -> Dict[str, 
         "risk_metrics": formatted_risk_metrics,
         "_metadata": portfolio_data.get("_metadata", {})
     }
+
+    # Compute portfolio-level risk metrics (VaR, vol, concentration) if positions available
+    try:
+        alloc_map = {}
+        for pos in portfolio_data.get("positions", []):
+            n = str(pos.get("netuid"))
+            tao = float(pos.get("tao_value", 0.0))
+            if tao > 0:
+                alloc_map[n] = alloc_map.get(n, 0.0) + tao
+        if alloc_map:
+            try:
+                from tools.tools_risk import risk_portfolio_metrics as _risk_port
+                r = _risk_port.invoke({"allocation_map": alloc_map}) if hasattr(_risk_port, 'invoke') else _risk_port(allocation_map=alloc_map)
+                if isinstance(r, dict) and r.get("success"):
+                    m = r.get("metrics", {}) or {}
+                    formatted.setdefault("risk_metrics", {})["portfolio"] = {
+                        "var_95": m.get("VaR_95"),
+                        "portfolio_vol": m.get("portfolio_vol"),
+                        "max_weight": m.get("max_weight"),
+                        "herfindahl": m.get("herfindahl"),
+                    }
+            except Exception:
+                pass
+    except Exception:
+        pass
     
     # Format positions for dashboard
     for position in portfolio_data.get("positions", []):
@@ -597,6 +766,12 @@ def get_system_status():
                 status_data["services"]["all_subnet_alert"] = asas
             else:
                 status_data["services"]["all_subnet_alert"] = {"running": False}
+            # Minute spike collector summary
+            if 'minute_spike_service' in globals() and minute_spike_service is not None:
+                mss = minute_spike_service.status()
+                status_data["services"]["minute_spike"] = mss
+            else:
+                status_data["services"]["minute_spike"] = {"running": False}
         except Exception:
             # Non-fatal: keep status endpoint resilient
             status_data["services"] = {"ohlc_minute": {"running": False}, "price_alert": {"running": False}, "all_subnet_alert": {"running": False}}
@@ -842,6 +1017,16 @@ def api_ohlc_minute_status():
         server_logger.error(f"Error getting OHLCMinuteService status: {e}")
         return jsonify({"success": False, "error": str(e)}), 500
 
+@app.route('/api/services/minute-spike/status')
+def api_minute_spike_status():
+    try:
+        if 'minute_spike_service' not in globals() or minute_spike_service is None:
+            return jsonify({"running": False, "error": "Service not initialized"}), 503
+        return jsonify({"success": True, "service": minute_spike_service.status()})
+    except Exception as e:
+        server_logger.error(f"Error getting MinuteSpikeCollectorService status: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
 
 @app.route('/api/services/price-alert/status')
 def api_price_alert_status():
@@ -851,6 +1036,16 @@ def api_price_alert_status():
         return jsonify({"success": True, "service": price_alert_service.status()})
     except Exception as e:
         server_logger.error(f"Error getting PriceAlertService status: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route('/api/services/five-minute-alert/status')
+def api_five_minute_alert_status():
+    try:
+        if 'five_minute_alert_service' not in globals() or five_minute_alert_service is None:
+            return jsonify({"running": False, "error": "Service not initialized"}), 503
+        return jsonify({"success": True, "service": five_minute_alert_service.status()})
+    except Exception as e:
+        server_logger.error(f"Error getting FiveMinuteAlertService status: {e}")
         return jsonify({"success": False, "error": str(e)}), 500
 
 
@@ -874,6 +1069,17 @@ def api_all_subnet_alert_run_now():
         return jsonify(result)
     except Exception as e:
         server_logger.error(f"Error triggering AllSubnetsAlertService: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route('/api/services/minute-spike/run-now', methods=['POST'])
+def api_minute_spike_run_now():
+    try:
+        if 'minute_spike_service' not in globals() or minute_spike_service is None:
+            return jsonify({"success": False, "error": "Service not initialized"}), 503
+        result = minute_spike_service.run_cycle_now()
+        return jsonify(result)
+    except Exception as e:
+        server_logger.error(f"Error triggering MinuteSpikeCollectorService: {e}")
         return jsonify({"success": False, "error": str(e)}), 500
 
 
@@ -941,6 +1147,136 @@ def api_price_alert_run_now():
         server_logger.error(f"Error triggering PriceAlertService: {e}")
         return jsonify({"success": False, "error": str(e)}), 500
 
+@app.route('/api/services/five-minute-alert/run-now', methods=['POST'])
+def api_five_minute_alert_run_now():
+    try:
+        if 'five_minute_alert_service' not in globals() or five_minute_alert_service is None:
+            return jsonify({"success": False, "error": "Service not initialized"}), 503
+        result = five_minute_alert_service.run_cycle_now()
+        return jsonify(result)
+    except Exception as e:
+        server_logger.error(f"Error triggering FiveMinuteAlertService: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+# ------------------------
+# Strategy Automation REST
+# ------------------------
+
+@app.route('/api/strategies/automated/execute', methods=['POST'])
+def api_strategy_automated_execute():
+    try:
+        data = request.get_json(force=True) or {}
+        
+        strategy_id = data.get('strategy_id')
+        strategy_file = data.get('strategy_file')
+        execution_mode = data.get('execution_mode', 'immediate')
+        conditions = data.get('conditions', {})
+        auto_create_alerts = data.get('auto_create_alerts', True)
+        
+        result = select_and_execute_strategy.invoke({
+            "strategy_id": strategy_id,
+            "strategy_file": strategy_file,
+            "execution_mode": execution_mode,
+            "conditions": conditions,
+            "auto_create_alerts": auto_create_alerts
+        })
+        
+        return jsonify(result), (200 if result.get('success') else 400)
+    except Exception as e:
+        server_logger.error(f"Error in automated strategy execution: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/strategies/automated/execute/<execution_id>', methods=['POST'])
+def api_strategy_execute_now(execution_id: str):
+    try:
+        result = execute_strategy_now.invoke({"execution_id": execution_id})
+        return jsonify(result), (200 if result.get('success') else 400)
+    except Exception as e:
+        server_logger.error(f"Error executing strategy {execution_id}: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/strategies/automated/conditional-alerts', methods=['POST'])
+def api_strategy_conditional_alerts():
+    try:
+        data = request.get_json(force=True) or {}
+        
+        strategy_id = data.get('strategy_id')
+        price_conditions = data.get('price_conditions', {})
+        timeframes = data.get('timeframes', ['15m', '5m', '1m'])
+        execution_params = data.get('execution_params', {})
+        
+        result = create_conditional_strategy_alerts.invoke({
+            "strategy_id": strategy_id,
+            "price_conditions": price_conditions,
+            "timeframes": timeframes,
+            "execution_params": execution_params
+        })
+        
+        return jsonify(result), (200 if result.get('success') else 400)
+    except Exception as e:
+        server_logger.error(f"Error creating conditional alerts: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/strategies/automated/executions', methods=['GET'])
+def api_strategy_list_executions():
+    try:
+        status_filter = request.args.get('status')
+        result = list_strategy_executions.invoke({"status_filter": status_filter})
+        return jsonify(result)
+    except Exception as e:
+        server_logger.error(f"Error listing strategy executions: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/strategies/automated/handler/status', methods=['GET'])
+def api_strategy_handler_status():
+    try:
+        from services.alerts.strategy_alert_handler import get_strategy_alert_handler
+        handler = get_strategy_alert_handler()
+        return jsonify({"success": True, "handler": handler.status()})
+    except Exception as e:
+        server_logger.error(f"Error getting strategy handler status: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/strategies/automated/handler/start', methods=['POST'])
+def api_strategy_handler_start():
+    try:
+        from services.alerts.strategy_alert_handler import start_strategy_alert_handler
+        handler = start_strategy_alert_handler()
+        return jsonify({"success": True, "message": "Strategy alert handler started", "status": handler.status()})
+    except Exception as e:
+        server_logger.error(f"Error starting strategy handler: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/strategies/automated/handler/stop', methods=['POST'])
+def api_strategy_handler_stop():
+    try:
+        from services.alerts.strategy_alert_handler import stop_strategy_alert_handler
+        stop_strategy_alert_handler()
+        return jsonify({"success": True, "message": "Strategy alert handler stopped"})
+    except Exception as e:
+        server_logger.error(f"Error stopping strategy handler: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/strategies/automated/executions/history', methods=['GET'])
+def api_strategy_execution_history():
+    try:
+        limit = int(request.args.get('limit', 50))
+        from services.alerts.strategy_alert_handler import get_strategy_alert_handler
+        handler = get_strategy_alert_handler()
+        history = handler.get_execution_history(limit)
+        return jsonify({"success": True, "executions": history, "count": len(history)})
+    except Exception as e:
+        server_logger.error(f"Error getting execution history: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
 
 # -------- Alert Tier Manager Endpoints --------
 @app.route('/api/services/alerts/tiers/snapshot', methods=['GET'])
@@ -961,6 +1297,25 @@ def api_alert_tiers_promote():
         from services.alert_tier_manager import AlertTierManager
         mgr = AlertTierManager()
         return jsonify(mgr.promote(netuid, tier))
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+
+@app.route('/api/services/alerts/tiers/promote-batch', methods=['POST'])
+def api_alert_tiers_promote_batch():
+    try:
+        payload = request.get_json(force=True) or {}
+        netuids = payload.get("netuids") or []
+        tier = str(payload.get("tier") or "5m")
+        from services.alerts.alert_tier_manager import AlertTierManager
+        mgr = AlertTierManager()
+        results = []
+        for n in netuids:
+            try:
+                n_int = int(n)
+                results.append({"netuid": n_int, **mgr.promote(n_int, tier)})
+            except Exception as ie:
+                results.append({"netuid": n, "success": False, "error": str(ie)})
+        return jsonify({"success": True, "results": results, "tier": tier})
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 400
 
@@ -1015,6 +1370,131 @@ def api_price_alert_config():
         return jsonify(result), (200 if result.get('success') else 400)
     except Exception as e:
         server_logger.error(f"Error in price alert config endpoint: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+# Knowledgebase endpoints
+@app.route('/api/docs/knowledge/list')
+def api_kb_list():
+    try:
+        res = _kb_list.invoke({}) if hasattr(_kb_list, 'invoke') else _kb_list()
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route('/api/docs/knowledge/build', methods=['POST'])
+def api_kb_build():
+    try:
+        payload = request.get_json(force=True) or {}
+        # If multi-doc parameters present, dispatch to multi builder
+        if any(k in payload for k in ("base_dir", "docs", "pdf_glob")):
+            res = _kb_build_multi.invoke(payload) if hasattr(_kb_build_multi, 'invoke') else _kb_build_multi(**payload)
+        else:
+            res = _kb_build.invoke(payload) if hasattr(_kb_build, 'invoke') else _kb_build(**payload)
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route('/api/docs/knowledge/search')
+def api_kb_search():
+    try:
+        q = request.args.get('query') or ''
+        doc_ids_raw = request.args.get('doc_ids') or ''
+        payload = {"query": q}
+        if doc_ids_raw:
+            payload["doc_ids"] = [s.strip() for s in doc_ids_raw.split(',') if s.strip()]
+        res = _kb_search.invoke(payload) if hasattr(_kb_search, 'invoke') else _kb_search(**payload)
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route('/api/docs/knowledge/context')
+def api_kb_context():
+    try:
+        q = request.args.get('query') or ''
+        doc_ids_raw = request.args.get('doc_ids') or ''
+        payload = {"query": q}
+        if doc_ids_raw:
+            payload["doc_ids"] = [s.strip() for s in doc_ids_raw.split(',') if s.strip()]
+        res = _kb_context.invoke(payload) if hasattr(_kb_context, 'invoke') else _kb_context(**payload)
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/chat/status/<session_id>')
+def api_chat_status(session_id: str):
+    """Return compact chat status for a Discord/CLI session."""
+    try:
+        from tools.tools_orchestrator import get_session_memory as _get_session_memory
+        sess = _get_session_memory.invoke({"session_id": session_id}) if hasattr(_get_session_memory, 'invoke') else _get_session_memory(session_id=session_id)
+        if isinstance(sess, dict) and 'error' not in sess:
+            data = sess.get('data', {}) if isinstance(sess.get('data'), dict) else {}
+            events = sess.get('events', []) if isinstance(sess.get('events'), list) else []
+            last_event = events[-1] if events else None
+            return jsonify({
+                "success": True,
+                "session_id": session_id,
+                "events": events[-10:],  # last 10
+                "count": len(events),
+                "last_event": last_event,
+                "data": data,
+            })
+        return jsonify({"success": False, "error": sess.get('error', 'no session data')}), 404
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/docs/<path:subpath>')
+def serve_docs(subpath: str):
+    try:
+        base = project_root / 'docs'
+        target = base / subpath
+        if not target.exists():
+            return jsonify({"success": False, "error": "Not found"}), 404
+        directory = str(base)
+        filename = subpath
+        return send_from_directory(directory, filename)
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+# Portfolio Risk Alert Service endpoints
+@app.route('/api/services/portfolio-risk/status')
+def api_portfolio_risk_status():
+    try:
+        if 'portfolio_risk_service' not in globals() or portfolio_risk_service is None:
+            return jsonify({"success": False, "running": False, "error": "Service not initialized"}), 503
+        return jsonify({"success": True, "service": portfolio_risk_service.status()})
+    except Exception as e:
+        server_logger.error(f"Error getting PortfolioRiskAlertService status: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/services/portfolio-risk/config', methods=['GET','POST'])
+def api_portfolio_risk_config():
+    try:
+        if 'portfolio_risk_service' not in globals() or portfolio_risk_service is None:
+            return jsonify({"success": False, "error": "Service not initialized"}), 503
+        if request.method == 'GET':
+            return jsonify({"success": True, "config": portfolio_risk_service.get_config()})
+        data = request.get_json(force=True) or {}
+        res = portfolio_risk_service.update_config(data)
+        return jsonify(res), (200 if res.get('success') else 400)
+    except Exception as e:
+        server_logger.error(f"Error in portfolio risk config endpoint: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/services/portfolio-risk/run-now')
+def api_portfolio_risk_run_now():
+    try:
+        if 'portfolio_risk_service' not in globals() or portfolio_risk_service is None:
+            return jsonify({"success": False, "error": "Service not initialized"}), 503
+        res = portfolio_risk_service.run_now()
+        return jsonify(res)
+    except Exception as e:
+        server_logger.error(f"Error triggering PortfolioRiskAlertService: {e}")
         return jsonify({"success": False, "error": str(e)}), 500
 
 
@@ -1461,7 +1941,10 @@ def get_specific_agent_info(agent_name: str):
             'decision_agent': ['create_execution_plan'],
             'database_agent': ['list_available_databases', 'inspect_database', 'query_database', 'export_table_to_csv', 'import_csv_to_database'],
             'stake_agent': ['get_portfolio_status', 'get_portfolio_status_with_risk_metrics', 'validate_batch_risk_limits', 'auto_rebalance_portfolio_dry_run'],
-            'alert_agent': ['quick_returns_summary', 'alert_format_embed']
+            'alert_agent': ['quick_returns_summary', 'alert_format_embed'],
+            'knowledge_agent': ['knowledge_list_documents', 'build_pdf_knowledge', 'build_multi_pdf_knowledge', 'knowledge_search', 'knowledge_context_for_agents'],
+            'mcp_agent': ['list_tools', 'list_tools_full', 'run', 'use_tool'],
+            'taostats_agent': ['taostats_discover_subnets', 'taostats_scrape_subnets', 'taostats_write_csv']
         }
 
         enhanced_info = {
@@ -1480,6 +1963,54 @@ def get_specific_agent_info(agent_name: str):
     except Exception as e:
         server_logger.error(f"Error getting specific agent info for {agent_name}: {e}")
         return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/portfolio/rebalance_suggestions')
+def api_portfolio_rebalance_suggestions():
+    """Compute risk-aware target allocations and return a dry-run rebalance plan."""
+    try:
+        # Use stake agent live status to identify current positions and netuids
+        from tools.tools_stake_enhanced import get_portfolio_status as _get_port
+        port_res = _get_port.invoke({"include_risk_metrics": False}) if hasattr(_get_port, 'invoke') else _get_port()
+        if not isinstance(port_res, dict) or not port_res.get("success"):
+            return jsonify({"success": False, "error": port_res.get("error", "failed to load portfolio")}), 500
+        portfolio = port_res.get("portfolio") or {}
+        positions = portfolio.get("positions", [])
+        netuids = [int(p.get("netuid")) for p in positions if p.get("tao_value", 0.0) > 0]
+        total_balance = float(portfolio.get("total_balance", 0.0))
+        if not netuids or total_balance <= 0:
+            return jsonify({"success": False, "error": "No positions to rebalance"}), 400
+        # Compute target TAO allocations using inverse-vol correlation-aware sizing
+        size_res = _risk_size.invoke({
+            "total_amount": total_balance,
+            "netuids": netuids,
+            "timeframe": "24h",
+            "res_hint": "5m",
+            "max_weight": 0.5,
+            "min_stake": 0.1,
+            "risk_tolerance": "moderate",
+        }) if hasattr(_risk_size, 'invoke') else _risk_size(total_amount=total_balance, netuids=netuids)
+        if not isinstance(size_res, dict) or not size_res.get("success"):
+            return jsonify({"success": False, "error": size_res.get("error", "sizing failed")}), 500
+        alloc_map = size_res.get("allocation", {}) or {}
+        # Convert to percentage targets
+        targets_pct = {}
+        for n, amt in alloc_map.items():
+            try:
+                pct = (float(amt) / total_balance) * 100.0
+                targets_pct[int(n)] = round(pct, 4)
+            except Exception:
+                continue
+        # Build dry-run rebalance plan
+        plan = _auto_rebalance.invoke({
+            "target_allocations": targets_pct,
+            "dry_run": True,
+            "rebalance_threshold": 2.5,
+        }) if hasattr(_auto_rebalance, 'invoke') else _auto_rebalance(target_allocations=targets_pct, dry_run=True)
+        return jsonify(plan)
+    except Exception as e:
+        server_logger.error(f"Error creating rebalance suggestions: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
 
 @app.route('/api/orchestrator/workflow/create', methods=['POST'])
 def create_workflow():
@@ -2411,9 +2942,7 @@ def not_found(error):
     return jsonify({"error": "Not Found"}), 404
 
 @app.errorhandler(500)
-def internal_error(error):
-    """Handle internal server errors"""
-    server_logger.error(f"Internal error: {error}")
+def handle_server_error(error):
     return jsonify({"error": "Internal server error"}), 500
 
 if __name__ == '__main__':

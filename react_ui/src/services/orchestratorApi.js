@@ -4,9 +4,10 @@
  */
 
 import { io } from 'socket.io-client';
+import { getBackendBase } from '../utils/backendBase';
 
 class OrchestratorAPI {
-  constructor(baseUrl = 'http://localhost:5001') {
+  constructor(baseUrl = getBackendBase()) {
     this.baseUrl = baseUrl;
     this.socket = null;
   }
@@ -207,6 +208,15 @@ class OrchestratorAPI {
       method: 'POST',
       body: JSON.stringify(update)
     });
+  }
+
+  // Minute Spike Collector
+  async getMinuteSpikeStatus() {
+    return this.request('/api/services/minute-spike/status');
+  }
+
+  async runMinuteSpikeNow() {
+    return this.request('/api/services/minute-spike/run-now', { method: 'POST' });
   }
 
   // Stop a running workflow
@@ -560,6 +570,6 @@ class OrchestratorAPI {
 }
 
 // Create singleton instance
-const orchestratorApi = new OrchestratorAPI();
+const orchestratorApi = new OrchestratorAPI(getBackendBase());
 
 export default orchestratorApi;

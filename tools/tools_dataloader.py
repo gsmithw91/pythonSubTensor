@@ -464,12 +464,32 @@ def load_file_data(
             full_path = Path(file_path).resolve()
         
         if not full_path.exists():
-            return {
-                "success": False,
-                "error": "File not found",
-                "file_path": str(full_path),
-                "message": f"File does not exist: {full_path}"
-            }
+            # Friendly fallbacks: search common subdirs by basename
+            candidate = None
+            try:
+                name_only = Path(file_path).name
+                # Check strategies folder for strategy JSONs
+                strategies_dir = Path(base_dir) / "strategies"
+                strat_path = strategies_dir / name_only
+                if strat_path.exists():
+                    candidate = strat_path
+                else:
+                    # Recursive search for exact filename under data/
+                    for p in Path(base_dir).rglob(name_only):
+                        if p.is_file():
+                            candidate = p
+                            break
+            except Exception:
+                candidate = None
+            if candidate and candidate.exists():
+                full_path = candidate.resolve()
+            else:
+                return {
+                    "success": False,
+                    "error": "File not found",
+                    "file_path": str(full_path),
+                    "message": f"File does not exist: {full_path}"
+                }
         
         # Auto-detect file type if not provided
         if file_type is None:

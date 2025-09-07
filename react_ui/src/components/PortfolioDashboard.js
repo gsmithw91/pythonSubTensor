@@ -26,6 +26,8 @@ const PortfolioDashboard = ({ orchestratorApi }) => {
   const [availableSnapshots, setAvailableSnapshots] = useState([]);
   const [selectedSnapshot, setSelectedSnapshot] = useState('latest');
   const [snapshotInfo, setSnapshotInfo] = useState(null);
+  const [rebalanceInfo, setRebalanceInfo] = useState(null);
+  const [rebalancing, setRebalancing] = useState(false);
 
   useEffect(() => {
     Logger.componentDidMount('PortfolioDashboard');
@@ -192,6 +194,28 @@ const PortfolioDashboard = ({ orchestratorApi }) => {
       return 'text-red-600 bg-red-50';
     }
     return 'text-gray-600 bg-gray-50';
+  };
+
+  const requestRebalanceSuggestions = async () => {
+    try {
+      setRebalancing(true);
+      setRebalanceInfo(null);
+      const resp = await fetch('/api/portfolio/rebalance_suggestions');
+      const data = await resp.json();
+      if (data && data.success !== false) {
+        setRebalanceInfo({
+          actions: data.actions || [],
+          needs_rebalancing: data.needs_rebalancing,
+          total_trades: data.total_trades,
+        });
+      } else {
+        setRebalanceInfo({ error: data.error || 'Failed to compute suggestions' });
+      }
+    } catch (e) {
+      setRebalanceInfo({ error: e.message || String(e) });
+    } finally {
+      setRebalancing(false);
+    }
   };
 
   return (
@@ -403,6 +427,54 @@ const PortfolioDashboard = ({ orchestratorApi }) => {
                 </span>
               </div>
             </div>
+          </div>
+        </div>
+
+        {/* Portfolio Risk Card */}
+        <div className="bg-white rounded-lg shadow-lg p-6">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="text-lg font-semibold text-gray-900">Portfolio Risk</h3>
+            <BarChart3 className="w-5 h-5 text-indigo-600" />
+          </div>
+          <div className="grid grid-cols-3 gap-4">
+            <div className="text-center p-3 bg-gray-50 rounded">
+              <p className="text-xs text-gray-600">VaR(95%)</p>
+              <p className="text-lg font-bold text-gray-900">{portfolio.risk_metrics?.portfolio?.var_95?.toFixed ? portfolio.risk_metrics.portfolio.var_95.toFixed(3) : (portfolio.risk_metrics?.portfolio?.var_95 ?? 'N/A')}</p>
+            </div>
+            <div className="text-center p-3 bg-gray-50 rounded">
+              <p className="text-xs text-gray-600">Volatility</p>
+              <p className="text-lg font-bold text-gray-900">{portfolio.risk_metrics?.portfolio?.portfolio_vol?.toFixed ? portfolio.risk_metrics.portfolio.portfolio_vol.toFixed(3) : (portfolio.risk_metrics?.portfolio?.portfolio_vol ?? 'N/A')}</p>
+            </div>
+            <div className="text-center p-3 bg-gray-50 rounded">
+              <p className="text-xs text-gray-600">Max Weight</p>
+              <p className="text-lg font-bold text-gray-900">{portfolio.risk_metrics?.portfolio?.max_weight?.toFixed ? (portfolio.risk_metrics.portfolio.max_weight * 100).toFixed(1) + '%' : (portfolio.risk_metrics?.portfolio?.max_weight ?? 'N/A')}</p>
+            </div>
+          </div>
+          <div className="pt-4">
+            <button
+              onClick={requestRebalanceSuggestions}
+              disabled={rebalancing}
+              className={`px-4 py-2 rounded text-white ${rebalancing ? 'bg-gray-400' : 'bg-indigo-600 hover:bg-indigo-700'}`}
+            >
+              {rebalancing ? 'Computing…' : 'Rebalance Suggestions'}
+            </button>
+            {rebalanceInfo && (
+              <div className="mt-3 text-sm text-gray-700">
+                {rebalanceInfo.error ? (
+                  <span className="text-red-600">{rebalanceInfo.error}</span>
+                ) : (
+                  <span>
+                    {rebalanceInfo.needs_rebalancing ? (
+                      <>
+                        Suggested trades: <span className="font-semibold">{rebalanceInfo.total_trades || rebalanceInfo.actions?.length || 0}</span>
+                      </>
+                    ) : (
+                      'No rebalancing needed'
+                    )}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>

@@ -1,0 +1,276 @@
+2025-09-06 14:53:49 - discord_bot - INFO - Discord bot connected as Fapeh#0247
+2025-09-06 14:53:50 - discord_bot - INFO - Synced 34 slash command(s)
+2025-09-06 14:55:05 - discord_bot - INFO - Discord bot connected as Fapeh#0247
+2025-09-06 14:55:05 - discord_bot - INFO - Synced 34 slash command(s)
+2025-09-06 15:10:15,509 - discord_bot - INFO - Discord bot connected as Fapeh#0247
+2025-09-06 15:10:15,797 - discord_bot - INFO - Synced 34 slash command(s)
+2025-09-06 15:11:05,644 - discord_bot - INFO - Discord bot connected as Fapeh#0247
+2025-09-06 15:11:06,012 - discord_bot - INFO - Synced 34 slash command(s)
+2025-09-06 15:11:54,850 - discord_bot - INFO - Discord bot connected as Fapeh#0247
+2025-09-06 15:12:10,449 - discord_bot - INFO - Discord bot connected as Fapeh#0247
+2025-09-06 15:12:36,837 - discord_bot - INFO - Discord bot connected as Fapeh#0247
+2025-09-06 15:13:25,255 - discord_bot - INFO - Synced 34 slash command(s)
+2025-09-06 15:13:54,824 - discord_bot - INFO - Discord bot connected as Fapeh#0247
+2025-09-06 15:13:55,175 - discord_bot - INFO - Synced 34 slash command(s)
+2025-09-06 15:14:18,805 - discord_bot - INFO - Discord bot connected as Fapeh#0247
+2025-09-06 15:14:55,165 - discord_bot - INFO - Synced 34 slash command(s)
+2025-09-06 15:15:50,208 - discord_bot - INFO - Discord bot connected as Fapeh#0247
+2025-09-06 15:15:50,570 - discord_bot - INFO - Synced 34 slash command(s)
+2025-09-06 15:16:30,421 - discord_bot - INFO - Discord bot connected as Fapeh#0247
+2025-09-06 15:16:30,733 - discord_bot - INFO - Synced 34 slash command(s)
+2025-09-06 15:18:54,906 - discord_bot - ERROR - /alerts failed: expected view parameter to be of type View not NoneType
+Traceback (most recent call last):
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/discord_bot_service.py", line 1529, in alerts_slash
+    await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/discord/webhook/async_.py", line 1860, in send
+    raise TypeError(f'expected view parameter to be of type View not {view.__class__.__name__}')
+TypeError: expected view parameter to be of type View not NoneType
+2025-09-06 15:22:52,106 - discord_bot - INFO - Discord bot connected as Fapeh#0247
+2025-09-06 15:22:52,446 - discord_bot - INFO - Synced 34 slash command(s)
+2025-09-06 15:30:39,821 - discord_bot - ERROR - Chat handler failed: 503 Server Error: SERVICE UNAVAILABLE for url: http://127.0.0.1:5001/api/chat
+Traceback (most recent call last):
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/discord_bot_service.py", line 279, in on_message
+    resp = await asyncio.to_thread(_chat)
+  File "/home/gsmith/.local/share/uv/python/cpython-3.10.17-linux-x86_64-gnu/lib/python3.10/asyncio/threads.py", line 25, in to_thread
+    return await loop.run_in_executor(None, func_call)
+  File "/home/gsmith/.local/share/uv/python/cpython-3.10.17-linux-x86_64-gnu/lib/python3.10/concurrent/futures/thread.py", line 58, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/discord_bot_service.py", line 276, in _chat
+    r.raise_for_status()
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/requests/models.py", line 1026, in raise_for_status
+    raise HTTPError(http_error_msg, response=self)
+requests.exceptions.HTTPError: 503 Server Error: SERVICE UNAVAILABLE for url: http://127.0.0.1:5001/api/chat
+2025-09-06 15:31:35,050 - discord_bot - ERROR - Chat handler failed: 503 Server Error: SERVICE UNAVAILABLE for url: http://127.0.0.1:5001/api/chat
+Traceback (most recent call last):
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/discord_bot_service.py", line 279, in on_message
+    resp = await asyncio.to_thread(_chat)
+  File "/home/gsmith/.local/share/uv/python/cpython-3.10.17-linux-x86_64-gnu/lib/python3.10/asyncio/threads.py", line 25, in to_thread
+    return await loop.run_in_executor(None, func_call)
+  File "/home/gsmith/.local/share/uv/python/cpython-3.10.17-linux-x86_64-gnu/lib/python3.10/concurrent/futures/thread.py", line 58, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/discord_bot_service.py", line 276, in _chat
+    r.raise_for_status()
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/requests/models.py", line 1026, in raise_for_status
+    raise HTTPError(http_error_msg, response=self)
+requests.exceptions.HTTPError: 503 Server Error: SERVICE UNAVAILABLE for url: http://127.0.0.1:5001/api/chat
+2025-09-06 15:32:08,318 - discord_bot - INFO - Discord bot connected as Fapeh#0247
+2025-09-06 15:32:08,619 - discord_bot - INFO - Synced 34 slash command(s)
+2025-09-06 15:32:24,650 - discord_bot - INFO - Discord bot connected as Fapeh#0247
+2025-09-06 15:33:07,133 - discord_bot - INFO - Discord bot connected as Fapeh#0247
+2025-09-06 15:33:38,633 - discord_bot - INFO - Synced 34 slash command(s)
+2025-09-06 15:50:33,607 - discord_bot - INFO - Discord bot connected as Fapeh#0247
+2025-09-06 15:50:33,907 - discord_bot - INFO - Synced 34 slash command(s)
+2025-09-06 16:02:04,673 - discord_thread - INFO - Loaded 0 sessions and 0 thread mappings
+2025-09-06 16:02:04,673 - discord_bot_enhanced - INFO - Discord bot service started
+2025-09-06 16:02:07,603 - discord_bot_enhanced - INFO - Enhanced Discord bot connected as Fapeh#0247
+2025-09-06 16:02:08,044 - discord_bot_enhanced - INFO - Synced 9 slash command(s)
+2025-09-06 16:02:26,699 - discord_thread - INFO - Created new session 48fa670b-8f0e-4ca7-a37c-624342244c9b for channel/thread 1413645259463721042
+2025-09-06 16:02:26,699 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 16:02:33,861 - discord_chat - INFO - Chat response sent successfully in 6.71s
+2025-09-06 16:02:51,035 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 16:03:23,853 - discord_chat - INFO - Chat response sent successfully in 31.81s
+2025-09-06 16:05:36,290 - discord_thread - INFO - Loaded 1 sessions and 0 thread mappings
+2025-09-06 16:05:36,290 - discord_bot_enhanced - INFO - Discord bot service started
+2025-09-06 16:05:39,119 - discord_bot_enhanced - INFO - Enhanced Discord bot connected as Fapeh#0247
+2025-09-06 16:05:39,439 - discord_bot_enhanced - INFO - Synced 9 slash command(s)
+2025-09-06 16:06:44,070 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 16:06:45,720 - discord_chat - INFO - Chat response sent successfully in 1.19s
+2025-09-06 16:25:24,065 - discord_thread - INFO - Loaded 1 sessions and 0 thread mappings
+2025-09-06 16:25:24,066 - discord_bot_enhanced - INFO - Discord bot service started
+2025-09-06 16:25:26,990 - discord_bot_enhanced - INFO - Enhanced Discord bot connected as Fapeh#0247
+2025-09-06 16:25:27,698 - discord_bot_enhanced - INFO - Synced 21 slash command(s)
+2025-09-06 16:26:12,527 - discord_slash - INFO - Operation: /portfolio, Details: ok=True, Success: True
+2025-09-06 16:26:23,633 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 16:26:56,357 - discord_chat - INFO - Chat response sent successfully in 31.78s
+2025-09-06 16:27:32,734 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 16:27:42,218 - discord_chat - INFO - Chat response sent successfully in 9.12s
+2025-09-06 16:27:48,948 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 16:27:54,919 - discord_chat - INFO - Chat response sent successfully in 5.42s
+2025-09-06 16:28:31,117 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 16:29:12,370 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 16:29:51,565 - discord_chat - INFO - Chat response sent successfully in 38.78s
+2025-09-06 16:30:06,005 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 16:30:46,217 - discord_chat - ERROR - Chat handler failed: HTTPConnectionPool(host='127.0.0.1', port=5001): Read timed out. (read timeout=135)
+Traceback (most recent call last):
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/urllib3/connectionpool.py", line 534, in _make_request
+    response = conn.getresponse()
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/urllib3/connection.py", line 565, in getresponse
+    httplib_response = super().getresponse()
+  File "/home/gsmith/.local/share/uv/python/cpython-3.10.17-linux-x86_64-gnu/lib/python3.10/http/client.py", line 1375, in getresponse
+    response.begin()
+  File "/home/gsmith/.local/share/uv/python/cpython-3.10.17-linux-x86_64-gnu/lib/python3.10/http/client.py", line 318, in begin
+    version, status, reason = self._read_status()
+  File "/home/gsmith/.local/share/uv/python/cpython-3.10.17-linux-x86_64-gnu/lib/python3.10/http/client.py", line 279, in _read_status
+    line = str(self.fp.readline(_MAXLINE + 1), "iso-8859-1")
+  File "/home/gsmith/.local/share/uv/python/cpython-3.10.17-linux-x86_64-gnu/lib/python3.10/socket.py", line 717, in readinto
+    return self._sock.recv_into(b)
+TimeoutError: timed out
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/requests/adapters.py", line 667, in send
+    resp = conn.urlopen(
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/urllib3/connectionpool.py", line 841, in urlopen
+    retries = retries.increment(
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/urllib3/util/retry.py", line 474, in increment
+    raise reraise(type(error), error, _stacktrace)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/urllib3/util/util.py", line 39, in reraise
+    raise value
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/urllib3/connectionpool.py", line 787, in urlopen
+    response = self._make_request(
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/urllib3/connectionpool.py", line 536, in _make_request
+    self._raise_timeout(err=e, url=url, timeout_value=read_timeout)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/urllib3/connectionpool.py", line 367, in _raise_timeout
+    raise ReadTimeoutError(
+urllib3.exceptions.ReadTimeoutError: HTTPConnectionPool(host='127.0.0.1', port=5001): Read timed out. (read timeout=135)
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/discord/discord_chat_handler.py", line 163, in handle_chat_message
+    response = await self.send_orchestrator_request(content, session_id)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/discord/discord_chat_handler.py", line 105, in send_orchestrator_request
+    return await asyncio.to_thread(_make_request)
+  File "/home/gsmith/.local/share/uv/python/cpython-3.10.17-linux-x86_64-gnu/lib/python3.10/asyncio/threads.py", line 25, in to_thread
+    return await loop.run_in_executor(None, func_call)
+  File "/home/gsmith/.local/share/uv/python/cpython-3.10.17-linux-x86_64-gnu/lib/python3.10/concurrent/futures/thread.py", line 58, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/discord/discord_chat_handler.py", line 97, in _make_request
+    response = requests.post(
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/requests/api.py", line 115, in post
+    return request("post", url, data=data, json=json, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/requests/api.py", line 59, in request
+    return session.request(method=method, url=url, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/requests/sessions.py", line 589, in request
+    resp = self.send(prep, **send_kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/requests/sessions.py", line 703, in send
+    r = adapter.send(request, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/requests/adapters.py", line 713, in send
+    raise ReadTimeout(e, request=request)
+requests.exceptions.ReadTimeout: HTTPConnectionPool(host='127.0.0.1', port=5001): Read timed out. (read timeout=135)
+2025-09-06 16:30:52,602 - discord_chat - INFO - Chat response sent successfully in 46.02s
+2025-09-06 16:46:22,208 - discord_thread - INFO - Loaded 1 sessions and 0 thread mappings
+2025-09-06 16:46:22,208 - discord_bot_enhanced - INFO - Discord bot service started
+2025-09-06 16:46:24,894 - discord_bot_enhanced - INFO - Enhanced Discord bot connected as Fapeh#0247
+2025-09-06 16:46:25,401 - discord_bot_enhanced - INFO - Synced 21 slash command(s)
+2025-09-06 16:49:13,008 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 16:50:03,282 - discord_chat - INFO - Chat response sent successfully in 49.78s
+2025-09-06 16:50:36,634 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 16:50:40,901 - discord_chat - INFO - Chat response sent successfully in 3.86s
+2025-09-06 16:52:06,971 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 16:52:40,027 - discord_chat - INFO - Chat response sent successfully in 32.71s
+2025-09-06 16:53:00,691 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 16:53:04,168 - discord_chat - INFO - Chat response sent successfully in 2.83s
+2025-09-06 16:54:04,566 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 16:54:08,875 - discord_chat - INFO - Chat response sent successfully in 3.92s
+2025-09-06 20:06:46,836 - discord_thread - INFO - Loaded 1 sessions and 0 thread mappings
+2025-09-06 20:06:46,836 - discord_bot_enhanced - INFO - Discord bot service started
+2025-09-06 20:06:50,173 - discord_bot_enhanced - INFO - Enhanced Discord bot connected as Fapeh#0247
+2025-09-06 20:06:50,444 - discord_bot_enhanced - INFO - Synced 22 slash command(s)
+2025-09-06 20:07:29,319 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 20:07:36,506 - discord_chat - INFO - Chat response sent successfully in 6.52s
+2025-09-06 20:07:53,890 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 20:07:58,547 - discord_chat - INFO - Chat response sent successfully in 4.27s
+2025-09-06 20:08:40,105 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 20:10:17,913 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 20:10:55,205 - discord_chat - ERROR - Chat handler failed: HTTPConnectionPool(host='127.0.0.1', port=5001): Read timed out. (read timeout=135)
+Traceback (most recent call last):
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/urllib3/connectionpool.py", line 534, in _make_request
+    response = conn.getresponse()
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/urllib3/connection.py", line 565, in getresponse
+    httplib_response = super().getresponse()
+  File "/home/gsmith/.local/share/uv/python/cpython-3.10.17-linux-x86_64-gnu/lib/python3.10/http/client.py", line 1375, in getresponse
+    response.begin()
+  File "/home/gsmith/.local/share/uv/python/cpython-3.10.17-linux-x86_64-gnu/lib/python3.10/http/client.py", line 318, in begin
+    version, status, reason = self._read_status()
+  File "/home/gsmith/.local/share/uv/python/cpython-3.10.17-linux-x86_64-gnu/lib/python3.10/http/client.py", line 279, in _read_status
+    line = str(self.fp.readline(_MAXLINE + 1), "iso-8859-1")
+  File "/home/gsmith/.local/share/uv/python/cpython-3.10.17-linux-x86_64-gnu/lib/python3.10/socket.py", line 717, in readinto
+    return self._sock.recv_into(b)
+TimeoutError: timed out
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/requests/adapters.py", line 667, in send
+    resp = conn.urlopen(
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/urllib3/connectionpool.py", line 841, in urlopen
+    retries = retries.increment(
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/urllib3/util/retry.py", line 474, in increment
+    raise reraise(type(error), error, _stacktrace)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/urllib3/util/util.py", line 39, in reraise
+    raise value
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/urllib3/connectionpool.py", line 787, in urlopen
+    response = self._make_request(
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/urllib3/connectionpool.py", line 536, in _make_request
+    self._raise_timeout(err=e, url=url, timeout_value=read_timeout)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/urllib3/connectionpool.py", line 367, in _raise_timeout
+    raise ReadTimeoutError(
+urllib3.exceptions.ReadTimeoutError: HTTPConnectionPool(host='127.0.0.1', port=5001): Read timed out. (read timeout=135)
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/discord/discord_chat_handler.py", line 163, in handle_chat_message
+    response = await self.send_orchestrator_request(content, session_id)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/discord/discord_chat_handler.py", line 105, in send_orchestrator_request
+    return await asyncio.to_thread(_make_request)
+  File "/home/gsmith/.local/share/uv/python/cpython-3.10.17-linux-x86_64-gnu/lib/python3.10/asyncio/threads.py", line 25, in to_thread
+    return await loop.run_in_executor(None, func_call)
+  File "/home/gsmith/.local/share/uv/python/cpython-3.10.17-linux-x86_64-gnu/lib/python3.10/concurrent/futures/thread.py", line 58, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/services/discord/discord_chat_handler.py", line 97, in _make_request
+    response = requests.post(
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/requests/api.py", line 115, in post
+    return request("post", url, data=data, json=json, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/requests/api.py", line 59, in request
+    return session.request(method=method, url=url, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/requests/sessions.py", line 589, in request
+    resp = self.send(prep, **send_kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/requests/sessions.py", line 703, in send
+    r = adapter.send(request, **kwargs)
+  File "/media/gsmith/Root/Users/gmsmi/Desktop/crypto/Bittensor/pythonSubTensor/.venv/lib/python3.10/site-packages/requests/adapters.py", line 713, in send
+    raise ReadTimeout(e, request=request)
+requests.exceptions.ReadTimeout: HTTPConnectionPool(host='127.0.0.1', port=5001): Read timed out. (read timeout=135)
+2025-09-06 20:11:11,439 - discord_chat - INFO - Chat response sent successfully in 52.84s
+2025-09-06 20:35:34,425 - discord_thread - INFO - Loaded 1 sessions and 0 thread mappings
+2025-09-06 20:35:34,425 - discord_bot_enhanced - INFO - Discord bot service started
+2025-09-06 20:35:37,483 - discord_bot_enhanced - INFO - Enhanced Discord bot connected as Fapeh#0247
+2025-09-06 20:35:37,848 - discord_bot_enhanced - INFO - Synced 22 slash command(s)
+2025-09-06 21:23:53,375 - discord_thread - INFO - Loaded 1 sessions and 0 thread mappings
+2025-09-06 21:23:53,375 - discord_bot_enhanced - INFO - Discord bot service started
+2025-09-06 21:23:56,114 - discord_bot_enhanced - INFO - Enhanced Discord bot connected as Fapeh#0247
+2025-09-06 21:23:56,706 - discord_bot_enhanced - INFO - Synced 22 slash command(s)
+2025-09-06 21:23:57,042 - discord_bot_enhanced - ERROR - Failed to process outbound message: 400 Bad Request (error code: 50035): Invalid Form Body
+In components.0.components.0.url: Must be 512 or fewer in length. Not a well formed URL.
+2025-09-06 21:24:06,004 - discord_bot_enhanced - ERROR - Failed to process outbound message: 400 Bad Request (error code: 50035): Invalid Form Body
+In components.0.components.0.url: Not a well formed URL.
+2025-09-06 21:26:19,737 - discord_thread - INFO - Loaded 1 sessions and 0 thread mappings
+2025-09-06 21:26:19,737 - discord_bot_enhanced - INFO - Discord bot service started
+2025-09-06 21:26:22,610 - discord_bot_enhanced - INFO - Enhanced Discord bot connected as Fapeh#0247
+2025-09-06 21:26:22,891 - discord_bot_enhanced - INFO - Synced 22 slash command(s)
+2025-09-06 21:26:23,344 - discord_bot_enhanced - ERROR - Failed to process outbound message: 400 Bad Request (error code: 50035): Invalid Form Body
+In components.0.components.0.url: Must be 512 or fewer in length. Not a well formed URL.
+2025-09-06 21:26:32,096 - discord_bot_enhanced - ERROR - Failed to process outbound message: 400 Bad Request (error code: 50035): Invalid Form Body
+In components.0.components.0.url: Not a well formed URL.
+2025-09-06 21:41:24,144 - discord_thread - INFO - Loaded 1 sessions and 0 thread mappings
+2025-09-06 21:41:24,144 - discord_bot_enhanced - INFO - Discord bot service started
+2025-09-06 21:41:26,984 - discord_bot_enhanced - INFO - Enhanced Discord bot connected as Fapeh#0247
+2025-09-06 21:41:27,204 - discord_bot_enhanced - INFO - Synced 22 slash command(s)
+2025-09-06 22:10:53,386 - discord_thread - INFO - Loaded 1 sessions and 0 thread mappings
+2025-09-06 22:10:53,386 - discord_bot_enhanced - INFO - Discord bot service started
+2025-09-06 22:10:56,263 - discord_bot_enhanced - INFO - Enhanced Discord bot connected as Fapeh#0247
+2025-09-06 22:10:56,472 - discord_bot_enhanced - INFO - Synced 22 slash command(s)
+2025-09-06 22:23:08,483 - discord_thread - INFO - Loaded 1 sessions and 0 thread mappings
+2025-09-06 22:23:08,484 - discord_bot_enhanced - INFO - Discord bot service started
+2025-09-06 22:23:11,418 - discord_bot_enhanced - INFO - Enhanced Discord bot connected as Fapeh#0247
+2025-09-06 22:23:11,688 - discord_bot_enhanced - INFO - Synced 22 slash command(s)
+2025-09-06 22:27:30,972 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 22:27:41,134 - discord_chat - INFO - Chat response sent successfully in 9.64s
+2025-09-06 22:29:01,785 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 22:29:32,420 - discord_chat - INFO - Chat response sent successfully in 30.21s
+2025-09-06 22:29:55,449 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 22:30:10,825 - discord_chat - INFO - Chat response sent successfully in 14.68s
+2025-09-06 22:30:54,169 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 22:31:51,570 - discord_chat - INFO - Chat response sent successfully in 56.87s

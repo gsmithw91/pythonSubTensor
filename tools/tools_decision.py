@@ -137,13 +137,68 @@ def convert_strategy_to_staking_actions(
         }
         
         recommendations = strategy.get("recommendations", [])
+
+        # If strategy already contains an explicit allocation map, prefer those targets
+        if (not available_subnets) and isinstance(strategy.get("allocation"), dict) and strategy["allocation"]:
+            try:
+                available_subnets = [int(k) for k in strategy["allocation"].keys()]
+            except Exception:
+                pass
         
         for rec in recommendations:
             action_type = rec.get("action", "").upper()
             allocation = rec.get("allocation", 0)
             amount = rec.get("amount", 0)
             
+            # Normalize strategy-specific staking actions to BUY semantics
+            if action_type.startswith("STAKE_"):
+                # Derive target subnets and amounts
+                targets = rec.get("target_subnets") or available_subnets
+                amount = rec.get("amount") or rec.get("total_amount") or 0
+                per = rec.get("per_subnet_amount") or (amount / max(len(targets), 1) if amount else 0)
+                # Generate immediate stake actions
+                if targets and per:
+                    for subnet_id in targets:
+                        staking_actions["actions"].append({
+                            "action_type": "STAKE_ADD",
+                            "tool": "btcli_stake_add",
+                            "subnet_id": str(subnet_id),
+                            "amount_tao": f"{float(per):.6f}",
+                            "reasoning": rec.get("reasoning", "Stake allocation"),
+                            "execution_time": "immediate",
+                            "status": "pending",
+                        })
+                        staking_actions["execution_summary"]["immediate_actions"] += 1
+                        staking_actions["execution_summary"]["total_tao_to_stake"] += float(per)
+                continue
+
             if action_type == "BUY":
+                # Respect explicit per-subnet amounts if provided
+                per_map = rec.get("per_subnet_amounts") or {}
+                if per_map:
+                    for sn_str, amt in per_map.items():
+                        try:
+                            subnet_id = int(sn_str)
+                            amt_f = float(amt)
+                        except Exception:
+                            continue
+                        action = {
+                            "action_type": "STAKE_ADD",
+                            "tool": "btcli_stake_add",
+                            "subnet_id": str(subnet_id),
+                            "amount_tao": f"{amt_f:.6f}",
+                            "reasoning": rec.get("reasoning", "BUY allocation"),
+                            "execution_time": "immediate",
+                            "status": "pending",
+                        }
+                        # Optional triggers
+                        sl = rec.get("stop_loss_pct", {}).get(str(subnet_id)) if isinstance(rec.get("stop_loss_pct"), dict) else None
+                        if sl is not None:
+                            action["stop_loss_pct"] = sl
+                        staking_actions["actions"].append(action)
+                        staking_actions["execution_summary"]["immediate_actions"] += 1
+                        staking_actions["execution_summary"]["total_tao_to_stake"] += amt_f
+                    continue
                 # Convert BUY recommendation to immediate staking actions
                 stake_actions = _create_buy_staking_actions(
                     amount, available_subnets, diversification_mode, rec

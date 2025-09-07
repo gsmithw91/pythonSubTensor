@@ -1,0 +1,83 @@
+2025-09-06 15:13:52,862 - api - WARNING - API GET subnets_live | Response time: 0.90s | Response size: 797699 bytes | success: True
+2025-09-06 15:14:16,785 - api - WARNING - API GET subnets_live | Response time: 0.98s | Response size: 797699 bytes | success: True
+2025-09-06 15:15:48,345 - api - WARNING - API GET subnets_live | Response time: 0.90s | Response size: 794609 bytes | success: True
+2025-09-06 15:16:28,565 - api - WARNING - API GET subnets_live | Response time: 0.87s | Response size: 796661 bytes | success: True
+2025-09-06 15:16:34,281 - api - WARNING - API GET subnets_live | Response time: 0.93s | Response size: 796661 bytes | success: True
+2025-09-06 15:18:52,614 - api - WARNING - API GET subnets_live | Response time: 0.85s | Response size: 796138 bytes | success: True
+2025-09-06 15:22:50,029 - api - WARNING - API GET subnets_live | Response time: 1.14s | Response size: 795105 bytes | success: True
+2025-09-06 15:22:55,953 - api - WARNING - API GET subnets_live | Response time: 0.87s | Response size: 795105 bytes | success: True
+2025-09-06 15:25:47,976 - api - WARNING - API GET subnets_live | Response time: 0.85s | Response size: 794061 bytes | success: True
+2025-09-06 15:32:06,242 - api - WARNING - API GET subnets_live | Response time: 0.87s | Response size: 796643 bytes | success: True
+2025-09-06 15:32:12,234 - api - WARNING - API GET subnets_live | Response time: 0.86s | Response size: 796643 bytes | success: True
+2025-09-06 15:32:22,848 - api - WARNING - API GET subnets_live | Response time: 0.84s | Response size: 796643 bytes | success: True
+2025-09-06 15:32:29,088 - api - WARNING - API GET subnets_live | Response time: 0.93s | Response size: 796643 bytes | success: True
+2025-09-06 15:33:05,391 - api - WARNING - API GET subnets_live | Response time: 0.96s | Response size: 797685 bytes | success: True
+2025-09-06 15:33:11,417 - api - WARNING - API GET subnets_live | Response time: 0.88s | Response size: 797685 bytes | success: True
+2025-09-06 15:33:33,627 - api - WARNING - API GET subnets_live | Response time: 0.79s | Response size: 795086 bytes | success: True
+2025-09-06 15:33:42,991 - api - WARNING - API {'message_length': 69} /api/chat | Params: 334 | Response time: 24.93s
+2025-09-06 15:34:18,591 - api - WARNING - API {'message_length': 52} /api/chat | Params: 194 | Response time: 28.17s
+2025-09-06 15:35:21,655 - api - WARNING - API {'message_length': 38} /api/chat | Params: 58 | Response time: 2.38s
+2025-09-06 15:48:11,327 - api - WARNING - API GET subnets_live | Response time: 0.95s | Response size: 796588 bytes | success: True
+2025-09-06 15:50:31,411 - api - WARNING - API GET subnets_live | Response time: 0.85s | Response size: 794513 bytes | success: True
+2025-09-06 15:50:37,246 - api - WARNING - API GET subnets_live | Response time: 0.88s | Response size: 794513 bytes | success: True
+2025-09-06 15:54:26,710 - api - WARNING - API GET subnets_live | Response time: 0.73s | Response size: 794481 bytes | success: True
+2025-09-06 15:54:33,086 - api - WARNING - API GET subnets_live | Response time: 0.85s | Response size: 794481 bytes | success: True
+2025-09-06 15:55:18,680 - api - WARNING - API GET subnets_live | Response time: 0.91s | Response size: 797066 bytes | success: True
+2025-09-06 15:55:24,188 - api - WARNING - API GET subnets_live | Response time: 0.92s | Response size: 797066 bytes | success: True
+2025-09-06 16:00:51,362 - api - WARNING - API GET subnets_live | Response time: 1.10s | Response size: 795522 bytes | success: True
+2025-09-06 16:00:57,395 - api - WARNING - API GET subnets_live | Response time: 1.11s | Response size: 795522 bytes | success: True
+2025-09-06 16:02:05,826 - api - WARNING - API GET subnets_live | Response time: 1.14s | Response size: 794342 bytes | success: True
+2025-09-06 16:02:11,512 - api - WARNING - API GET subnets_live | Response time: 0.81s | Response size: 794342 bytes | success: True
+2025-09-06 16:02:33,412 - api - WARNING - API {'message_length': 16} /api/chat | Params: 40 | Response time: 6.71s
+2025-09-06 16:03:22,848 - api - WARNING - API {'message_length': 53} /api/chat | Params: 1487 | Response time: 31.81s
+2025-09-06 16:05:37,046 - api - WARNING - API GET subnets_live | Response time: 0.73s | Response size: 796932 bytes | success: True
+2025-09-06 16:05:44,055 - api - WARNING - API GET subnets_live | Response time: 0.79s | Response size: 796932 bytes | success: True
+2025-09-06 16:06:45,260 - api - WARNING - API {'message_length': 4} /api/chat | Params: 43 | Response time: 1.19s
+2025-09-06 16:20:42,783 - api - WARNING - API GET subnets_live | Response time: 0.94s | Response size: 794751 bytes | success: True
+2025-09-06 16:25:24,921 - api - WARNING - API GET subnets_live | Response time: 0.83s | Response size: 798365 bytes | success: True
+2025-09-06 16:25:30,818 - api - WARNING - API GET subnets_live | Response time: 0.94s | Response size: 798365 bytes | success: True
+2025-09-06 16:26:55,414 - api - WARNING - API {'message_length': 35} /api/chat | Params: 1121 | Response time: 31.78s
+2025-09-06 16:27:41,855 - api - WARNING - API {'message_length': 130} /api/chat | Params: 210 | Response time: 9.12s
+2025-09-06 16:27:54,363 - api - WARNING - API {'message_length': 3} /api/chat | Params: 1491 | Response time: 5.41s
+2025-09-06 16:29:51,153 - api - WARNING - API {'message_length': 40} /api/chat | Params: 103 | Response time: 38.78s
+2025-09-06 16:30:52,026 - api - WARNING - API {'message_length': 27} /api/chat | Params: 838 | Response time: 46.02s
+2025-09-06 16:30:55,398 - api - WARNING - API {'message_length': 121} /api/chat | Params: 944 | Response time: 144.28s
+2025-09-06 16:40:30,407 - api - WARNING - API GET subnets_live | Response time: 0.56s | Response size: 796310 bytes | success: True
+2025-09-06 16:46:23,369 - api - WARNING - API GET subnets_live | Response time: 1.13s | Response size: 796265 bytes | success: True
+2025-09-06 16:46:29,262 - api - WARNING - API GET subnets_live | Response time: 0.90s | Response size: 796265 bytes | success: True
+2025-09-06 16:50:02,780 - api - WARNING - API {'message_length': 138} /api/chat | Params: 540 | Response time: 49.77s
+2025-09-06 16:50:40,493 - api - WARNING - API {'message_length': 39} /api/chat | Params: 109 | Response time: 3.86s
+2025-09-06 16:52:39,676 - api - WARNING - API {'message_length': 41} /api/chat | Params: 1060 | Response time: 32.70s
+2025-09-06 16:53:03,520 - api - WARNING - API {'message_length': 51} /api/chat | Params: 235 | Response time: 2.83s
+2025-09-06 16:54:08,482 - api - WARNING - API {'message_length': 67} /api/chat | Params: 757 | Response time: 3.91s
+2025-09-06 17:01:29,031 - api - WARNING - API GET subnets_live | Response time: 0.91s | Response size: 797265 bytes | success: True
+2025-09-06 17:16:29,266 - api - WARNING - API GET subnets_live | Response time: 0.92s | Response size: 795661 bytes | success: True
+2025-09-06 17:31:29,518 - api - WARNING - API GET subnets_live | Response time: 0.96s | Response size: 796636 bytes | success: True
+2025-09-06 20:06:47,973 - api - WARNING - API GET subnets_live | Response time: 1.13s | Response size: 795056 bytes | success: True
+2025-09-06 20:06:55,128 - api - WARNING - API GET subnets_live | Response time: 0.96s | Response size: 795056 bytes | success: True
+2025-09-06 20:07:35,837 - api - WARNING - API {'message_length': 13} /api/chat | Params: 32 | Response time: 6.52s
+2025-09-06 20:07:58,157 - api - WARNING - API {'message_length': 44} /api/chat | Params: 677 | Response time: 4.26s
+2025-09-06 20:11:08,556 - api - WARNING - API {'message_length': 104} /api/chat | Params: 39589 | Response time: 148.45s
+2025-09-06 20:11:10,750 - api - WARNING - API {'message_length': 7} /api/chat | Params: 47 | Response time: 52.84s
+2025-09-06 20:21:53,648 - api - WARNING - API GET subnets_live | Response time: 1.04s | Response size: 795097 bytes | success: True
+2025-09-06 20:35:35,605 - api - WARNING - API GET subnets_live | Response time: 1.17s | Response size: 796123 bytes | success: True
+2025-09-06 20:35:41,295 - api - WARNING - API GET subnets_live | Response time: 0.92s | Response size: 795097 bytes | success: True
+2025-09-06 20:50:42,212 - api - WARNING - API GET subnets_live | Response time: 1.28s | Response size: 795565 bytes | success: True
+2025-09-06 21:05:42,443 - api - WARNING - API GET subnets_live | Response time: 0.87s | Response size: 794026 bytes | success: True
+2025-09-06 21:23:54,360 - api - WARNING - API GET subnets_live | Response time: 0.98s | Response size: 792454 bytes | success: True
+2025-09-06 21:24:00,323 - api - WARNING - API GET subnets_live | Response time: 0.88s | Response size: 792454 bytes | success: True
+2025-09-06 21:26:20,665 - api - WARNING - API GET subnets_live | Response time: 0.92s | Response size: 796619 bytes | success: True
+2025-09-06 21:26:26,517 - api - WARNING - API GET subnets_live | Response time: 0.96s | Response size: 796619 bytes | success: True
+2025-09-06 21:41:25,109 - api - WARNING - API GET subnets_live | Response time: 0.96s | Response size: 795569 bytes | success: True
+2025-09-06 21:41:30,931 - api - WARNING - API GET subnets_live | Response time: 0.95s | Response size: 794034 bytes | success: True
+2025-09-06 21:56:30,761 - api - WARNING - API GET subnets_live | Response time: 0.91s | Response size: 795056 bytes | success: True
+2025-09-06 22:10:54,399 - api - WARNING - API GET subnets_live | Response time: 1.01s | Response size: 797631 bytes | success: True
+2025-09-06 22:11:00,264 - api - WARNING - API GET subnets_live | Response time: 0.90s | Response size: 797631 bytes | success: True
+2025-09-06 22:23:09,311 - api - WARNING - API GET subnets_live | Response time: 0.82s | Response size: 794516 bytes | success: True
+2025-09-06 22:23:18,730 - api - WARNING - API GET subnets_live | Response time: 0.85s | Response size: 797605 bytes | success: True
+2025-09-06 22:27:40,613 - api - WARNING - API {'message_length': 93} /api/chat | Params: 536 | Response time: 9.64s
+2025-09-06 22:29:31,996 - api - WARNING - API {'message_length': 172} /api/chat | Params: 1060 | Response time: 30.21s
+2025-09-06 22:30:10,122 - api - WARNING - API {'message_length': 89} /api/chat | Params: 2123 | Response time: 14.67s
+2025-09-06 22:31:51,037 - api - WARNING - API {'message_length': 117} /api/chat | Params: 1075 | Response time: 56.87s
+2025-09-06 22:38:09,755 - api - WARNING - API GET subnets_live | Response time: 1.16s | Response size: 797135 bytes | success: True
+2025-09-06 22:38:14,970 - api - WARNING - API GET subnets_live | Response time: 0.82s | Response size: 797135 bytes | success: True

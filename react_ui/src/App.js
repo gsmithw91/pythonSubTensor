@@ -31,6 +31,16 @@ import StrategyBacktestCard from './components/StrategyBacktestCard';
 import StrategyTrackingCard from './components/StrategyTrackingCard';
 import ReturnsSummaryCard from './components/ReturnsSummaryCard';
 import ReturnsSummaryPage from './components/ReturnsSummaryPage';
+import AlertsWatchlistCard from './components/AlertsWatchlistCard';
+import AlertsSettingsCard from './components/AlertsSettingsCard';
+import MinuteSpikeCard from './components/MinuteSpikeCard';
+import TaoStatsCard from './components/TaoStatsCard';
+import StakeCard from './components/StakeCard';
+import MultiStakeCard from './components/MultiStakeCard';
+import DocsViewer from './components/DocsViewer';
+import MCPToolsPanel from './components/MCPToolsPanel';
+// Duplicate import removed
+import { buildBackendUrl, getBackendBase } from './utils/backendBase';
 
 const App = () => {
   console.log('[App] Component initializing...');
@@ -75,7 +85,7 @@ const App = () => {
         
         // Import socket.io-client directly as fallback
         import('socket.io-client').then((io) => {
-          socketRef.current = io.default('http://localhost:5001', {
+          socketRef.current = io.default(getBackendBase(), {
             transports: ['websocket', 'polling'],
             reconnection: true,
             reconnectionAttempts: 5,
@@ -94,7 +104,7 @@ const App = () => {
       console.error('[Socket.IO] Error initializing socket:', error);
       // Try direct socket.io connection as fallback
       import('socket.io-client').then((io) => {
-        socketRef.current = io.default('http://localhost:5001', {
+        socketRef.current = io.default(getBackendBase(), {
           transports: ['websocket', 'polling'],
           reconnection: true,
           reconnectionAttempts: 5,
@@ -450,6 +460,7 @@ const App = () => {
     "Review portfolio with risk analysis",
     "workflow: complete_investment_pipeline",
     "workflow: portfolio_review",
+    "workflow: stake_by_timeframe_returns",
     "Execute stake list command"
   ];
 
@@ -457,8 +468,11 @@ const App = () => {
     { id: 'dashboard', label: 'Portfolio Dashboard', icon: <PieChart className="w-5 h-5" />, color: 'blue' },
     { id: 'returns', label: 'Returns Summary', icon: <TrendingUp className="w-5 h-5" />, color: 'teal' },
     { id: 'workflows', label: 'Workflow Manager', icon: <PlayCircle className="w-5 h-5" />, color: 'green' },
+    { id: 'automation', label: 'Strategy Automation', icon: <Zap className="w-5 h-5" />, color: 'orange' },
     { id: 'progress', label: 'Real-time Progress', icon: <Activity className="w-5 h-5" />, color: 'purple' },
     { id: 'data', label: 'Data Files', icon: <Database className="w-5 h-5" />, color: 'indigo' },
+    { id: 'docs', label: 'Docs', icon: <BarChart3 className="w-5 h-5" />, color: 'cyan' },
+    { id: 'mcp', label: 'MCP Tools', icon: <Settings className="w-5 h-5" />, color: 'rose' },
     { id: 'chat', label: 'AI Assistant', icon: <Bot className="w-5 h-5" />, color: 'orange' },
   ];
 
@@ -490,6 +504,54 @@ const App = () => {
       
       case 'workflows':
         return <WorkflowManager orchestratorApi={orchestratorApi} onWorkflowSelect={handleWorkflowSelect} />;
+
+      case 'automation': {
+        return (
+          <div className="bg-white rounded-lg shadow p-4 space-y-4">
+            <h3 className="text-lg font-semibold text-gray-900">Stake by Timeframe (Returns‑Driven)</h3>
+            <p className="text-sm text-gray-600">Backfill OHLC → rank top subnets → generate strategy → convert to staking plan.</p>
+            <AutomationForm onRun={async (params) => {
+              // Convert timeframe like "24h" to hours_from_end number
+              const tf = (params.timeframe || '24h').trim();
+              let hours_from_end = 24;
+              try {
+                if (tf.endsWith('h')) hours_from_end = parseInt(tf.slice(0, -1));
+                else if (tf.endsWith('d')) hours_from_end = parseInt(tf.slice(0, -1)) * 24;
+                else hours_from_end = parseInt(tf);
+              } catch {}
+              const netuids = (params.netuids || '')
+                .split(',')
+                .map(s => s.trim())
+                .filter(Boolean)
+                .map(n => parseInt(n))
+                .filter(n => !Number.isNaN(n));
+              const parameters = {
+                hours_from_end,
+                res: params.res || '5m',
+                netuids: netuids.length ? netuids : undefined,
+                remaining_tao: parseFloat(params.amount || '0'),
+                strategy_type: params.strategy_type || 'balanced',
+                risk_tolerance: params.risk_tolerance || 'moderate',
+                timeframe: params.timeframe || '24h',
+                top_n: parseInt(params.top_n || '5'),
+              };
+              const resp = await orchestratorApi.executeWorkflow({
+                workflow_name: 'stake_by_timeframe_returns',
+                parameters,
+                output_format: 'json',
+                enable_real_time_updates: true,
+              });
+              if (resp && resp.success && resp.workflow_id) {
+                setSelectedWorkflow({ workflow_id: resp.workflow_id, workflow_name: 'stake_by_timeframe_returns', status: 'initialized', progress_percentage: 0 });
+                setActiveTab('progress');
+                addMessage(`Started automation workflow: ${resp.workflow_id}`, 'assistant');
+              } else {
+                addMessage(`Failed to start automation: ${resp?.error || 'unknown error'}`, 'error');
+              }
+            }} />
+          </div>
+        );
+      }
       
       case 'progress':
         return (
@@ -505,6 +567,10 @@ const App = () => {
       
       case 'data':
         return <DataFolderViewer />;
+      case 'docs':
+        return <DocsViewer />;
+      case 'mcp':
+        return <MCPToolsPanel orchestratorApi={orchestratorApi} />;
       
       case 'chat':
         return (
@@ -669,7 +735,7 @@ const App = () => {
 
           {/* External Returns Explorer Link */}
           <a
-            href={`${window.location.origin.replace(':3000', ':5001')}/returns`}
+            href={buildBackendUrl('/returns')}
             target="_blank"
             rel="noreferrer"
             className={`w-full flex items-center space-x-3 px-3 py-3 rounded-lg border transition-all text-gray-600 hover:bg-teal-50 hover:text-teal-700`}
@@ -726,7 +792,7 @@ const App = () => {
 
               {/* Open Returns Explorer (Backend) */}
               <a
-                href={`${window.location.origin.replace(':3000', ':5001')}/returns`}
+                href={buildBackendUrl('/returns')}
                 target="_blank"
                 rel="noreferrer"
                 className="px-3 py-1 rounded-lg bg-teal-600 text-white hover:bg-teal-700 text-sm"
@@ -754,8 +820,28 @@ const App = () => {
                 systemInfo={orchestratorStatus} 
               />
 
+              {/* Alerts Watchlist */}
+              <AlertsWatchlistCard />
+
+              {/* Alert Settings */}
+              <AlertsSettingsCard />
+
+              {/* Minute Spike Collector */}
+              <MinuteSpikeCard />
+
+              {/* Scrape TaoStats */}
+              <TaoStatsCard />
+
               {/* Returns Summary */}
               <ReturnsSummaryCard orchestratorApi={orchestratorApi} />
+
+              {/* Stake */}
+              <StakeCard />
+
+              {/* Multi‑Stake */}
+              <MultiStakeCard />
+              {/* Stake */}
+              <StakeCard />
               
 
               {/* Quick File Picker */}
@@ -843,6 +929,75 @@ const App = () => {
             </div>
           </div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+// Lightweight inline form component for automation to avoid new files
+function AutomationForm({ onRun }) {
+  const [amount, setAmount] = React.useState('1.4');
+  const [timeframe, setTimeframe] = React.useState('24h');
+  const [res, setRes] = React.useState('5m');
+  const [topN, setTopN] = React.useState('5');
+  const [netuids, setNetuids] = React.useState('');
+  const [strategyType, setStrategyType] = React.useState('balanced');
+  const [riskTolerance, setRiskTolerance] = React.useState('moderate');
+  const [running, setRunning] = React.useState(false);
+
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+        <div>
+          <label className="text-xs text-gray-600">Amount (TAO)</label>
+          <input className="w-full border rounded px-2 py-1" value={amount} onChange={(e)=>setAmount(e.target.value)} />
+        </div>
+        <div>
+          <label className="text-xs text-gray-600">Timeframe</label>
+          <input className="w-full border rounded px-2 py-1" value={timeframe} onChange={(e)=>setTimeframe(e.target.value)} placeholder="e.g., 24h or 7d" />
+        </div>
+        <div>
+          <label className="text-xs text-gray-600">Resolution</label>
+          <select className="w-full border rounded px-2 py-1" value={res} onChange={(e)=>setRes(e.target.value)}>
+            <option>1m</option>
+            <option>5m</option>
+            <option>15m</option>
+          </select>
+        </div>
+        <div>
+          <label className="text-xs text-gray-600">Top N</label>
+          <input className="w-full border rounded px-2 py-1" value={topN} onChange={(e)=>setTopN(e.target.value)} />
+        </div>
+        <div className="md:col-span-2">
+          <label className="text-xs text-gray-600">Netuids (optional CSV)</label>
+          <input className="w-full border rounded px-2 py-1" value={netuids} onChange={(e)=>setNetuids(e.target.value)} placeholder="e.g., 18,36,62,83,93" />
+        </div>
+        <div>
+          <label className="text-xs text-gray-600">Strategy Type</label>
+          <select className="w-full border rounded px-2 py-1" value={strategyType} onChange={(e)=>setStrategyType(e.target.value)}>
+            <option>balanced</option>
+            <option>conservative</option>
+            <option>aggressive</option>
+            <option>momentum</option>
+          </select>
+        </div>
+        <div>
+          <label className="text-xs text-gray-600">Risk Tolerance</label>
+          <select className="w-full border rounded px-2 py-1" value={riskTolerance} onChange={(e)=>setRiskTolerance(e.target.value)}>
+            <option>low</option>
+            <option>moderate</option>
+            <option>high</option>
+          </select>
+        </div>
+      </div>
+      <div className="pt-2">
+        <button
+          onClick={async ()=>{ if (running) return; setRunning(true); try { await onRun({ amount, timeframe, res, top_n: topN, netuids, strategy_type: strategyType, risk_tolerance: riskTolerance }); } finally { setRunning(false); } }}
+          className={`px-4 py-2 rounded text-white ${running ? 'bg-gray-400' : 'bg-blue-600 hover:bg-blue-700'}`}
+          disabled={running}
+        >
+          {running ? 'Running…' : 'Run Automation'}
+        </button>
       </div>
     </div>
   );

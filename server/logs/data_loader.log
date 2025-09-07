@@ -1,0 +1,2 @@
+2025-09-06 16:28:42,226 - data_loader - INFO - Data Loader Agent calling tool: ohlc_backfill_tool with args: {'hours_from_end': 1, 'max_subnet_id': None, 'merge': True, 'merge_to_db': False, 'netuids': [], 'parallelism': 0, 'res': '1m', 'snapshot': False}
+2025-09-06 16:52:22,322 - data_loader - INFO - Data Loader Agent calling tool: list_files_by_type with args: {'file_type': 'strategies', 'limit': '10'}

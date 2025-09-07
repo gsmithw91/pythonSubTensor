@@ -22,6 +22,8 @@ const WorkflowManager = ({ orchestratorApi, onWorkflowSelect }) => {
   const [workflowParams, setWorkflowParams] = useState({});
   const [expandedWorkflow, setExpandedWorkflow] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [docsListing, setDocsListing] = useState(null);
+  const [docsSelected, setDocsSelected] = useState({});
 
   // Available workflow templates
   const workflowTemplates = {
@@ -81,12 +83,71 @@ const WorkflowManager = ({ orchestratorApi, onWorkflowSelect }) => {
         },
         lookback_period: { type: 'number', label: 'Lookback Period (days)', default: 30 }
       }
+    },
+    'mcp_chain_with_knowledge': {
+      name: 'MCP Chain + Knowledge',
+      description: 'Inject knowledge context, run one MCP tool (deterministic), then generate a returns-based strategy',
+      icon: <Settings className="w-4 h-4" />,
+      color: 'rose',
+      params: {
+        query: { type: 'text', label: 'Knowledge Query', default: 'subnet alpha/TAO relationships' },
+        mcp_tool_name: { type: 'text', label: 'MCP Tool Name', default: '' },
+        mcp_arguments_json: { type: 'text', label: 'MCP Arguments (JSON)', default: '{}' },
+        investment_amount: { type: 'number', label: 'Investment Amount (TAO)', default: 1.0 },
+        risk_tolerance: { type: 'select', label: 'Risk Tolerance', options: ['low','moderate','high'], default: 'moderate' },
+        target_timeframe: { type: 'select', label: 'Target Timeframe', options: ['24h','7d','30d'], default: '24h' },
+        top_n: { type: 'number', label: 'Top N Subnets', default: 5 }
+      }
+    },
+    'mcp_pandas_inline_demo': {
+      name: 'MCP Pandas Inline Demo',
+      description: 'Run a simple pandas_inline pipeline deterministically via MCP',
+      icon: <Settings className="w-4 h-4" />,
+      color: 'rose',
+      params: {
+        mcp_tool_name: { type: 'text', label: 'MCP Tool Name', default: 'pandas_inline' },
+        mcp_arguments_json: { type: 'text', label: 'MCP Arguments (JSON)', default: '{"data": [[1,2],[3,4],[5,6]], "columns": ["a","b"], "pipeline": [{"method":"head","kwargs":{"n":2}}]}' }
+      }
+    },
+    'strategy_with_knowledge': {
+      name: 'Strategy With Knowledge',
+      description: 'Fetch knowledge context, then generate a returns-driven strategy with citations',
+      icon: <Settings className="w-4 h-4" />,
+      color: 'cyan',
+      params: {
+        query: { type: 'text', label: 'Knowledge Query', default: 'position sizing best practices for TAO subnets' },
+        investment_amount: { type: 'number', label: 'Investment Amount (TAO)', default: 1.0 },
+        risk_tolerance: { type: 'select', label: 'Risk Tolerance', options: ['low','moderate','high'], default: 'moderate' },
+        target_timeframe: { type: 'select', label: 'Target Timeframe', options: ['24h','7d','30d'], default: '24h' },
+        top_n: { type: 'number', label: 'Top N Subnets', default: 5 }
+      }
     }
   };
 
   useEffect(() => {
     loadActiveWorkflows();
   }, []);
+
+  // Load docs list when a knowledge-enabled template is selected
+  useEffect(() => {
+    const fetchDocs = async () => {
+      try {
+        const resp = await fetch('/api/docs/knowledge/list');
+        const data = await resp.json();
+        if (data && data.success) {
+          setDocsListing(data);
+          const initial = {};
+          (data.documents || []).forEach(d => { initial[d.doc_id] = false; });
+          setDocsSelected(prev => ({ ...initial, ...prev }));
+        }
+      } catch (e) {
+        console.warn('Failed to fetch docs listing:', e);
+      }
+    };
+    if (selectedTemplate === 'strategy_with_knowledge' || selectedTemplate === 'mcp_chain_with_knowledge') {
+      fetchDocs();
+    }
+  }, [selectedTemplate]);
 
   const loadActiveWorkflows = async () => {
     try {
@@ -112,6 +173,12 @@ const WorkflowManager = ({ orchestratorApi, onWorkflowSelect }) => {
       Object.keys(template.params).forEach(key => {
         params[key] = workflowParams[key] || template.params[key].default;
       });
+
+      // Add selected document IDs for knowledge workflows
+      if (selectedTemplate === 'strategy_with_knowledge' || selectedTemplate === 'mcp_chain_with_knowledge') {
+        const ids = Object.keys(docsSelected || {}).filter(k => docsSelected[k]);
+        if (ids.length > 0) params['doc_ids'] = ids;
+      }
 
       const response = await orchestratorApi.createWorkflow({
         workflow_name: selectedTemplate,
@@ -246,6 +313,23 @@ const WorkflowManager = ({ orchestratorApi, onWorkflowSelect }) => {
                   )}
                 </div>
               ))}
+              {selectedTemplate === 'strategy_with_knowledge' && (
+                <div className="md:col-span-2">
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Documents</label>
+                  {docsListing && docsListing.documents && docsListing.documents.length > 0 ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2 p-3 border rounded">
+                      {docsListing.documents.map(d => (
+                        <label key={d.doc_id} className="flex items-center gap-2 text-sm text-gray-700">
+                          <input type="checkbox" checked={!!docsSelected[d.doc_id]} onChange={(e)=>setDocsSelected(prev=>({ ...prev, [d.doc_id]: e.target.checked }))} />
+                          <span>{d.doc_name} <span className="text-gray-400">({d.entries} entries)</span></span>
+                        </label>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-sm text-gray-500">No documents found. Build index in the Docs tab first.</div>
+                  )}
+                </div>
+              )}
             </div>
             <div className="flex justify-end mt-4">
               <button

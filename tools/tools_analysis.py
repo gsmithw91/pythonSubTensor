@@ -57,16 +57,19 @@ def load_csv_data(
     file_path: str,
     date_columns: List[str] = ["timestamp", "date", "created_at"],
     index_column: Optional[str] = None,
+    date_range_filter: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
-    """Load a CSV with automatic parsing and optional indexing.
+    """Load a CSV with automatic parsing, optional indexing, and time-range filtering.
 
     Args:
         file_path: Full path to CSV (e.g., 'data/analysis_ready/combined_subnets.csv' or 'data/combined/subnets_82_94.csv').
         date_columns: Columns to try parsing as dates.
         index_column: Column name to set as index, if desired.
+        date_range_filter: Optional dict with 'start_date' and 'end_date' in YYYY-MM-DD format for time-range analysis.
 
     Tip:
         Use discover_available_files() or the Data Loader agent to find file paths (prefer files under 'data/analysis_ready').
+        For time-range analysis, use date_range_filter={'start_date': '2024-08-01', 'end_date': '2024-09-01'}
     """
     start_time = time.time()
     analysis_logger.info(f"Starting CSV load: {file_path}")
@@ -93,6 +96,21 @@ def load_csv_data(
                 analysis_logger.info(f"Parsing date column: {col}")
                 df[col] = pd.to_datetime(df[col], errors='coerce')
                 date_cols_parsed.append(col)
+        
+        # Apply date range filter if specified
+        if date_range_filter and date_cols_parsed:
+            start_date = date_range_filter.get('start_date')
+            end_date = date_range_filter.get('end_date')
+            
+            if start_date and end_date:
+                analysis_logger.info(f"Applying date range filter: {start_date} to {end_date}")
+                date_col = date_cols_parsed[0]  # Use first parsed date column
+                
+                mask = (df[date_col] >= pd.to_datetime(start_date)) & (df[date_col] <= pd.to_datetime(end_date))
+                original_rows = len(df)
+                df = df[mask]
+                filtered_rows = len(df)
+                analysis_logger.info(f"Date filter applied: {original_rows} -> {filtered_rows} rows ({filtered_rows/original_rows*100:.1f}%)")
         
         # Set index if specified
         if index_column and index_column in df.columns:

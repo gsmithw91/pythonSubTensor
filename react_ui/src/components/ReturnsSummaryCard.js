@@ -117,7 +117,7 @@ export default function ReturnsSummaryCard({ orchestratorApi }) {
       <div className="mt-3 text-right">
         <a
           className="text-xs text-blue-600 hover:underline"
-          href={`/returns`}
+          href={require('../utils/backendBase').buildBackendUrl('/returns')}
           target="_blank" rel="noreferrer"
         >
           Open returns explorer

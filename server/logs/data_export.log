@@ -1,0 +1,153 @@
+2025-09-06 14:53:47 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 14:53:48 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 14:53:50 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 14:53:53 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 14:55:02 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 14:55:04 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 14:55:06 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 14:55:08 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:10:12,856 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:10:14,316 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:10:16,174 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:10:19,213 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:11:02,582 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:11:03,985 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:11:06,156 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:11:08,969 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:11:52,006 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:11:53,102 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:12:07,587 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:12:09,033 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:12:11,030 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:12:14,140 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:12:33,893 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:12:35,396 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:12:37,398 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:12:40,419 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:13:51,964 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:13:52,862 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 15:14:15,807 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:14:16,785 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 15:15:47,439 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:15:48,345 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 15:16:27,694 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:16:28,565 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 15:16:33,350 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:16:34,281 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 15:18:51,767 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:18:52,614 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 15:22:48,889 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:22:50,030 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 15:22:55,084 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:22:55,953 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 15:25:47,125 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:25:47,976 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 15:32:05,372 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:32:06,243 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 15:32:11,378 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:32:12,234 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 15:32:22,008 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:32:22,848 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 15:32:24,977 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:32:28,153 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:32:29,088 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 15:33:04,431 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:33:05,391 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 15:33:10,535 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:33:11,417 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 15:33:28,798 - data_export - INFO - Subnet Data Agent processing request
+2025-09-06 15:33:32,830 - data_export - INFO - Subnet Data Agent calling tool: save_subnets_live_snapshot
+2025-09-06 15:33:32,830 - data_export - INFO - Subnet operation: save_subnets_live_snapshot for netuid=unknown, file=subnets_live_snapshot_20240903_1404.csv
+2025-09-06 15:33:32,831 - data_export - INFO - Starting write_subnets_live_snapshot() - saving to subnets_live_snapshot_20240903_1404.csv
+2025-09-06 15:33:32,831 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:33:33,627 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 15:33:33,630 - data_export - INFO - Subnet Data Agent processing request
+2025-09-06 15:33:53,826 - data_export - INFO - Subnet Data Agent processing request
+2025-09-06 15:48:10,381 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:48:11,327 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 15:50:30,557 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:50:31,411 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 15:50:36,367 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:50:37,246 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 15:54:25,975 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:54:26,710 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 15:54:32,235 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:54:33,086 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 15:55:17,773 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:55:18,680 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 15:55:23,270 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 15:55:24,188 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 16:00:50,256 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 16:00:51,362 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 16:00:56,281 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 16:00:57,395 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 16:02:04,682 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 16:02:05,826 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 16:02:10,701 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 16:02:11,512 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 16:02:56,331 - data_export - INFO - Subnet Data Agent processing request
+2025-09-06 16:03:05,167 - data_export - INFO - Subnet Data Agent calling tool: save_multi_subnet_pool_history_csv
+2025-09-06 16:03:05,167 - data_export - INFO - Subnet operation: save_multi_subnet_pool_history_csv for netuid=unknown, file=unknown
+2025-09-06 16:03:05,168 - data_export - INFO - Subnet Data Agent processing request
+2025-09-06 16:05:36,318 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 16:05:37,046 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 16:05:43,264 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 16:05:44,055 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 16:20:41,842 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 16:20:42,783 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 16:25:24,092 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 16:25:24,921 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 16:25:29,879 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 16:25:30,818 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 16:40:29,848 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 16:40:30,407 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 16:46:22,238 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 16:46:23,370 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 16:46:28,364 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 16:46:29,262 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 17:01:28,121 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 17:01:29,031 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 17:16:28,348 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 17:16:29,267 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 17:31:28,558 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 17:31:29,518 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 20:06:46,841 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 20:06:47,973 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 20:06:54,170 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 20:06:55,128 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 20:21:52,605 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 20:21:53,648 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 20:35:34,430 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 20:35:35,605 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 20:35:40,373 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 20:35:41,295 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 20:50:40,931 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 20:50:42,212 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 21:05:41,571 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 21:05:42,443 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 21:23:53,380 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 21:23:54,360 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 21:23:59,438 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 21:24:00,323 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 21:26:19,741 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 21:26:20,665 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 21:26:25,555 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 21:26:26,517 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 21:41:24,149 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 21:41:25,109 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 21:41:29,981 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 21:41:30,931 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 21:56:29,854 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 21:56:30,761 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 22:10:53,390 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 22:10:54,399 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 22:10:59,361 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 22:11:00,264 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 22:23:08,490 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 22:23:09,311 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 22:23:17,879 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 22:23:18,731 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 22:38:08,590 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 22:38:09,755 - data_export - INFO - Successfully fetched 129 live subnets
+2025-09-06 22:38:14,151 - data_export - INFO - Starting fetch_subnets_live() API call
+2025-09-06 22:38:14,970 - data_export - INFO - Successfully fetched 129 live subnets

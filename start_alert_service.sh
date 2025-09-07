@@ -12,7 +12,7 @@ Usage:
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PID_FILE="$SCRIPT_DIR/.alert_service.pid"
 LOG_FILE="$SCRIPT_DIR/logs/alert_service.log"
-PYTHON_SCRIPT="$SCRIPT_DIR/services/alert_service.py"
+PYTHON_SCRIPT="$SCRIPT_DIR/services/alerts/alert_service.py"
 
 # Ensure logs and data directories exist
 mkdir -p "$SCRIPT_DIR/logs"

@@ -93,9 +93,9 @@ A modern, comprehensive React-based frontend for the Bittensor Multi-Agent Inves
 
 ### Access Points
 - **Frontend Dashboard**: http://localhost:3000
-- **Backend API**: http://localhost:5001
-- **WebSocket**: ws://localhost:5001
-- **API Status**: http://localhost:5001/api/status
+- **Backend API**: ${REACT_APP_BACKEND_BASE_URL}
+- **WebSocket**: ${REACT_APP_BACKEND_BASE_URL} (Socket.IO)
+- **API Status**: ${REACT_APP_BACKEND_BASE_URL}/api/status
 
 ## 📱 User Interface Components
 
@@ -209,14 +209,16 @@ react_ui/
 
 ### Environment Variables
 ```bash
-# Backend API
-REACT_APP_API_URL=http://localhost:5001
-REACT_APP_WS_URL=ws://localhost:5001
+# Backend base URL used by the UI (preferred)
+REACT_APP_BACKEND_BASE_URL=http://127.0.0.1:5001
 
-# Bittensor Configuration  
+# Bittensor Configuration
 BTCLI_PASSWORD=your_password
 OLLAMA_MODEL=gpt-oss:20b
 ```
+Notes:
+- The UI centralizes backend links via `src/utils/backendBase.js` (`getBackendBase`, `buildBackendUrl`).
+- If `REACT_APP_BACKEND_BASE_URL` is unset, the UI falls back to switching `:3000` → `:5001` from `window.location.origin`.
 
 ### Customization
 - **Styling**: Modify Tailwind classes in components
@@ -349,17 +351,20 @@ CMD ["npm", "start"]
 
 ### Debug Commands
 ```bash
-# Check backend status
-curl http://localhost:5001/api/status
+# With env var (recommended)
+curl "$REACT_APP_BACKEND_BASE_URL/api/status"
+
+# Example if not set
+curl http://127.0.0.1:5001/api/status
 
 # View backend logs
 tail -f web_ui/backend.log
 
-# View frontend logs  
+# View frontend logs
 tail -f react_ui/frontend.log
 
-# Test WebSocket connection
-wscat -c ws://localhost:5001
+# Test Socket.IO/WebSocket (example)
+wscat -c ws://127.0.0.1:5001
 ```
 
 ## 🎯 Future Enhancements

@@ -44,7 +44,9 @@ This allows `btcli` inside the container to use the same coldkey/hotkey as the h
 docker compose up --build
 ```
 - Frontend: http://localhost:3000
-- Backend:  http://localhost:5001
+- Backend:  ${BACKEND_BASE_URL} (e.g., http://127.0.0.1:5001)
+
+For the React UI, set `REACT_APP_BACKEND_BASE_URL` so links/buttons target the correct backend. The UI also falls back to switching `:3000` → `:5001` in development.
 
 Changes are live-reloaded via bind mounts. Stop with `Ctrl+C`.
 
@@ -52,4 +54,3 @@ Changes are live-reloaded via bind mounts. Stop with `Ctrl+C`.
 - Backend image installs `bittensor` so `btcli` is available in the container path.
 - For performance, keep sources under WSL2 filesystem rather than a mounted Windows path.
 - Never bake secrets into images. Use `.env` (not committed) or Docker secrets.
-

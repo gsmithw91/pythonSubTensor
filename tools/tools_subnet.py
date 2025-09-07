@@ -598,6 +598,64 @@ def calculate_unstake_quote(
 
 
 @_lc_tool
+@log_tool_wrapper("save_all_subnets_ohlc_data_async")
+def save_all_subnets_ohlc_data_async(
+    hours_from_end: int = 1,
+    res: str = "1m",
+    max_subnet_id: int = 128,
+    filename_prefix: str = "all_subnets",
+    batch_size: int = 20,
+    per_call_delay: float = 0.1,
+    enable_retry_logic: bool = True
+) -> Dict[str, Any]:
+    """
+    Start OHLC data collection for all subnets as a background task.
+    Returns immediately with task ID for tracking progress.
+    
+    Args:
+        hours_from_end: Number of hours of historical data to collect (default: 1)
+        res: Resolution - "1m", "5m", "15m", "1h", "1d" (default: "1m")
+        max_subnet_id: Maximum subnet ID to collect (default: 128)
+        filename_prefix: Prefix for output files (default: "all_subnets")
+        batch_size: Number of subnets to process concurrently (default: 20)
+        per_call_delay: Delay between API calls in seconds (default: 0.1)
+        enable_retry_logic: Enable intelligent retry for failed API calls (default: True)
+    
+    Returns:
+        Dict with task_id for tracking the background operation
+    """
+    from tools.background_task_manager import run_background_task
+    
+    # Start the actual collection as a background task
+    task_id = run_background_task(
+        task_function=_save_all_subnets_ohlc_data_sync,
+        task_kwargs={
+            "hours_from_end": hours_from_end,
+            "res": res,
+            "max_subnet_id": max_subnet_id,
+            "filename_prefix": filename_prefix,
+            "batch_size": batch_size,
+            "per_call_delay": per_call_delay,
+            "enable_retry_logic": enable_retry_logic
+        },
+        task_name="ohlc_data_collection",
+        task_description=f"Collecting OHLC data for {max_subnet_id} subnets ({res} resolution, {hours_from_end}h)"
+    )
+    
+    return {
+        "success": True,
+        "task_id": task_id,
+        "status": "started",
+        "message": f"OHLC data collection started in background (Task ID: {task_id}). Use /task_status {task_id} to check progress.",
+        "parameters": {
+            "subnets": max_subnet_id,
+            "resolution": res,
+            "hours": hours_from_end,
+            "batch_size": batch_size
+        }
+    }
+
+@_lc_tool
 @log_tool_wrapper("save_all_subnets_ohlc_data")
 def save_all_subnets_ohlc_data(
     hours_from_end: int = 1,
@@ -610,6 +668,7 @@ def save_all_subnets_ohlc_data(
 ) -> Dict[str, Any]:
     """
     Automatically collect OHLC data for all subnets (1-128) with configurable frequency and duration.
+    This function now starts the collection as a background task to prevent blocking.
     
     Args:
         hours_from_end: Number of hours of historical data to collect (default: 1)
@@ -621,7 +680,31 @@ def save_all_subnets_ohlc_data(
         enable_retry_logic: Enable intelligent retry for failed API calls (default: True)
     
     Returns:
-        Dict with success status, file paths, and collection statistics
+        Dict with task_id for tracking the background operation
+    """
+    # Use the async version by default to prevent blocking
+    return save_all_subnets_ohlc_data_async(
+        hours_from_end=hours_from_end,
+        res=res,
+        max_subnet_id=max_subnet_id,
+        filename_prefix=filename_prefix,
+        batch_size=batch_size,
+        per_call_delay=per_call_delay,
+        enable_retry_logic=enable_retry_logic
+    )
+
+def _save_all_subnets_ohlc_data_sync(
+    hours_from_end: int = 1,
+    res: str = "1m",
+    max_subnet_id: int = 128,
+    filename_prefix: str = "all_subnets",
+    batch_size: int = 20,
+    per_call_delay: float = 0.1,
+    enable_retry_logic: bool = True
+) -> Dict[str, Any]:
+    """
+    Synchronous version of OHLC data collection - used by background task manager.
+    This is the actual implementation that runs in the background.
     """
     try:
         import concurrent.futures

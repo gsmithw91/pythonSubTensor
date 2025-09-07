@@ -29,10 +29,25 @@ from tools.tools_strategy import (
     discover_analysis_files, get_latest_analysis_summary,
     update_strategy_params, save_strategy_as
 )
+from tools.tools_strategy_automation import (
+    select_and_execute_strategy, execute_strategy_now,
+    create_conditional_strategy_alerts, list_strategy_executions
+)
 from tools.tools_strategy_enhanced import (
     backtest_strategy,
     track_strategy_performance,
     compare_strategies
+)
+from tools.tools_risk import (
+    risk_compute_stats,
+    risk_correlation_matrix,
+    risk_dynamic_position_sizing,
+    risk_portfolio_metrics,
+    risk_stop_loss_levels,
+)
+from tools.tools_strategy_ml import (
+    ml_predict_subnet_scores,
+    ml_optimize_allocation,
 )
 from tools.tools_file_resolver import (
     resolve_file_reference, list_files_by_type, suggest_files_for_query
@@ -105,8 +120,11 @@ SYSTEM = (
     "2. **Analysis**: Use load_analysis_summary() to extract insights from 'latest analysis' or specific files\n"
     "3. **Generation**: Use generate_investment_strategy() with enhanced parameters\n"
     "4. **Backtesting**: Use backtest_strategy() for historical validation\n"
-    "5. **Comparison**: Use compare_strategies() to evaluate against alternatives\n"
-    "6. **Tracking**: Use track_strategy_performance() for ongoing monitoring\n"
+    "17. **Save Strategy Copy**: Use save_strategy_as() for creating strategy variants\n"
+    "18. **Update Parameters**: Use update_strategy_params() for strategy modifications\n"
+    "19. **Automated Execution**: Use select_and_execute_strategy() for immediate or conditional execution\n"
+    "20. **Conditional Monitoring**: Use create_conditional_strategy_alerts() for alert-based execution\n"
+    "21. **Execution Status**: Use list_strategy_executions() to monitor automated strategies\n"
     "7. **Optimization**: Iterate based on performance feedback\n"
     "\n"
     "USER-FRIENDLY FILE ACCESS:\n"
@@ -154,6 +172,15 @@ def build_strategy_agent():
         backtest_strategy,
         track_strategy_performance,
         compare_strategies,
+        # Risk engine tools
+        risk_compute_stats,
+        risk_correlation_matrix,
+        risk_dynamic_position_sizing,
+        risk_portfolio_metrics,
+        risk_stop_loss_levels,
+        # ML tools
+        ml_predict_subnet_scores,
+        ml_optimize_allocation,
         # Quick returns for rapid ranking inputs
         __import__('tools.tools_returns_quick').tools_returns_quick.quick_returns_summary,
         # Core strategy tools
@@ -167,6 +194,11 @@ def build_strategy_agent():
         load_strategy,
         list_available_strategies,
         evaluate_strategy_performance,
+        # Strategy automation tools
+        select_and_execute_strategy,
+        execute_strategy_now,
+        create_conditional_strategy_alerts,
+        list_strategy_executions,
         # File resolver tools for user-friendly references
         resolve_file_reference,
         list_files_by_type,

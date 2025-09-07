@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { orchestratorApi } from '../services/orchestratorApi';
+import orchestratorApi from '../services/orchestratorApi';
 
 export default function AlertsWatchlistCard() {
   const [tiers, setTiers] = useState({ '1m': [], '5m': [], '15m': [] });
@@ -33,6 +33,36 @@ export default function AlertsWatchlistCard() {
     await load();
   }
 
+  async function quickStakeAdd(n) {
+    const amt = prompt(`Add stake to subnet ${n} (TAO amount):`, '0.10');
+    if (!amt) return;
+    try {
+      await orchestratorApi.executeAgentCommand({
+        agent_name: 'stake_agent',
+        command: 'btcli_stake_add',
+        parameters: { netuid: parseInt(n, 10), amount: parseFloat(amt) }
+      });
+      alert('Stake add requested');
+    } catch (e) {
+      alert('Stake add failed: ' + e.message);
+    }
+  }
+
+  async function quickStakeRemove(n) {
+    const amt = prompt(`Remove stake from subnet ${n} (alpha amount):`, '0.10');
+    if (!amt) return;
+    try {
+      await orchestratorApi.executeAgentCommand({
+        agent_name: 'stake_agent',
+        command: 'btcli_stake_remove',
+        parameters: { netuid: parseInt(n, 10), amount: parseFloat(amt) }
+      });
+      alert('Stake removal requested');
+    } catch (e) {
+      alert('Stake removal failed: ' + e.message);
+    }
+  }
+
   const renderTier = (name, items) => (
     <div className="bg-white rounded-lg shadow p-4">
       <div className="flex items-center justify-between mb-2">
@@ -54,6 +84,14 @@ export default function AlertsWatchlistCard() {
                   <button onClick={() => demote(n)} className="px-2 py-0.5 text-xs bg-yellow-500 text-white rounded">Demote</button>
                 )}
                 <button onClick={() => removeN(n)} className="px-2 py-0.5 text-xs bg-gray-500 text-white rounded">Remove</button>
+                <button onClick={() => quickStakeAdd(n)} className="px-2 py-0.5 text-xs bg-emerald-600 text-white rounded">Add</button>
+                <button onClick={() => quickStakeRemove(n)} className="px-2 py-0.5 text-xs bg-rose-600 text-white rounded">Unstake</button>
+                <a
+                  href={require('../utils/backendBase').buildBackendUrl('/returns', { scope: 'all', mode: 'all', netuids: n, timeframe: '1h', res_hint: '1m' })}
+                  className="px-2 py-0.5 text-xs bg-indigo-600 text-white rounded"
+                  target="_blank"
+                  rel="noreferrer"
+                >View</a>
               </div>
             </div>
           ))}
@@ -82,4 +120,3 @@ export default function AlertsWatchlistCard() {
     </div>
   );
 }
-
