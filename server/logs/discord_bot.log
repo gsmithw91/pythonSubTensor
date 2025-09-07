@@ -274,3 +274,76 @@ In components.0.components.0.url: Not a well formed URL.
 2025-09-06 22:30:10,825 - discord_chat - INFO - Chat response sent successfully in 14.68s
 2025-09-06 22:30:54,169 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
 2025-09-06 22:31:51,570 - discord_chat - INFO - Chat response sent successfully in 56.87s
+2025-09-06 23:07:29,650 - discord_thread - INFO - Loaded 1 sessions and 0 thread mappings
+2025-09-06 23:07:29,651 - discord_bot_enhanced - INFO - Discord bot service started
+2025-09-06 23:07:32,459 - discord_bot_enhanced - INFO - Enhanced Discord bot connected as Fapeh#0247
+2025-09-06 23:07:32,822 - discord_bot_enhanced - INFO - Synced 22 slash command(s)
+2025-09-06 23:07:50,854 - discord_thread - INFO - Loaded 1 sessions and 0 thread mappings
+2025-09-06 23:07:50,854 - discord_bot_enhanced - INFO - Discord bot service started
+2025-09-06 23:07:53,645 - discord_bot_enhanced - INFO - Enhanced Discord bot connected as Fapeh#0247
+2025-09-06 23:08:32,679 - discord_bot_enhanced - INFO - Synced 22 slash command(s)
+2025-09-06 23:09:58,374 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 23:10:06,025 - discord_chat - INFO - Chat response sent successfully in 7.28s
+2025-09-06 23:10:23,535 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 23:10:48,173 - discord_chat - INFO - Chat response sent successfully in 24.31s
+2025-09-06 23:11:02,696 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 23:11:06,080 - discord_chat - INFO - Chat response sent successfully in 2.96s
+2025-09-06 23:11:42,649 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 23:11:47,837 - discord_chat - INFO - Chat response sent successfully in 4.65s
+2025-09-06 23:12:00,562 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 23:12:26,421 - discord_chat - INFO - Chat response sent successfully in 25.46s
+2025-09-06 23:12:39,823 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 23:14:02,225 - discord_chat - INFO - Chat response sent successfully in 81.83s
+2025-09-06 23:14:44,433 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 23:16:54,403 - discord_chat - INFO - Chat response sent successfully in 129.31s
+2025-09-06 23:23:45,790 - discord_thread - INFO - Loaded 1 sessions and 0 thread mappings
+2025-09-06 23:23:45,791 - discord_bot_enhanced - INFO - Discord bot service started
+2025-09-06 23:23:48,562 - discord_bot_enhanced - INFO - Enhanced Discord bot connected as Fapeh#0247
+2025-09-06 23:23:48,791 - discord_bot_enhanced - INFO - Synced 22 slash command(s)
+2025-09-06 23:25:34,496 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 23:26:38,803 - discord_chat - INFO - Chat response sent successfully in 63.93s
+2025-09-06 23:28:32,966 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 23:29:17,011 - discord_chat - INFO - Chat response sent successfully in 43.35s
+2025-09-06 23:32:11,142 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 23:32:26,391 - discord_chat - INFO - Chat response sent successfully in 14.44s
+2025-09-06 23:33:30,457 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 23:36:15,894 - discord_chat - INFO - Chat response sent successfully in 164.88s
+2025-09-06 23:41:10,391 - discord_thread - INFO - Loaded 1 sessions and 0 thread mappings
+2025-09-06 23:41:10,392 - discord_bot_enhanced - INFO - Discord bot service started
+2025-09-06 23:41:13,068 - discord_bot_enhanced - INFO - Enhanced Discord bot connected as Fapeh#0247
+2025-09-06 23:41:13,328 - discord_bot_enhanced - INFO - Synced 22 slash command(s)
+2025-09-06 23:42:12,651 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 23:44:23,579 - discord_chat - INFO - Chat response sent successfully in 128.98s
+2025-09-06 23:50:04,034 - discord_thread - INFO - Loaded 1 sessions and 0 thread mappings
+2025-09-06 23:50:04,034 - discord_bot_enhanced - INFO - Discord bot service started
+2025-09-06 23:50:06,888 - discord_bot_enhanced - INFO - Enhanced Discord bot connected as Fapeh#0247
+2025-09-06 23:50:07,127 - discord_bot_enhanced - INFO - Synced 22 slash command(s)
+2025-09-06 23:50:20,470 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-06 23:52:18,450 - discord_chat - INFO - Chat response sent successfully in 117.57s
+2025-09-07 00:02:14,574 - discord_thread - INFO - Loaded 1 sessions and 0 thread mappings
+2025-09-07 00:02:14,574 - discord_bot_enhanced - INFO - Discord bot service started
+2025-09-07 00:02:17,375 - discord_bot_enhanced - INFO - Enhanced Discord bot connected as Fapeh#0247
+2025-09-07 00:02:17,680 - discord_bot_enhanced - INFO - Synced 22 slash command(s)
+2025-09-07 00:02:37,877 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-07 00:06:24,247 - discord_chat - INFO - Chat response sent successfully in 225.64s
+2025-09-07 00:16:45,073 - discord_thread - INFO - Loaded 1 sessions and 0 thread mappings
+2025-09-07 00:16:45,074 - discord_bot_enhanced - INFO - Discord bot service started
+2025-09-07 00:16:47,970 - discord_bot_enhanced - INFO - Enhanced Discord bot connected as Fapeh#0247
+2025-09-07 00:16:48,390 - discord_bot_enhanced - INFO - Synced 22 slash command(s)
+2025-09-07 00:17:13,477 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-07 00:19:16,010 - discord_chat - INFO - Chat response sent successfully in 121.97s
+2025-09-07 00:32:03,457 - discord_thread - INFO - Loaded 1 sessions and 0 thread mappings
+2025-09-07 00:32:03,457 - discord_bot_enhanced - INFO - Discord bot service started
+2025-09-07 00:32:06,150 - discord_bot_enhanced - INFO - Enhanced Discord bot connected as Fapeh#0247
+2025-09-07 00:32:06,398 - discord_bot_enhanced - INFO - Synced 22 slash command(s)
+2025-09-07 00:34:25,151 - discord_chat - INFO - Processing chat message in channel 1413645259463721042, session: 48fa670b-8f0e-4ca7-a37c-624342244c9b
+2025-09-07 00:36:05,406 - discord_chat - INFO - Chat response sent successfully in 99.82s
+2025-09-07 07:44:19,022 - discord_thread - INFO - Loaded 1 sessions and 0 thread mappings
+2025-09-07 07:44:19,022 - discord_bot_enhanced - INFO - Discord bot service started
+2025-09-07 07:44:21,966 - discord_bot_enhanced - INFO - Enhanced Discord bot connected as Fapeh#0247
+2025-09-07 07:44:22,174 - discord_bot_enhanced - INFO - Synced 22 slash command(s)
+2025-09-07 07:51:41,007 - discord_thread - INFO - Loaded 1 sessions and 0 thread mappings
+2025-09-07 07:51:41,008 - discord_bot_enhanced - INFO - Discord bot service started
+2025-09-07 07:51:44,443 - discord_bot_enhanced - INFO - Enhanced Discord bot connected as Fapeh#0247
+2025-09-07 07:51:44,783 - discord_bot_enhanced - INFO - Synced 22 slash command(s)
+2025-09-07 07:53:04,089 - discord_slash - INFO - Operation: /alerts_watchlist, Details: action=show, netuid=0, tier=15m, Success: True

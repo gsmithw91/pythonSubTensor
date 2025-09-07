@@ -58,20 +58,24 @@ class APIRateManager:
         self.db_path = db_path
         self.init_database()
         
-        # Rate limiting configuration
+        # Rate limiting configuration - more conservative limits
         self.rate_limits = {
-            "requests_per_minute": 60,
-            "requests_per_hour": 1000,
-            "concurrent_requests": 20
+            "requests_per_minute": 30,  # Reduced from 60 to be more conservative
+            "requests_per_hour": 500,   # Reduced from 1000 to prevent hourly limits
+            "concurrent_requests": 10   # Reduced from 20 to prevent overload
         }
         
-        # Backoff configuration
+        # Backoff configuration - more aggressive backoff
         self.backoff_config = {
-            "initial_delay": 1.0,  # seconds
-            "max_delay": 300.0,    # 5 minutes max
-            "multiplier": 2.0,
+            "initial_delay": 2.0,  # Start with 2 seconds instead of 1
+            "max_delay": 600.0,    # 10 minutes max instead of 5
+            "multiplier": 2.5,     # More aggressive exponential growth
             "jitter": True
         }
+        
+        # Track problematic subnets that consistently fail
+        self.problematic_subnets = set()
+        self.subnet_failure_counts = {}
         
         # Track current usage
         self.current_requests = {
@@ -202,6 +206,24 @@ class APIRateManager:
         conn.commit()
         conn.close()
         
+        # Track problematic subnets
+        if not success and subnet_id is not None:
+            if subnet_id not in self.subnet_failure_counts:
+                self.subnet_failure_counts[subnet_id] = 0
+            self.subnet_failure_counts[subnet_id] += 1
+            
+            # Mark as problematic if it fails repeatedly
+            if self.subnet_failure_counts[subnet_id] >= 3:
+                self.problematic_subnets.add(subnet_id)
+                logger.warning(f"Subnet {subnet_id} marked as problematic after {self.subnet_failure_counts[subnet_id]} failures")
+        elif success and subnet_id is not None:
+            # Reset failure count on success
+            if subnet_id in self.subnet_failure_counts:
+                self.subnet_failure_counts[subnet_id] = 0
+            if subnet_id in self.problematic_subnets:
+                self.problematic_subnets.remove(subnet_id)
+                logger.info(f"Subnet {subnet_id} recovered from problematic status")
+        
         # Update current usage counters
         if success:
             self.current_requests["minute"]["count"] += 1
@@ -243,6 +265,24 @@ class APIRateManager:
             delay += jitter
         
         return delay
+    
+    def get_subnet_delay(self, subnet_id: int) -> float:
+        """Get appropriate delay for a subnet based on its failure history"""
+        if subnet_id in self.problematic_subnets:
+            # Use longer delays for problematic subnets
+            failure_count = self.subnet_failure_counts.get(subnet_id, 0)
+            base_delay = min(5.0 + (failure_count * 2.0), 30.0)  # Up to 30 seconds for very problematic subnets
+            
+            # Add some jitter
+            jitter = base_delay * 0.2 * random.random()
+            return base_delay + jitter
+        else:
+            # Normal delay for healthy subnets
+            return 0.1 + (0.1 * random.random())  # 100-200ms
+    
+    def is_subnet_problematic(self, subnet_id: int) -> bool:
+        """Check if a subnet is marked as problematic"""
+        return subnet_id in self.problematic_subnets
     
     def get_retry_requests(self, limit: int = 50) -> List[Dict[str, Any]]:
         """Get failed requests ready for retry"""

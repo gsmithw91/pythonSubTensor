@@ -597,7 +597,6 @@ def calculate_unstake_quote(
         }
 
 
-@_lc_tool
 @log_tool_wrapper("save_all_subnets_ohlc_data_async")
 def save_all_subnets_ohlc_data_async(
     hours_from_end: int = 1,
@@ -655,7 +654,6 @@ def save_all_subnets_ohlc_data_async(
         }
     }
 
-@_lc_tool
 @log_tool_wrapper("save_all_subnets_ohlc_data")
 def save_all_subnets_ohlc_data(
     hours_from_end: int = 1,
@@ -744,6 +742,12 @@ def _save_all_subnets_ohlc_data_sync(
                             if not limits_status["can_proceed"]:
                                 logger.info(f"Rate limit hit for subnet {subnet_id}, waiting {limits_status['wait_time']:.1f}s")
                                 _time.sleep(limits_status["wait_time"])
+                            
+                            # Apply subnet-specific delay based on failure history
+                            subnet_delay = rate_manager.get_subnet_delay(subnet_id)
+                            if rate_manager.is_subnet_problematic(subnet_id):
+                                logger.info(f"Subnet {subnet_id} is problematic, using extended delay: {subnet_delay:.1f}s")
+                            _time.sleep(subnet_delay)
                         
                         # Make API call
                         start_call_time = _time.time()

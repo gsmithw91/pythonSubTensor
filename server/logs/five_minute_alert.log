@@ -1,0 +1,77 @@
+2025-09-06 23:07:29,720 - five_minute_alert - INFO - FiveMinuteAlertService started (interval 300s)
+2025-09-06 23:07:30,632 - five_minute_alert - INFO - 5m alert sent for 3 netuids
+2025-09-06 23:07:50,861 - five_minute_alert - INFO - FiveMinuteAlertService started (interval 300s)
+2025-09-06 23:23:45,798 - five_minute_alert - INFO - FiveMinuteAlertService started (interval 300s)
+2025-09-06 23:41:10,397 - five_minute_alert - INFO - FiveMinuteAlertService started (interval 300s)
+2025-09-06 23:50:04,042 - five_minute_alert - INFO - FiveMinuteAlertService started (interval 300s)
+2025-09-07 00:02:14,581 - five_minute_alert - INFO - FiveMinuteAlertService started (interval 300s)
+2025-09-07 00:16:45,131 - five_minute_alert - INFO - FiveMinuteAlertService started (interval 300s)
+2025-09-07 00:21:46,078 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 00:26:46,381 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 00:32:03,515 - five_minute_alert - INFO - FiveMinuteAlertService started (interval 300s)
+2025-09-07 00:32:04,685 - five_minute_alert - INFO - 5m alert sent for 2 netuids
+2025-09-07 00:37:04,698 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 00:42:04,611 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 00:47:04,798 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 00:52:04,860 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 01:07:05,009 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 01:12:05,184 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 01:22:06,257 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 01:32:05,503 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 01:37:05,522 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 01:42:05,734 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 01:47:05,705 - five_minute_alert - INFO - 5m alert sent for 2 netuids
+2025-09-07 01:57:05,864 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 02:02:05,938 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 02:12:06,159 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 02:17:06,421 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 02:32:06,696 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 02:42:06,513 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 02:47:06,633 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 02:52:06,456 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 02:57:06,792 - five_minute_alert - INFO - 5m alert sent for 2 netuids
+2025-09-07 03:02:07,737 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 03:07:06,586 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 03:17:07,252 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 03:32:07,446 - five_minute_alert - INFO - 5m alert sent for 2 netuids
+2025-09-07 03:37:07,697 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 03:42:07,782 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 03:47:07,794 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 03:57:07,870 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 04:02:07,755 - five_minute_alert - INFO - 5m alert sent for 2 netuids
+2025-09-07 04:07:08,171 - five_minute_alert - INFO - 5m alert sent for 2 netuids
+2025-09-07 04:12:07,976 - five_minute_alert - INFO - 5m alert sent for 2 netuids
+2025-09-07 04:17:08,356 - five_minute_alert - INFO - 5m alert sent for 2 netuids
+2025-09-07 04:22:08,159 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 04:27:08,465 - five_minute_alert - INFO - 5m alert sent for 2 netuids
+2025-09-07 04:32:08,302 - five_minute_alert - INFO - 5m alert sent for 2 netuids
+2025-09-07 04:37:08,527 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 04:42:08,474 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 04:47:08,945 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 05:07:08,821 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 05:12:09,001 - five_minute_alert - INFO - 5m alert sent for 2 netuids
+2025-09-07 05:17:09,068 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 05:27:08,821 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 05:32:09,390 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 05:37:09,455 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 05:42:09,380 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 05:47:09,632 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 05:57:09,654 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 06:02:09,751 - five_minute_alert - INFO - 5m alert sent for 2 netuids
+2025-09-07 06:07:10,277 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 06:17:10,219 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 06:32:10,325 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 06:37:10,444 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 06:47:10,646 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 06:52:10,638 - five_minute_alert - INFO - 5m alert sent for 2 netuids
+2025-09-07 06:57:10,648 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 07:02:10,726 - five_minute_alert - INFO - 5m alert sent for 2 netuids
+2025-09-07 07:07:10,893 - five_minute_alert - INFO - 5m alert sent for 2 netuids
+2025-09-07 07:12:11,053 - five_minute_alert - INFO - 5m alert sent for 2 netuids
+2025-09-07 07:22:11,172 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 07:32:11,264 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 07:37:11,636 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 07:42:11,474 - five_minute_alert - INFO - 5m alert sent for 1 netuids
+2025-09-07 07:44:19,087 - five_minute_alert - INFO - FiveMinuteAlertService started (interval 300s)
+2025-09-07 07:44:19,973 - five_minute_alert - INFO - 5m alert sent for 2 netuids
+2025-09-07 07:51:41,015 - five_minute_alert - INFO - FiveMinuteAlertService started (interval 300s)

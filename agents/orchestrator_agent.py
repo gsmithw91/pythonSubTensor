@@ -90,9 +90,10 @@ SYSTEM = (
     "\n"
     "🚨 CRITICAL EXECUTION RULES:\n"
     "1) Prefer delegation: call execute_agent_command() for actionable requests.\n"
-    "2) Keep responses concise; include the agent’s actual result.\n"
+    "2) Keep responses concise; include the agent's actual result.\n"
     "3) For listings, call list_available_agents() and show results.\n"
     "4) Only mention tools if the user asks.\n"
+    "5) IMPORTANT: When making tool calls, provide ONLY the tool call - no explanatory text before or after.\n"
     "\n"
     "DELEGATION PATTERNS:\n"
     "• Portfolio/staking operations → stake_agent\n"
@@ -183,10 +184,21 @@ SYSTEM = (
     "User: Show me portfolio snapshots\n"
     "Call: execute_agent_command(agent_name='data_loader_agent', command='list_files', parameters={'file_type':'portfolio_snapshots'})\n"
     "\n"
-    "RESPONSE STYLE:\n"
-    "• Be direct and helpful.\n"
-    "• Show actual agent results.\n"
-    "• Avoid internal details unless asked."
+    "## Important Response Guidelines\n"
+    "### Always Format Responses with Clear Headers\n"
+    "### Provide Structured Output with Bullet Points, Tables, or Numbered Lists\n"
+    "### Include Relevant Metrics, Timestamps, and Actionable Insights\n"
+    "\n"
+    "## CRITICAL: Tool Call Rules - STRICT COMPLIANCE REQUIRED\n"
+    "### When Making Tool Calls, Provide ONLY the Tool Call - ZERO Explanatory Text Before or After\n"
+    "### Do NOT Explain What You're Doing\n"
+    "### Do NOT Provide Reasoning or Commentary with Tool Calls\n"
+    "### Just Make the Tool Call Directly and Silently\n"
+    "### NEVER EVER Mix Explanatory Text with Tool Calls in the Same Response\n"
+    "### Either Respond with Text OR Make Tool Calls, Never Both Together\n"
+    "### When Making Multiple Tool Calls, Make Them Sequentially Without Any Explanatory Text Between Them\n"
+    "### If You Feel the Urge to Explain, Just Make the Tool Call Instead\n"
+    "### VIOLATION OF THESE RULES CAUSES SYSTEM FAILURES"
 )
 
 
@@ -228,13 +240,56 @@ def build_orchestrator_agent():
         # Ensure we have system message first, then user messages
         from langchain_core.messages import SystemMessage
         system_msg = SystemMessage(content=SYSTEM)
-        messages = [system_msg] + state["messages"]
+        
+        # Context length management - keep only recent messages to prevent overflow
+        max_messages = 10  # Keep last 10 messages to prevent context overflow
+        recent_messages = state["messages"][-max_messages:] if len(state["messages"]) > max_messages else state["messages"]
+        
+        messages = [system_msg] + recent_messages
+        
+        # Log context size for debugging
+        total_chars = sum(len(str(msg)) for msg in messages)
+        if orchestrator_logger:
+            orchestrator_logger.info(f"Context size: {total_chars} chars, {len(messages)} messages")
+        
         resp = model_with_tools.invoke(messages)
         
         # Enhanced logging with workflow context and validation
         if hasattr(resp, 'tool_calls') and resp.tool_calls:
             for tool_call in resp.tool_calls:
                 try:
+                    # Handle mixed text/JSON responses by extracting JSON from tool_call
+                    if isinstance(tool_call, str):
+                        # Enhanced JSON extraction with multiple strategies
+                        import re
+                        
+                        # Strategy 1: Look for complete JSON objects (more greedy matching)
+                        json_patterns = [
+                            r'\{[^{}]*"agent_name"[^{}]*\}',  # Match JSON with agent_name specifically
+                            r'\{(?:[^{}]|{[^{}]*})*\}',       # Match nested JSON objects
+                            r'\{.*?\}',                       # Simple JSON match
+                            r'\{.*\}'                         # Greedy match (fallback)
+                        ]
+                        
+                        parsed_json = None
+                        for pattern in json_patterns:
+                            json_matches = re.findall(pattern, tool_call, re.DOTALL)
+                            for json_match in json_matches:
+                                try:
+                                    parsed_json = json.loads(json_match)
+                                    if isinstance(parsed_json, dict) and 'agent_name' in parsed_json:
+                                        tool_call = parsed_json
+                                        break
+                                except json.JSONDecodeError:
+                                    continue
+                            if parsed_json and isinstance(parsed_json, dict) and 'agent_name' in parsed_json:
+                                break
+                        
+                        if parsed_json is None:
+                            if orchestrator_logger:
+                                orchestrator_logger.error(f"Failed to extract valid JSON from mixed response: {tool_call[:200]}...")
+                            continue
+                    
                     # Validate tool call structure
                     if not isinstance(tool_call, dict) or 'name' not in tool_call or 'args' not in tool_call:
                         if orchestrator_logger:

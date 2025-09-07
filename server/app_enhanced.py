@@ -1589,7 +1589,8 @@ def api_ohlc_backfill():
                 'batch_size': int(data.get('batch_size') or 20),
                 'enable_retry_logic': True,
             }
-            result = save_all_subnets_ohlc_data.invoke(payload) if hasattr(save_all_subnets_ohlc_data, 'invoke') else save_all_subnets_ohlc_data(**payload)
+            # Direct function call since LangChain decorator was removed
+            result = save_all_subnets_ohlc_data(**payload)
             if not result.get('success', True):
                 return jsonify({'success': False, 'error': result.get('error', 'backfill failed')}), 500
             file_paths = result.get('collection_summary', {}).get('file_paths', []) or []
@@ -1597,12 +1598,12 @@ def api_ohlc_backfill():
 
         imported_rows = 0
         if merge_to_db and file_paths:
-            merge_res = merge_csv_files_to_database(
-                csv_files=file_paths,
-                db_path=db_path,
-                table_name='subnet_ohlc_minute',
-                merge_strategy='append',
-            )
+            merge_res = merge_csv_files_to_database.invoke({
+                "csv_files": file_paths,
+                "db_path": db_path,
+                "table_name": "subnet_ohlc_minute",
+                "merge_strategy": "append"
+            })
             if not merge_res.get('success', True):
                 server_logger.warning(f"Backfill DB merge failed: {merge_res.get('error')}")
             else:

@@ -490,7 +490,10 @@ def stake_list_json(
         raise RuntimeError(err or out or f"stake list failed: {code}")
 
     try:
-        return json.loads(out)
+        # Clean the JSON output by removing embedded newlines and extra whitespace
+        # btcli sometimes outputs malformed JSON with embedded newlines
+        cleaned_out = out.replace('\n', '').replace('\r', '').strip()
+        return json.loads(cleaned_out)
     except json.JSONDecodeError as e:
         raise RuntimeError(f"Failed to parse stake list JSON: {e}")
 

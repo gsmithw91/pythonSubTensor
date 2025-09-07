@@ -43,12 +43,14 @@ class EnhancedDiscordBotService:
     
     def __init__(self, token: str = None, orchestrator=None) -> None:
         # Load configuration
+        # Always load full environment config, then override token if provided directly.
+        # This ensures admin IDs and other flags are respected even when a token is passed in.
+        import os as _os
         if token:
-            # Create minimal config if token provided directly
-            self.config = DiscordBotConfig(token=token)
-        else:
-            # Load from environment
-            self.config = DiscordBotConfig.from_environment()
+            # Ensure env-based settings (admin IDs, flags) are loaded even when token is passed directly.
+            # Inject token into env for the loader, without overriding an existing explicit env token.
+            _os.environ.setdefault("DISCORD_BOT_TOKEN", token)
+        self.config = DiscordBotConfig.from_environment()
         
         self.orchestrator = orchestrator
         
@@ -664,10 +666,3 @@ class EnhancedDiscordBotService:
 
 # Backward compatibility - create alias to original class name
 DiscordBotService = EnhancedDiscordBotService
-        @bot.tree.command(name="quick_buy", description="Stake add (buy alpha) on a subnet (admin only)")
-        async def quick_buy_slash(interaction: discord.Interaction, netuid: int, tao_amount: float = 0.25):
-            await self.stake_handler.quick_buy_command(interaction, netuid, tao_amount)
-
-        @bot.tree.command(name="quick_sell", description="Unstake (sell alpha) from a subnet (admin only)")
-        async def quick_sell_slash(interaction: discord.Interaction, netuid: int, alpha_amount: float = 1.0):
-            await self.stake_handler.quick_sell_command(interaction, netuid, alpha_amount)

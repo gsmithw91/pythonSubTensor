@@ -86,14 +86,8 @@ class OHLCMinuteService:
             "enable_retry_logic": True,
         }
         try:
-            try:
-                if hasattr(save_all_subnets_ohlc_data, "invoke"):
-                    collect = save_all_subnets_ohlc_data.invoke(params)  # type: ignore[attr-defined]
-                else:
-                    collect = save_all_subnets_ohlc_data(**params)  # type: ignore[misc]
-            except TypeError:
-                # Some tool wrappers may require positional dict argument
-                collect = save_all_subnets_ohlc_data(params)  # type: ignore[misc]
+            # Direct function call since LangChain decorator was removed
+            collect = save_all_subnets_ohlc_data(**params)  # type: ignore[misc]
             if not collect.get("success"):
                 msg = collect.get("error") or "Unknown collection error"
                 logger.error(f"Collection failed: {msg}")

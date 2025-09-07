@@ -88,3 +88,95 @@
 2025-09-06 22:23:11,676 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
 2025-09-06 22:38:09,756 - all_subnet_alert - INFO - Discovered 129 live netuids
 2025-09-06 22:38:12,133 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-06 23:07:29,658 - all_subnet_alert - INFO - AllSubnetsAlertService started with interval=900s top_n=10
+2025-09-06 23:07:30,638 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-06 23:07:33,245 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-06 23:07:50,858 - all_subnet_alert - INFO - AllSubnetsAlertService started with interval=900s top_n=10
+2025-09-06 23:07:51,962 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-06 23:07:54,391 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-06 23:22:51,793 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-06 23:22:54,361 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-06 23:23:45,795 - all_subnet_alert - INFO - AllSubnetsAlertService started with interval=900s top_n=10
+2025-09-06 23:23:46,860 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-06 23:23:49,370 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-06 23:38:46,754 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-06 23:38:49,474 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-06 23:41:10,396 - all_subnet_alert - INFO - AllSubnetsAlertService started with interval=900s top_n=10
+2025-09-06 23:41:11,419 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-06 23:41:14,268 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-06 23:50:04,039 - all_subnet_alert - INFO - AllSubnetsAlertService started with interval=900s top_n=10
+2025-09-06 23:50:05,023 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-06 23:50:08,177 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 00:02:14,578 - all_subnet_alert - INFO - AllSubnetsAlertService started with interval=900s top_n=10
+2025-09-07 00:02:15,507 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 00:02:18,562 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 00:16:45,085 - all_subnet_alert - INFO - AllSubnetsAlertService started with interval=900s top_n=10
+2025-09-07 00:16:46,039 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 00:16:49,230 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 00:31:45,982 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 00:31:49,186 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 00:32:03,468 - all_subnet_alert - INFO - AllSubnetsAlertService started with interval=900s top_n=10
+2025-09-07 00:32:04,330 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 00:32:07,648 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 00:47:04,628 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 00:47:07,827 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 01:02:04,490 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 01:02:07,907 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 01:17:04,587 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 01:17:07,989 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 01:32:04,824 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 01:32:08,297 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 01:47:04,746 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 01:47:08,000 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 02:02:04,982 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 02:02:08,402 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 02:17:04,961 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 02:17:08,363 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 02:32:05,209 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 02:32:08,608 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 02:47:05,222 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 02:47:08,802 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 03:02:05,628 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 03:02:09,220 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 03:17:05,418 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 03:17:08,868 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 03:32:05,435 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 03:32:08,980 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 03:47:05,481 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 03:47:09,174 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 04:02:05,652 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 04:02:09,335 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 04:17:05,746 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 04:17:09,418 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 04:32:05,796 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 04:32:09,516 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 04:47:06,170 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 04:47:09,912 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 05:02:05,953 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 05:02:09,825 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 05:17:06,098 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 05:17:09,962 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 05:32:06,080 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 05:32:09,898 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 05:47:07,445 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 05:47:11,336 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 06:02:06,431 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 06:02:10,301 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 06:17:06,383 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 06:17:10,193 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 06:32:06,558 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 06:32:10,423 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 06:47:06,563 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 06:47:10,444 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 07:02:06,727 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 07:02:10,622 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 07:17:06,725 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 07:17:10,683 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 07:32:06,836 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 07:32:10,768 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 07:44:19,083 - all_subnet_alert - INFO - AllSubnetsAlertService started with interval=900s top_n=10
+2025-09-07 07:44:19,957 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 07:44:24,121 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed
+2025-09-07 07:51:41,013 - all_subnet_alert - INFO - AllSubnetsAlertService started with interval=900s top_n=10
+2025-09-07 07:51:42,154 - all_subnet_alert - INFO - Discovered 129 live netuids
+2025-09-07 07:51:46,402 - all_subnet_alert - INFO - AllSubnetsAlertService sent returns summary embed

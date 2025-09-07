@@ -263,7 +263,7 @@ class GeneralHandler(BaseSlashHandler):
             
             # Check admin status
             is_admin = self.config.admin_user_ids and int(user.id) in self.config.admin_user_ids
-            is_stake_admin = self.config.stake_write_admin_user_ids and int(user.id) in self.config.stake_write_admin_user_ids
+            is_stake_admin = getattr(self.config, 'stake_write_admin_ids', None) and int(user.id) in self.config.stake_write_admin_ids
             
             permissions = []
             if is_admin:
@@ -312,7 +312,7 @@ class GeneralHandler(BaseSlashHandler):
             
             # Security settings
             admin_count = len(self.config.admin_user_ids) if self.config.admin_user_ids else 0
-            stake_admin_count = len(self.config.stake_write_admin_user_ids) if self.config.stake_write_admin_user_ids else 0
+            stake_admin_count = len(getattr(self.config, 'stake_write_admin_ids', []) or [])
             
             embed.add_field(
                 name="🔒 Security",

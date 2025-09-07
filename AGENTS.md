@@ -7,19 +7,19 @@
 - `react_ui/`: CRA dashboard and orchestration UI.
 - `config/`: Centralized env/config (`config/config.py`).
 - `tests/`: Unit/integration tests; supports repo‑root `test_*.py`.
-- `data/`, `logs/`: Inputs/outputs and runtime logs (see `logs/orchestrator.log`).
+- `data/`, `logs/`: Inputs/outputs and runtime logs (`logs/orchestrator.log`).
 
 ## Build, Test, and Development Commands
-- Backend: `./start_backend.sh` — sets up venv, installs deps, runs Flask on `:5001`.
-- Frontend: `./start_frontend.sh` — installs npm deps, runs UI on `:3000`.
-- Tests (all): `python -m unittest -v`.
-- Tests (single file): `python -m unittest tests/test_config_manager.py`.
-- Alt editable install: `python -m venv .venv && source .venv/bin/activate && pip install -e .`.
+- `./start_backend.sh`: Sets up venv, installs deps, runs Flask on `:5001`.
+- `./start_frontend.sh`: Installs npm deps, runs UI on `:3000`.
+- `python -m unittest -v`: Run all tests.
+- `python -m unittest tests/test_config_manager.py`: Run a single test file.
+- `python -m venv .venv && source .venv/bin/activate && pip install -e .`: Editable install for local dev.
 
 ## Coding Style & Naming Conventions
-- Python: PEP 8, 4‑space indent; prefer type hints where practical.
+- Python PEP 8, 4‑space indent; prefer type hints where practical.
 - Names: files/modules `lower_snake`; classes `CamelCase`; funcs/vars `snake_case`; constants `UPPER_SNAKE`.
-- Logging: module‑level loggers only (no prints); write structured messages to `logs/`.
+- Logging only: module‑level loggers; no prints. Write structured logs to `logs/`.
 - Keep changes minimal and focused; mirror existing patterns.
 
 ## Testing Guidelines

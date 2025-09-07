@@ -81,6 +81,11 @@ class MinuteSpikeCollectorService:
             return {"success": False, "error": str(e)}
 
     def _loop(self):
+        # Add startup delay to avoid race condition with Flask server
+        startup_delay = 10.0  # Wait 10 seconds for Flask server to be ready
+        logger.info(f"MinuteSpikeCollectorService waiting {startup_delay}s for server startup...")
+        time.sleep(startup_delay)
+        
         while self._running:
             t0 = time.time()
             try:
@@ -116,10 +121,10 @@ class MinuteSpikeCollectorService:
             payload = {"hours_from_end": self.hours_from_end, "res": self.resolution, "netuids": netuids}
             logger.info(f"Collecting {self.resolution} OHLC for hot netuids: {netuids}")
             try:
-                from tools.tools_orchestrator import ohlc_backfill_tool
+                from tools.tools_services_client import ohlc_backfill_tool
                 res = ohlc_backfill_tool.invoke(payload) if hasattr(ohlc_backfill_tool, 'invoke') else ohlc_backfill_tool(**payload)
             except TypeError:
-                from tools.tools_orchestrator import ohlc_backfill_tool
+                from tools.tools_services_client import ohlc_backfill_tool
                 res = ohlc_backfill_tool(payload)
             ok = bool(res.get("success")) if isinstance(res, dict) else False
             self.stats["last_cycle"] = datetime.now().isoformat()

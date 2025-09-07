@@ -430,3 +430,204 @@ Canyou tell me what is inside?...
 2025-09-06 22:37:25,358 - server - INFO - Fetching latest portfolio snapshot
 2025-09-06 22:37:25,358 - server - INFO - Found 0 portfolio snapshots
 2025-09-06 22:37:25,358 - server - WARNING - No portfolio snapshots found
+2025-09-06 23:07:29,633 - server - INFO - ✅ Enhanced orchestrator agent initialized successfully
+2025-09-06 23:07:29,633 - server - INFO - Orchestrator initialization result: True
+2025-09-06 23:07:29,650 - server - INFO - Enhanced server starting up...
+2025-09-06 23:07:29,650 - server - INFO - Enhanced Bittensor server starting
+2025-09-06 23:07:29,650 - server - INFO - Starting Discord bot service with token: MTM3MDg4Nj...
+2025-09-06 23:07:29,651 - server - INFO - ✅ DiscordBotService started successfully
+2025-09-06 23:07:29,651 - server - INFO - OHLCMinuteService started successfully
+2025-09-06 23:07:29,655 - server - INFO - MinuteSpikeCollectorService started successfully
+2025-09-06 23:07:29,655 - server - INFO - PriceAlertService config: interval=900s min_change_pct=0.0 channel_id=1366996788493418617
+2025-09-06 23:07:29,656 - server - INFO - PriceAlertService started successfully
+2025-09-06 23:07:29,657 - server - INFO - AllSubnetsAlertService config: interval=900s top_n=10 channel_id=1366996788493418617
+2025-09-06 23:07:29,659 - server - INFO - AllSubnetsAlertService started successfully
+2025-09-06 23:07:29,718 - server - INFO - FiveMinuteAlertService config: interval=300s channel_id=1366996788493418617
+2025-09-06 23:07:29,720 - server - INFO - FiveMinuteAlertService started successfully
+2025-09-06 23:07:29,720 - server - INFO - PortfolioRiskAlertService config: interval=900s exposure_cap=60.0% var_cap=0.5 max_weight_cap=0.5
+2025-09-06 23:07:29,728 - server - INFO - PortfolioRiskAlertService started successfully
+2025-09-06 23:07:50,836 - server - INFO - ✅ Enhanced orchestrator agent initialized successfully
+2025-09-06 23:07:50,836 - server - INFO - Orchestrator initialization result: True
+2025-09-06 23:07:50,853 - server - INFO - Enhanced server starting up...
+2025-09-06 23:07:50,853 - server - INFO - Enhanced Bittensor server starting
+2025-09-06 23:07:50,853 - server - INFO - Starting Discord bot service with token: MTM3MDg4Nj...
+2025-09-06 23:07:50,854 - server - INFO - ✅ DiscordBotService started successfully
+2025-09-06 23:07:50,854 - server - INFO - OHLCMinuteService started successfully
+2025-09-06 23:07:50,857 - server - INFO - MinuteSpikeCollectorService started successfully
+2025-09-06 23:07:50,858 - server - INFO - PriceAlertService config: interval=900s min_change_pct=0.0 channel_id=1366996788493418617
+2025-09-06 23:07:50,858 - server - INFO - PriceAlertService started successfully
+2025-09-06 23:07:50,858 - server - INFO - AllSubnetsAlertService config: interval=900s top_n=10 channel_id=1366996788493418617
+2025-09-06 23:07:50,858 - server - INFO - AllSubnetsAlertService started successfully
+2025-09-06 23:07:50,860 - server - INFO - FiveMinuteAlertService config: interval=300s channel_id=1366996788493418617
+2025-09-06 23:07:50,861 - server - INFO - FiveMinuteAlertService started successfully
+2025-09-06 23:07:50,861 - server - INFO - PortfolioRiskAlertService config: interval=900s exposure_cap=60.0% var_cap=0.5 max_weight_cap=0.5
+2025-09-06 23:07:50,861 - server - INFO - PortfolioRiskAlertService started successfully
+2025-09-06 23:09:58,376 - server - INFO - Processing chat message from session 48fa670b-8f0e-4ca7-a37c-624342244c9b: Can you help me buy some subnet 83...
+2025-09-06 23:10:05,650 - server - INFO - Chat response generated successfully in 7.27s
+2025-09-06 23:10:23,537 - server - INFO - Processing chat message from session 48fa670b-8f0e-4ca7-a37c-624342244c9b: Can you spend 0.2 TAO on subnet 83...
+2025-09-06 23:10:47,842 - server - INFO - Chat response generated successfully in 24.30s
+2025-09-06 23:11:02,697 - server - INFO - Processing chat message from session 48fa670b-8f0e-4ca7-a37c-624342244c9b: Can you also help me determine where i should stake the of my remaining TAO?...
+2025-09-06 23:11:05,654 - server - INFO - Chat response generated successfully in 2.96s
+2025-09-06 23:11:42,651 - server - INFO - Processing chat message from session 48fa670b-8f0e-4ca7-a37c-624342244c9b: Before we do that can we sell hat of my stake in Bitcast?...
+2025-09-06 23:11:47,297 - server - INFO - Chat response generated successfully in 4.64s
+2025-09-06 23:12:00,564 - server - INFO - Processing chat message from session 48fa670b-8f0e-4ca7-a37c-624342244c9b: Can you look up my currenet wallet stakes...
+2025-09-06 23:12:26,022 - server - INFO - Chat response generated successfully in 25.46s
+2025-09-06 23:12:39,824 - server - INFO - Processing chat message from session 48fa670b-8f0e-4ca7-a37c-624342244c9b: Can  you unstake all from Bitcase subnet 93?...
+2025-09-06 23:14:01,648 - server - INFO - Chat response generated successfully in 81.82s
+2025-09-06 23:14:44,434 - server - INFO - Processing chat message from session 48fa670b-8f0e-4ca7-a37c-624342244c9b: Can you help me find new subnets to stake to ? You could pull the OHLC for the last hour and look fo...
+2025-09-06 23:14:57,060 - server - ERROR - Error in OHLC backfill endpoint: BaseTool.__call__() got an unexpected keyword argument 'hours_from_end'
+2025-09-06 23:15:14,312 - server - ERROR - Error triggering OHLCMinuteService: BaseTool.__call__() got an unexpected keyword argument 'hours_from_end'
+2025-09-06 23:15:30,206 - server - ERROR - Error in OHLC backfill endpoint: BaseTool.__call__() got an unexpected keyword argument 'hours_from_end'
+2025-09-06 23:16:01,906 - server - ERROR - Error triggering OHLCMinuteService: BaseTool.__call__() got an unexpected keyword argument 'hours_from_end'
+2025-09-06 23:16:16,523 - server - ERROR - Error in OHLC backfill endpoint: BaseTool.__call__() got an unexpected keyword argument 'hours_from_end'
+2025-09-06 23:16:35,447 - server - ERROR - Error in OHLC backfill endpoint: BaseTool.__call__() got an unexpected keyword argument 'hours_from_end'
+2025-09-06 23:16:53,743 - server - INFO - Chat response generated successfully in 129.31s
+2025-09-06 23:23:45,773 - server - INFO - ✅ Enhanced orchestrator agent initialized successfully
+2025-09-06 23:23:45,774 - server - INFO - Orchestrator initialization result: True
+2025-09-06 23:23:45,790 - server - INFO - Enhanced server starting up...
+2025-09-06 23:23:45,790 - server - INFO - Enhanced Bittensor server starting
+2025-09-06 23:23:45,790 - server - INFO - Starting Discord bot service with token: MTM3MDg4Nj...
+2025-09-06 23:23:45,791 - server - INFO - ✅ DiscordBotService started successfully
+2025-09-06 23:23:45,791 - server - INFO - OHLCMinuteService started successfully
+2025-09-06 23:23:45,794 - server - INFO - MinuteSpikeCollectorService started successfully
+2025-09-06 23:23:45,794 - server - INFO - PriceAlertService config: interval=900s min_change_pct=0.0 channel_id=1366996788493418617
+2025-09-06 23:23:45,795 - server - INFO - PriceAlertService started successfully
+2025-09-06 23:23:45,795 - server - INFO - AllSubnetsAlertService config: interval=900s top_n=10 channel_id=1366996788493418617
+2025-09-06 23:23:45,796 - server - INFO - AllSubnetsAlertService started successfully
+2025-09-06 23:23:45,798 - server - INFO - FiveMinuteAlertService config: interval=300s channel_id=1366996788493418617
+2025-09-06 23:23:45,798 - server - INFO - FiveMinuteAlertService started successfully
+2025-09-06 23:23:45,798 - server - INFO - PortfolioRiskAlertService config: interval=900s exposure_cap=60.0% var_cap=0.5 max_weight_cap=0.5
+2025-09-06 23:23:45,799 - server - INFO - PortfolioRiskAlertService started successfully
+2025-09-06 23:25:34,497 - server - INFO - Processing chat message from session 48fa670b-8f0e-4ca7-a37c-624342244c9b: Can you help me find new subnets to stake to ? You could pull the OHLC for the last hour and look fo...
+2025-09-06 23:26:38,426 - server - INFO - Chat response generated successfully in 63.93s
+2025-09-06 23:28:32,968 - server - INFO - Processing chat message from session 48fa670b-8f0e-4ca7-a37c-624342244c9b: Check my wallet balance, current stakes and give  get lastest hours ohlc data so that i can make dec...
+2025-09-06 23:29:16,320 - server - INFO - Chat response generated successfully in 43.35s
+2025-09-06 23:32:11,143 - server - INFO - Processing chat message from session 48fa670b-8f0e-4ca7-a37c-624342244c9b: Can you combine the OHLC for the most recent reqeust for all subnets and help me make a determinatio...
+2025-09-06 23:32:25,578 - server - INFO - Chat response generated successfully in 14.43s
+2025-09-06 23:33:30,459 - server - INFO - Processing chat message from session 48fa670b-8f0e-4ca7-a37c-624342244c9b: I want to use subnets 1-128 to get the OHLC data and i want to look over the past hour. I would like...
+2025-09-06 23:36:15,335 - server - ERROR - JSON parsing error in orchestrator: error parsing tool call: raw='We need to test a strategy that would have made money over that hour. We have data for subnets 1-128, but we only fetched 1-64 in two calls. We need to fetch 65-128. Also need to run strategy test. We should use strategy_agent to backtest. Likely command: 'backtest_strategy' or similar. We need to load strategy? The user wants to test a strategy that would have made money over that hour. We can use a simple strategy like "mean reversion" or "trend following". But we need to specify. Maybe we can use strategy_agent's 'backtest' command with parameters: strategy_type, data_path, timeframe. We need to provide data path: maybe data/subnetOHLC/... We have 128 files. We can combine them? But strategy_agent might handle multiple subnets. Let's assume we can run backtest on each subnet individually and aggregate. Use 'backtest_strategy' with netuids list and timeframe. We need to fetch remaining data first. Then run backtest. Let's fetch 65-128.{"agent_name":"data_loader_agent","command":"ohlc_backfill_tool","parameters":{"hours_from_end":1,"netuids":[65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128],"res":"1m"},"timeout":300}', err=invalid character 'W' looking for beginning of value (status code: -1)
+2025-09-06 23:41:10,374 - server - INFO - ✅ Enhanced orchestrator agent initialized successfully
+2025-09-06 23:41:10,374 - server - INFO - Orchestrator initialization result: True
+2025-09-06 23:41:10,391 - server - INFO - Enhanced server starting up...
+2025-09-06 23:41:10,391 - server - INFO - Enhanced Bittensor server starting
+2025-09-06 23:41:10,391 - server - INFO - Starting Discord bot service with token: MTM3MDg4Nj...
+2025-09-06 23:41:10,392 - server - INFO - ✅ DiscordBotService started successfully
+2025-09-06 23:41:10,394 - server - INFO - OHLCMinuteService started successfully
+2025-09-06 23:41:10,395 - server - INFO - MinuteSpikeCollectorService started successfully
+2025-09-06 23:41:10,395 - server - INFO - PriceAlertService config: interval=900s min_change_pct=0.0 channel_id=1366996788493418617
+2025-09-06 23:41:10,395 - server - INFO - PriceAlertService started successfully
+2025-09-06 23:41:10,395 - server - INFO - AllSubnetsAlertService config: interval=900s top_n=10 channel_id=1366996788493418617
+2025-09-06 23:41:10,396 - server - INFO - AllSubnetsAlertService started successfully
+2025-09-06 23:41:10,397 - server - INFO - FiveMinuteAlertService config: interval=300s channel_id=1366996788493418617
+2025-09-06 23:41:10,398 - server - INFO - FiveMinuteAlertService started successfully
+2025-09-06 23:41:10,399 - server - INFO - PortfolioRiskAlertService config: interval=900s exposure_cap=60.0% var_cap=0.5 max_weight_cap=0.5
+2025-09-06 23:41:10,399 - server - INFO - PortfolioRiskAlertService started successfully
+2025-09-06 23:42:12,653 - server - INFO - Processing chat message from session 48fa670b-8f0e-4ca7-a37c-624342244c9b: I want to use subnets 1-128 to get the OHLC data and i want to look over the past hour. I would like...
+2025-09-06 23:44:21,632 - server - INFO - Chat response generated successfully in 128.98s
+2025-09-06 23:50:04,017 - server - INFO - ✅ Enhanced orchestrator agent initialized successfully
+2025-09-06 23:50:04,017 - server - INFO - Orchestrator initialization result: True
+2025-09-06 23:50:04,034 - server - INFO - Enhanced server starting up...
+2025-09-06 23:50:04,034 - server - INFO - Enhanced Bittensor server starting
+2025-09-06 23:50:04,034 - server - INFO - Starting Discord bot service with token: MTM3MDg4Nj...
+2025-09-06 23:50:04,034 - server - INFO - ✅ DiscordBotService started successfully
+2025-09-06 23:50:04,035 - server - INFO - OHLCMinuteService started successfully
+2025-09-06 23:50:04,038 - server - INFO - MinuteSpikeCollectorService started successfully
+2025-09-06 23:50:04,038 - server - INFO - PriceAlertService config: interval=900s min_change_pct=0.0 channel_id=1366996788493418617
+2025-09-06 23:50:04,038 - server - INFO - PriceAlertService started successfully
+2025-09-06 23:50:04,039 - server - INFO - AllSubnetsAlertService config: interval=900s top_n=10 channel_id=1366996788493418617
+2025-09-06 23:50:04,039 - server - INFO - AllSubnetsAlertService started successfully
+2025-09-06 23:50:04,040 - server - INFO - FiveMinuteAlertService config: interval=300s channel_id=1366996788493418617
+2025-09-06 23:50:04,042 - server - INFO - FiveMinuteAlertService started successfully
+2025-09-06 23:50:04,042 - server - INFO - PortfolioRiskAlertService config: interval=900s exposure_cap=60.0% var_cap=0.5 max_weight_cap=0.5
+2025-09-06 23:50:04,043 - server - INFO - PortfolioRiskAlertService started successfully
+2025-09-06 23:50:20,471 - server - INFO - Processing chat message from session 48fa670b-8f0e-4ca7-a37c-624342244c9b: I want to use subnets 1-128 to get the OHLC data and i want to look over the past hour. I would like...
+2025-09-06 23:52:18,037 - server - INFO - Chat response generated successfully in 117.56s
+2025-09-07 00:02:14,557 - server - INFO - ✅ Enhanced orchestrator agent initialized successfully
+2025-09-07 00:02:14,557 - server - INFO - Orchestrator initialization result: True
+2025-09-07 00:02:14,573 - server - INFO - Enhanced server starting up...
+2025-09-07 00:02:14,573 - server - INFO - Enhanced Bittensor server starting
+2025-09-07 00:02:14,574 - server - INFO - Starting Discord bot service with token: MTM3MDg4Nj...
+2025-09-07 00:02:14,576 - server - INFO - ✅ DiscordBotService started successfully
+2025-09-07 00:02:14,577 - server - INFO - OHLCMinuteService started successfully
+2025-09-07 00:02:14,577 - server - INFO - MinuteSpikeCollectorService started successfully
+2025-09-07 00:02:14,578 - server - INFO - PriceAlertService config: interval=900s min_change_pct=0.0 channel_id=1366996788493418617
+2025-09-07 00:02:14,578 - server - INFO - PriceAlertService started successfully
+2025-09-07 00:02:14,578 - server - INFO - AllSubnetsAlertService config: interval=900s top_n=10 channel_id=1366996788493418617
+2025-09-07 00:02:14,578 - server - INFO - AllSubnetsAlertService started successfully
+2025-09-07 00:02:14,580 - server - INFO - FiveMinuteAlertService config: interval=300s channel_id=1366996788493418617
+2025-09-07 00:02:14,582 - server - INFO - FiveMinuteAlertService started successfully
+2025-09-07 00:02:14,582 - server - INFO - PortfolioRiskAlertService config: interval=900s exposure_cap=60.0% var_cap=0.5 max_weight_cap=0.5
+2025-09-07 00:02:14,583 - server - INFO - PortfolioRiskAlertService started successfully
+2025-09-07 00:02:37,878 - server - INFO - Processing chat message from session 48fa670b-8f0e-4ca7-a37c-624342244c9b: I want to use subnets 1-128 to get the OHLC data and i want to look over the past hour. I would like...
+2025-09-07 00:06:23,511 - server - INFO - Chat response generated successfully in 225.63s
+2025-09-07 00:16:45,056 - server - INFO - ✅ Enhanced orchestrator agent initialized successfully
+2025-09-07 00:16:45,056 - server - INFO - Orchestrator initialization result: True
+2025-09-07 00:16:45,073 - server - INFO - Enhanced server starting up...
+2025-09-07 00:16:45,073 - server - INFO - Enhanced Bittensor server starting
+2025-09-07 00:16:45,073 - server - INFO - Starting Discord bot service with token: MTM3MDg4Nj...
+2025-09-07 00:16:45,074 - server - INFO - ✅ DiscordBotService started successfully
+2025-09-07 00:16:45,077 - server - INFO - OHLCMinuteService started successfully
+2025-09-07 00:16:45,078 - server - INFO - MinuteSpikeCollectorService started successfully
+2025-09-07 00:16:45,079 - server - INFO - PriceAlertService config: interval=900s min_change_pct=0.0 channel_id=1366996788493418617
+2025-09-07 00:16:45,084 - server - INFO - PriceAlertService started successfully
+2025-09-07 00:16:45,084 - server - INFO - AllSubnetsAlertService config: interval=900s top_n=10 channel_id=1366996788493418617
+2025-09-07 00:16:45,085 - server - INFO - AllSubnetsAlertService started successfully
+2025-09-07 00:16:45,130 - server - INFO - FiveMinuteAlertService config: interval=300s channel_id=1366996788493418617
+2025-09-07 00:16:45,132 - server - INFO - FiveMinuteAlertService started successfully
+2025-09-07 00:16:45,132 - server - INFO - PortfolioRiskAlertService config: interval=900s exposure_cap=60.0% var_cap=0.5 max_weight_cap=0.5
+2025-09-07 00:16:45,134 - server - INFO - PortfolioRiskAlertService started successfully
+2025-09-07 00:17:13,479 - server - INFO - Processing chat message from session 48fa670b-8f0e-4ca7-a37c-624342244c9b: I want to use subnets 1-128 to get the OHLC data and i want to look over the past hour. I would like...
+2025-09-07 00:19:15,451 - server - INFO - Chat response generated successfully in 121.97s
+2025-09-07 00:21:45,674 - server - ERROR - Error in OHLC backfill endpoint: BaseTool.__call__() got an unexpected keyword argument 'csv_files'
+2025-09-07 00:26:45,676 - server - ERROR - Error in OHLC backfill endpoint: BaseTool.__call__() got an unexpected keyword argument 'csv_files'
+2025-09-07 00:31:45,753 - server - ERROR - Error in OHLC backfill endpoint: BaseTool.__call__() got an unexpected keyword argument 'csv_files'
+2025-09-07 00:32:03,440 - server - INFO - ✅ Enhanced orchestrator agent initialized successfully
+2025-09-07 00:32:03,440 - server - INFO - Orchestrator initialization result: True
+2025-09-07 00:32:03,456 - server - INFO - Enhanced server starting up...
+2025-09-07 00:32:03,456 - server - INFO - Enhanced Bittensor server starting
+2025-09-07 00:32:03,457 - server - INFO - Starting Discord bot service with token: MTM3MDg4Nj...
+2025-09-07 00:32:03,457 - server - INFO - ✅ DiscordBotService started successfully
+2025-09-07 00:32:03,460 - server - INFO - OHLCMinuteService started successfully
+2025-09-07 00:32:03,460 - server - INFO - MinuteSpikeCollectorService started successfully
+2025-09-07 00:32:03,466 - server - INFO - PriceAlertService config: interval=900s min_change_pct=0.0 channel_id=1366996788493418617
+2025-09-07 00:32:03,468 - server - INFO - PriceAlertService started successfully
+2025-09-07 00:32:03,468 - server - INFO - AllSubnetsAlertService config: interval=900s top_n=10 channel_id=1366996788493418617
+2025-09-07 00:32:03,469 - server - INFO - AllSubnetsAlertService started successfully
+2025-09-07 00:32:03,514 - server - INFO - FiveMinuteAlertService config: interval=300s channel_id=1366996788493418617
+2025-09-07 00:32:03,516 - server - INFO - FiveMinuteAlertService started successfully
+2025-09-07 00:32:03,518 - server - INFO - PortfolioRiskAlertService config: interval=900s exposure_cap=60.0% var_cap=0.5 max_weight_cap=0.5
+2025-09-07 00:32:03,519 - server - INFO - PortfolioRiskAlertService started successfully
+2025-09-07 00:34:25,153 - server - INFO - Processing chat message from session 48fa670b-8f0e-4ca7-a37c-624342244c9b: Can you look at the subnets i have stakes in and get the ohlc for those subnets and combine them int...
+2025-09-07 00:36:04,967 - server - INFO - Chat response generated successfully in 99.81s
+2025-09-07 07:44:19,005 - server - INFO - ✅ Enhanced orchestrator agent initialized successfully
+2025-09-07 07:44:19,005 - server - INFO - Orchestrator initialization result: True
+2025-09-07 07:44:19,021 - server - INFO - Enhanced server starting up...
+2025-09-07 07:44:19,021 - server - INFO - Enhanced Bittensor server starting
+2025-09-07 07:44:19,022 - server - INFO - Starting Discord bot service with token: MTM3MDg4Nj...
+2025-09-07 07:44:19,024 - server - INFO - ✅ DiscordBotService started successfully
+2025-09-07 07:44:19,025 - server - INFO - OHLCMinuteService started successfully
+2025-09-07 07:44:19,025 - server - INFO - MinuteSpikeCollectorService started successfully
+2025-09-07 07:44:19,031 - server - INFO - PriceAlertService config: interval=900s min_change_pct=0.0 channel_id=1366996788493418617
+2025-09-07 07:44:19,034 - server - INFO - PriceAlertService started successfully
+2025-09-07 07:44:19,034 - server - INFO - AllSubnetsAlertService config: interval=900s top_n=10 channel_id=1366996788493418617
+2025-09-07 07:44:19,084 - server - INFO - AllSubnetsAlertService started successfully
+2025-09-07 07:44:19,086 - server - INFO - FiveMinuteAlertService config: interval=300s channel_id=1366996788493418617
+2025-09-07 07:44:19,087 - server - INFO - FiveMinuteAlertService started successfully
+2025-09-07 07:44:19,087 - server - INFO - PortfolioRiskAlertService config: interval=900s exposure_cap=60.0% var_cap=0.5 max_weight_cap=0.5
+2025-09-07 07:44:19,087 - server - INFO - PortfolioRiskAlertService started successfully
+2025-09-07 07:51:40,990 - server - INFO - ✅ Enhanced orchestrator agent initialized successfully
+2025-09-07 07:51:40,991 - server - INFO - Orchestrator initialization result: True
+2025-09-07 07:51:41,007 - server - INFO - Enhanced server starting up...
+2025-09-07 07:51:41,007 - server - INFO - Enhanced Bittensor server starting
+2025-09-07 07:51:41,007 - server - INFO - Starting Discord bot service with token: MTM3MDg4Nj...
+2025-09-07 07:51:41,008 - server - INFO - ✅ DiscordBotService started successfully
+2025-09-07 07:51:41,008 - server - INFO - OHLCMinuteService started successfully
+2025-09-07 07:51:41,012 - server - INFO - MinuteSpikeCollectorService started successfully
+2025-09-07 07:51:41,012 - server - INFO - PriceAlertService config: interval=900s min_change_pct=0.0 channel_id=1366996788493418617
+2025-09-07 07:51:41,012 - server - INFO - PriceAlertService started successfully
+2025-09-07 07:51:41,012 - server - INFO - AllSubnetsAlertService config: interval=900s top_n=10 channel_id=1366996788493418617
+2025-09-07 07:51:41,013 - server - INFO - AllSubnetsAlertService started successfully
+2025-09-07 07:51:41,014 - server - INFO - FiveMinuteAlertService config: interval=300s channel_id=1366996788493418617
+2025-09-07 07:51:41,016 - server - INFO - FiveMinuteAlertService started successfully
+2025-09-07 07:51:41,016 - server - INFO - PortfolioRiskAlertService config: interval=900s exposure_cap=60.0% var_cap=0.5 max_weight_cap=0.5
+2025-09-07 07:51:41,018 - server - INFO - PortfolioRiskAlertService started successfully
