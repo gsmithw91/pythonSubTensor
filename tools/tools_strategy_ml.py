@@ -19,7 +19,8 @@ except Exception:  # pragma: no cover
             return wrapper
         return fn
 
-from logs.logger import setup_logger
+from config.logging_config import get_logger
+strategy_ml_logger = get_logger("strategy_ml_tools", extra={"service":"strategy_ml"})
 from tools.tools_returns_quick import quick_returns_summary as _quick_returns
 try:
     from tools.tools_sentiment import get_sentiment_scores as _get_sentiment

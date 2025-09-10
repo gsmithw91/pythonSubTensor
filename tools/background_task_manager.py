@@ -12,9 +12,9 @@ import uuid
 from typing import Dict, Any, Callable, Optional
 from datetime import datetime
 import json
-import logging
+from config.logging_config import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__, extra={"service": "background"})
 
 class BackgroundTaskManager:
     """Manages long-running background tasks to prevent system blocking."""

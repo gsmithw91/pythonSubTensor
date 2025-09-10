@@ -1,7 +1,55 @@
 """
-Data Manager Tools - Centralized Data Folder Management and File Operations
-Provides comprehensive file discovery, metadata management, and data organization services
+Data Manager Tools - Centralized data folder management and organization toolkit providing data lifecycle management, storage optimization, and automated data organization capabilities. Supports data archival, cleanup, versioning, and comprehensive data governance for the entire system.
+
+Core Functions:
+- organize_data_folders
+- cleanup_old_data
+- manage_data_versions
+- calculate_storage_usage
+- archive_data
+- restore_archived_data
+- validate_data_integrity
+- optimize_storage
+- create_data_backup
+- monitor_data_health
+- manage_temp_data
+- sync_data_folders
+- generate_data_report
+- enforce_retention_policy
+
+LangChain Tools:
+- organize_data_folders()
+- cleanup_old_data()
+- manage_data_versions()
+- calculate_storage_usage()
+- archive_data()
+- restore_archived_data()
+- validate_data_integrity()
+- optimize_storage()
+- create_data_backup()
+- monitor_data_health()
+- manage_temp_data()
+- sync_data_folders()
+- generate_data_report()
+- enforce_retention_policy()
+
+Type: Utility
+Status: Production
+Priority: Medium
+Used by: data_manager_agent, All agents, orchestrator_agent, System maintenance
+
+
+Documentation: tools_data_manager.md
 """
+# Function Documentation Guidelines:
+# - Clear parameter descriptions with folder structures and retention policies
+# - Return value specifications with operation status and storage metrics
+# - Usage examples for different data management scenarios
+# - Error handling for storage issues and permission problems
+# - Performance considerations for large data operations
+# - Data governance and compliance requirements
+# - Backup and recovery procedures
+
 
 import os
 import json
@@ -16,7 +64,9 @@ import pandas as pd
 from langchain_core.tools import tool
 
 # Setup logging
+from config.logging_config import get_logger
 from logs.logger import setup_logger
+data_manager_tools_logger = get_logger("data_manager_tools", extra={"service":"data"})
 data_manager_logger = setup_logger("data_manager_tools", "logs/data_manager.log")
 
 # Data folder base path

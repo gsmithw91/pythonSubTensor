@@ -1,5 +1,7 @@
 # Docker and Compose Setup
 
+Repo-wide environment keys and commands: `docs/SINGLE_SOURCE_OF_TRUTH.md`.
+
 This project supports Docker for consistent local development across Windows/WSL, Linux, and macOS.
 
 ## Prerequisites
@@ -54,3 +56,7 @@ Changes are live-reloaded via bind mounts. Stop with `Ctrl+C`.
 - Backend image installs `bittensor` so `btcli` is available in the container path.
 - For performance, keep sources under WSL2 filesystem rather than a mounted Windows path.
 - Never bake secrets into images. Use `.env` (not committed) or Docker secrets.
+
+---
+Last reviewed: 2025-09-08
+

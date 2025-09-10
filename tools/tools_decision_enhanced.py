@@ -25,7 +25,8 @@ except ImportError:
     SKLEARN_AVAILABLE = False
 
 from langchain_core.tools import tool as _lc_tool
-from logs.logger import decision_logger
+from config.logging_config import get_logger
+decision_logger = get_logger("decision_tools_enhanced", extra={"service":"decision"})
 
 
 # Enhanced decision storage directories

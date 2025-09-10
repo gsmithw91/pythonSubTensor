@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Download, RefreshCw } from 'lucide-react';
+import useComponentLogger from '../hooks/useComponentLogger';
 
 export default function ReturnsSummaryPage({ orchestratorApi }) {
+  const logger = useComponentLogger('ReturnsSummaryPage');
   const [params, setParams] = useState(() => {
     try { const saved = localStorage.getItem('returns_params_full'); if (saved) return JSON.parse(saved); } catch {}
     return { scope: 'staked', timeframe: '1h', res_hint: '1m', mode: 'all', top_n: 10, netuids: '' };
@@ -19,6 +21,7 @@ export default function ReturnsSummaryPage({ orchestratorApi }) {
   const fetchData = async () => {
     try {
       setLoading(true); setError(null);
+      logger.apiCall('/api/returns/summary', 'GET', params);
       const res = await orchestratorApi.getReturnsSummary({
         scope: params.scope,
         timeframe: params.timeframe,
@@ -29,10 +32,15 @@ export default function ReturnsSummaryPage({ orchestratorApi }) {
         include_series: true,
         series_points: 24,
       });
-      if (!res.success) throw new Error(res.error || 'Failed');
+      if (!res.success) {
+        logger.apiResponse('/api/returns/summary', false, res, 0);
+        throw new Error(res.error || 'Failed');
+      }
+      logger.apiResponse('/api/returns/summary', true, res, 0);
       setResult(res.result || res);
       try { localStorage.setItem('returns_params_full', JSON.stringify(params)); } catch {}
     } catch (e) {
+      logger.error('Failed to fetch returns summary', e);
       setError(e.message);
     } finally {
       setLoading(false);
@@ -60,14 +68,14 @@ export default function ReturnsSummaryPage({ orchestratorApi }) {
   };
 
   return (
-    <div className="bg-white rounded-lg shadow-lg p-4 space-y-4">
+    <div className="bg-white rounded-lg shadow-lg p-4 space-y-4" data-testid="panel-returns">
       <div className="flex items-center justify-between">
-        <h2 className="text-xl font-semibold text-gray-900">Returns Summary</h2>
+        <h2 className="text-xl font-semibold text-gray-900" data-testid="title-returns">Returns Summary</h2>
         <div className="flex gap-2">
-          <button onClick={exportCSV} className="px-3 py-1 text-sm bg-green-600 text-white rounded hover:bg-green-700 flex items-center gap-1">
+          <button onClick={() => { logger.userInteraction('click','export_csv'); exportCSV(); }} className="px-3 py-1 text-sm bg-green-600 text-white rounded hover:bg-green-700 flex items-center gap-1">
             <Download className="w-4 h-4" /> Export CSV
           </button>
-          <button onClick={fetchData} className="px-3 py-1 text-sm bg-blue-600 text-white rounded hover:bg-blue-700 flex items-center gap-1">
+          <button onClick={() => { logger.userInteraction('click','refresh'); fetchData(); }} className="px-3 py-1 text-sm bg-blue-600 text-white rounded hover:bg-blue-700 flex items-center gap-1" data-testid="returns-refresh">
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} /> Refresh
           </button>
         </div>
@@ -131,9 +139,15 @@ export default function ReturnsSummaryPage({ orchestratorApi }) {
       </div>
 
       {/* Raw rows preview */}
-      <div>
+      <div data-testid="returns-table">
         <h4 className="text-sm font-semibold text-gray-800 mb-2">Evaluated Rows</h4>
         <div className="overflow-auto border rounded">
+          {loading && (
+            <div className="p-4 space-y-2" data-testid="returns-skeleton">
+              <div className="h-5 bg-gray-200 rounded w-1/4 animate-pulse" />
+              <div className="h-32 bg-gray-100 rounded animate-pulse" />
+            </div>
+          )}
           <table className="min-w-full text-sm">
             <thead className="bg-gray-50">
               <tr>
@@ -146,7 +160,11 @@ export default function ReturnsSummaryPage({ orchestratorApi }) {
               </tr>
             </thead>
             <tbody>
-              {rows.map((r) => (
+              {rows.length === 0 ? (
+                <tr>
+                  <Td colSpan={6} className="text-center text-gray-500 py-6">No results.</Td>
+                </tr>
+              ) : rows.map((r) => (
                 <tr key={`row-${r.netuid}`} className="border-t">
                   <Td>{r.netuid}</Td>
                   <Td className={r.return_pct >= 0 ? 'text-green-600' : 'text-red-600'}>{r.return_pct?.toFixed(2)}</Td>

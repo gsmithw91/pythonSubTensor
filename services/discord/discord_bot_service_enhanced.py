@@ -25,22 +25,27 @@ except Exception:
     commands = None
     app_commands = None
 
-from logs.logger import setup_logger
+from config.logging_config import get_logger
+discord_bot_logger = get_logger("discord_bot_service", extra={"service":"discord"})
 from .discord_bot_config import DiscordBotConfig
+from .discord_trading_commands import TradingCommands
 from .discord_thread_manager import ThreadSessionManager, ThreadManager
 from .discord_chat_handler import ChatHandler, MessageValidator
 from .discord_slash_handlers import (
     GeneralHandler, PortfolioHandler, AlertsHandler, StakeHandler, 
     FileHandler, ServiceHandler, BackfillHandler, ReturnsHandler,
-    DatabaseHandler, MonitoringHandler
+    DatabaseHandler, MonitoringHandler, LogsHandler
 )
 
-logger = setup_logger("discord_bot_enhanced", "logs/discord_bot.log")
+logger = get_logger("discord_bot_enhanced", extra={"service":"discord"})
 
 
 class EnhancedDiscordBotService:
     """Enhanced Discord bot service with modular architecture."""
-    
+    # Standardized metadata
+    name: str = "discord_bot"
+    version: str = "0.1.0"
+
     def __init__(self, token: str = None, orchestrator=None) -> None:
         # Load configuration
         # Always load full environment config, then override token if provided directly.
@@ -83,6 +88,16 @@ class EnhancedDiscordBotService:
         self.returns_handler = ReturnsHandler(self.config, self._metrics, self._make_card)
         self.database_handler = DatabaseHandler(self.config, self._metrics, self._make_card)
         self.monitoring_handler = MonitoringHandler(self.config, self._metrics, self._make_card)
+        self.logs_handler = LogsHandler(self.config, self._metrics, self._make_card)
+        from .discord_slash_handlers import RebalanceHandler as _RebalanceHandler
+        self.rebalance_handler = _RebalanceHandler(self.config, self._metrics, self._make_card)
+        # Ensure TradingCommands gets a bot reference even if not yet built
+        self.trading_handler = TradingCommands(self.bot)
+
+    # Expose bot for consumers expecting 'bot' attribute
+    @property
+    def bot(self):
+        return self._bot
     
     def _make_card(self, title: str, description: str = "", color: int = 0x2563EB, 
                    fields: Optional[List[Dict[str, Any]]] = None, 
@@ -212,8 +227,69 @@ class EnhancedDiscordBotService:
         
         self._bot = bot
 
+    # BaseService-compatible helpers
+    def status(self) -> Dict[str, Any]:
+        try:
+            guilds = 0
+            ready = False
+            if self._bot is not None:
+                try:
+                    guilds = len(getattr(self._bot, 'guilds', []) or [])
+                    ready = True
+                except Exception:
+                    ready = self._running
+            return {
+                "running": self._running,
+                "ready": ready,
+                "guild_count": guilds,
+                "queue_size": (self._outbound.qsize() if hasattr(self._outbound, 'qsize') else 0),
+                "metrics": dict(self._metrics),
+            }
+        except Exception:
+            return {"running": False}
+
+    def health_check(self) -> Dict[str, Any]:
+        try:
+            st = self.status()
+            # Degraded if configured token appears missing
+            import os as _os
+            token_present = bool(_os.getenv("DISCORD_BOT_TOKEN") or getattr(self.config, 'token', None))
+            status = "ok" if st.get("running") and st.get("ready") else ("degraded" if token_present else "error")
+            details = dict(st)
+            details["token_present"] = token_present
+            return {"status": status, "details": details}
+        except Exception as e:
+            return {"status": "error", "message": str(e)}
+
+    def get_metrics(self) -> Dict[str, Any]:
+        try:
+            m = dict(self._metrics)
+            m.update({
+                "queue_size": (self._outbound.qsize() if hasattr(self._outbound, 'qsize') else 0),
+            })
+            return m
+        except Exception:
+            return {}
+
     def _register_slash_commands(self, bot):
         """Register all slash commands with their handlers."""
+
+        # Local permission helpers (mirror BaseSlashHandler)
+        def _interaction_allowed(interaction: discord.Interaction) -> bool:
+            try:
+                if self.config.admin_user_ids and int(interaction.user.id) not in self.config.admin_user_ids:
+                    return False
+                return True
+            except Exception:
+                return False
+
+        def _sensitive_allowed(interaction: discord.Interaction) -> bool:
+            try:
+                if self.config.sensitive_dm_only and interaction.guild is not None:
+                    return False
+                return True
+            except Exception:
+                return False
         
         # General commands
         @bot.tree.command(name="bot_help", description="Show Discord bot command reference")
@@ -274,6 +350,51 @@ class EnhancedDiscordBotService:
         ):
             await self.alerts_handler.alerts_config_command(interaction, key, value)
 
+        @bot.tree.command(name="alerts_targets", description="Set profit targets for a subnet (admin)")
+        @app_commands.describe(
+            netuid="Subnet ID",
+            take_profit_pct="Target profit percent (e.g., 12.5)",
+            reentry_pullback_pct="Re-entry pullback percent (e.g., 5)",
+            snapshot_id="Optional snapshot identifier for scoping"
+        )
+        async def alerts_targets_slash(
+            interaction: discord.Interaction,
+            netuid: int,
+            take_profit_pct: float,
+            reentry_pullback_pct: float,
+            snapshot_id: str = "",
+        ):
+            await self.alerts_handler.alerts_targets_command(
+                interaction, netuid, take_profit_pct, reentry_pullback_pct, snapshot_id
+            )
+
+        @bot.tree.command(name="alerts_targets_overview", description="Show and update profit targets (admin)")
+        @app_commands.describe(
+            snapshot_id="Optional snapshot scope",
+            netuid="Optional subnet to update",
+            take_profit_pct="New TP% (optional)",
+            reentry_pullback_pct="New re-entry % (optional)"
+        )
+        async def alerts_targets_overview_slash(
+            interaction: discord.Interaction,
+            snapshot_id: str = "",
+            netuid: int = 0,
+            take_profit_pct: float = 0.0,
+            reentry_pullback_pct: float = 0.0,
+        ):
+            await self.alerts_handler.alerts_targets_overview_command(
+                interaction, snapshot_id, netuid, take_profit_pct, reentry_pullback_pct
+            )
+
+        @bot.tree.command(name="alerts_targets_snapshot", description="Set active snapshot for alert targets (admin)")
+        @app_commands.describe(snapshot_id="Snapshot identifier", note="Optional note")
+        async def alerts_targets_snapshot_slash(
+            interaction: discord.Interaction,
+            snapshot_id: str,
+            note: str = "",
+        ):
+            await self.alerts_handler.alerts_targets_snapshot_command(interaction, snapshot_id, note)
+
         # Stake commands
         @bot.tree.command(name="stake_quote", description="Quote α output for staking TAO on a subnet")
         @app_commands.describe(netuid="Subnet ID", tao_amount="TAO amount", fee="Fee fraction (0..1)")
@@ -324,6 +445,681 @@ class EnhancedDiscordBotService:
         )
         async def returns_slash(interaction: discord.Interaction, scope: str = "all", res_hint: str = "auto", top_n: int = 10, mode: str = "summary"):
             await self.returns_handler.returns_command(interaction, scope, res_hint, top_n, mode)
+
+        # One-shot: Backfill → LLM plan → dry-run validate, then post results
+        @bot.tree.command(name="invest_plan_dry", description="Backfill → LLM plan (amount) → dry-run validate and post results")
+        @app_commands.describe(
+            amount="Investment amount in TAO (e.g., 0.7)",
+            timeframe="Target timeframe (e.g., 24h, 7d)",
+            top_n="Top N subnets to consider",
+            netuids="Optional CSV of subnet IDs (override discovery)",
+            preset="Optional backfill preset (default: last_24h_1h)"
+        )
+        async def invest_plan_dry_slash(
+            interaction: discord.Interaction,
+            amount: float,
+            timeframe: str = "24h",
+            top_n: int = 6,
+            netuids: str = "",
+            preset: str = "last_24h_1h",
+        ):
+            await interaction.response.defer()
+            try:
+                if not _interaction_allowed(interaction) or not _sensitive_allowed(interaction):
+                    await interaction.followup.send("Not authorized for this command.")
+                    return
+                if not self.config.can_write_stakes(int(interaction.user.id)):
+                    await interaction.followup.send("Not authorized for stake operations.", ephemeral=True)
+                    return
+
+                backend = self.config.backend_base_url or "http://127.0.0.1:5001"
+                async def _post_retry(path: str, payload: Dict[str, Any], retries: int = 5, backoff: float = 0.75):
+                    last_err = None
+                    for i in range(max(1, retries)):
+                        try:
+                            def _do():
+                                r = requests.post(f"{backend}{path}", json=payload, timeout=180)
+                                r.raise_for_status()
+                                return r.json()
+                            res = await asyncio.to_thread(_do)
+                            return res
+                        except Exception as e:
+                            last_err = e
+                            await asyncio.sleep(backoff * (1 + i))
+                    raise last_err if last_err else RuntimeError("request_failed")
+
+                # Helper to unwrap orchestrator formatted responses
+                def _unwrap(resp: Dict[str, Any]) -> Dict[str, Any]:
+                    try:
+                        if isinstance(resp, dict):
+                            data = resp.get("data")
+                            if isinstance(data, dict):
+                                raw = data.get("raw_result")
+                                if isinstance(raw, dict):
+                                    return raw
+                    except Exception:
+                        pass
+                    return resp or {}
+
+                # Step 1: Backfill preset (best-effort)
+                bf_params: Dict[str, Any] = {"preset": preset}
+                if netuids.strip():
+                    try:
+                        bf_params["netuids"] = [int(x) for x in netuids.replace(" ", "").split(",") if x]
+                    except Exception:
+                        pass
+                try:
+                    _ = await _post_retry("/api/orchestrator/agent/execute", {
+                        "agent_name": "strategy_agent",
+                        "command": "ohlc_backfill_preset_tool",
+                        "parameters": bf_params,
+                    })
+                except Exception as e:
+                    logger.warning(f"Backfill preset failed (non-fatal): {e}")
+
+                # Step 2: Create LLM dry-run workflow
+                await asyncio.sleep(0.8)
+                wf = await _post_retry("/api/orchestrator/agent/execute", {
+                    "agent_name": "orchestrator",
+                    "command": "create_workflow_state_enhanced",
+                    "parameters": {
+                        "workflow_name": "llm_research_validate_only",
+                        "parameters": {
+                            "investment_amount": float(amount),
+                            "risk_tolerance": "moderate",
+                            "target_timeframe": timeframe,
+                            "top_n": int(top_n),
+                            **({"netuids": [int(x) for x in netuids.replace(' ', '').split(',') if x]} if netuids.strip() else {})
+                        },
+                        "output_format": "json",
+                        "enable_real_time_updates": True,
+                    }
+                })
+                wf_raw = _unwrap(wf)
+                workflow_id = (wf_raw or {}).get("workflow_id")
+                if not workflow_id:
+                    err_msg = (wf_raw or {}).get("error") or (wf or {}).get("message") or "Failed to create workflow"
+                    await interaction.followup.send(f"❌ {err_msg}", ephemeral=True)
+                    return
+
+                # Step 3: Execute steps 1..4
+                for step in range(1, 5):
+                    try:
+                        _ = await _post_retry("/api/orchestrator/agent/execute", {
+                            "agent_name": "orchestrator",
+                            "command": "execute_workflow_step_enhanced",
+                            "parameters": {"workflow_id": workflow_id, "step_number": step}
+                        })
+                    except Exception as e:
+                        logger.warning(f"Step {step} failed: {e}")
+                        break
+
+                # Step 4: Get status and summarize
+                status_wrapped = await _post_retry("/api/orchestrator/agent/execute", {
+                    "agent_name": "orchestrator",
+                    "command": "get_workflow_status_enhanced",
+                    "parameters": {"workflow_id": workflow_id}
+                })
+                status = _unwrap(status_wrapped)
+                sc = (status or {}).get("shared_context", {}) or {}
+                ops = sc.get("batch_operations") or sc.get("stake_operations") or []
+                total = sum(float(o.get("amount", 0.0)) for o in ops)
+
+                # --- Auto risk-aware scaling before confirm ---
+                risk_info = {}
+                portfolio = {}
+                try:
+                    risk_wrapped = await _post_retry("/api/orchestrator/agent/execute", {
+                        "agent_name": "stake_agent",
+                        "command": "get_risk_config",
+                        "parameters": {}
+                    })
+                    risk_info = _unwrap(risk_wrapped) or {}
+                except Exception:
+                    risk_info = {}
+                try:
+                    port_wrapped = await _post_retry("/api/orchestrator/agent/execute", {
+                        "agent_name": "stake_agent",
+                        "command": "get_portfolio_status",
+                        "parameters": {"include_performance": False, "include_risk_metrics": False}
+                    })
+                    port = _unwrap(port_wrapped) or {}
+                    # Normalize portfolio from formatted response
+                    portfolio = (port.get("portfolio") or port.get("data", {}).get("portfolio") or {}) if isinstance(port, dict) else {}
+                except Exception:
+                    portfolio = {}
+
+                hints_extra = []
+                try:
+                    # Extract numbers
+                    ps = portfolio.get("portfolio_summary") or {}
+                    total_balance = float(ps.get("total_value", 0.0) or 0.0)
+                    free_balance = float(ps.get("available_balance", 0.0) or 0.0)
+                    # Estimate current staked as total - free if missing
+                    staked_amount = float(ps.get("total_staked", max(0.0, total_balance - free_balance)))
+                    rc = (risk_info.get("risk_config") or risk_info or {})
+                    min_cash_pct = float(rc.get("min_cash_reserve_pct", 20.0) or 0.0)
+                    max_exposure_pct = float(rc.get("max_total_exposure_pct", 80.0) or 80.0)
+
+                    # Compute constraints
+                    required_reserve = (min_cash_pct / 100.0) * total_balance
+                    max_by_reserve = max(0.0, free_balance - required_reserve)
+                    max_by_exposure = max(0.0, (max_exposure_pct / 100.0) * total_balance - staked_amount)
+                    allowed = min(float(total or 0.0), max_by_reserve, max_by_exposure)
+
+                    if allowed < (total or 0.0) - 1e-12:
+                        scale = allowed / total if total > 0 else 0.0
+                        # Scale each op proportionally and filter tiny ops
+                        new_ops = []
+                        for o in ops:
+                            amt = float(o.get("amount", 0.0) or 0.0)
+                            new_amt = round(amt * scale, 6)
+                            if new_amt >= 0.001:
+                                o2 = dict(o)
+                                o2["amount"] = new_amt
+                                new_ops.append(o2)
+                        ops = new_ops
+                        total = sum(float(o.get("amount", 0.0)) for o in ops)
+                        hints_extra.append(f"Scaled to satisfy risk: reserve>={required_reserve:.3f} TAO, exposure<={max_exposure_pct:.1f}%")
+                        hints_extra.append(f"Projected exposure: {((staked_amount + total) / total_balance * 100.0) if total_balance>0 else 0:.1f}% • Free after ops: {max(0.0, free_balance - total):.3f} TAO")
+                    else:
+                        # Still show projected metrics
+                        hints_extra.append(f"Projected exposure: {((staked_amount + total) / total_balance * 100.0) if total_balance>0 else 0:.1f}% • Free after ops: {max(0.0, free_balance - total):.3f} TAO")
+                except Exception:
+                    pass
+                # Decision stats (if available)
+                dec = sc.get("decision_agent_results") or {}
+                dec_actions = 0
+                try:
+                    sa = dec.get("staking_actions") or {}
+                    dec_actions = len((sa or {}).get("actions") or [])
+                except Exception:
+                    dec_actions = 0
+                # Summarize findings; include helpful hints if no ops
+                fields = [
+                    {"name": "Workflow", "value": workflow_id, "inline": False},
+                    {"name": "Prepared Ops", "value": str(len(ops)), "inline": True},
+                    {"name": "Decision Actions", "value": str(dec_actions), "inline": True},
+                    {"name": "Total TAO", "value": f"{total:.6f}", "inline": True},
+                ]
+                risk_err = (sc.get("stake_agent_results") or {}).get("error")
+                if risk_err:
+                    fields.append({"name": "Risk Validate", "value": f"Error: {risk_err}", "inline": False})
+                if isinstance(dec, dict) and dec.get("error"):
+                    fields.append({"name": "Decision", "value": f"Error: {dec.get('error')}", "inline": False})
+                # If no ops, surface why and next hints
+                if len(ops) == 0:
+                    hints = []
+                    if isinstance(dec, dict) and dec.get("staking_actions"):
+                        sa = dec.get("staking_actions")
+                        try:
+                            count = len((sa or {}).get("actions") or [])
+                            hints.append(f"Decision produced {count} actions; preparing batch may have filtered small amounts or zero free TAO.")
+                        except Exception:
+                            pass
+                    if total <= 0:
+                        hints.append("Ensure free TAO is available; ops are scaled to free balance and <0.001 TAO are filtered.")
+                    if hints:
+                        fields.append({"name": "Why No Ops", "value": "\n".join(hints)[:900], "inline": False})
+
+                embed, view = self._make_card(
+                    title="LLM Investment Plan (Dry-Run)",
+                    description=f"Amount: {amount} TAO • TF: {timeframe} • Top N: {top_n}",
+                    color=0x22c55e if len(ops) > 0 else 0xf59e0b,
+                    fields=fields,
+                    buttons=None,
+                )
+                await self._safe_send_message(interaction, embed, view=view, ephemeral=True)
+                await self._post_log("/invest_plan_dry", f"wf={workflow_id}")
+            except Exception as e:
+                logger.exception("/invest_plan_dry failed: %s", e)
+                await interaction.followup.send(f"❌ Error: {e}")
+        
+        # One-shot live execute with confirmation
+        @bot.tree.command(name="invest_execute", description="Backfill → LLM plan → dry-run → Confirm to execute staking")
+        @app_commands.describe(
+            amount="Investment amount in TAO (e.g., 0.7)",
+            timeframe="Target timeframe (e.g., 24h, 7d)",
+            top_n="Top N subnets to consider",
+            netuids="Optional CSV of subnet IDs (override discovery)",
+            preset="Optional backfill preset (default: last_24h_1h)"
+        )
+        async def invest_execute_slash(
+            interaction: discord.Interaction,
+            amount: float,
+            timeframe: str = "24h",
+            top_n: int = 6,
+            netuids: str = "",
+            preset: str = "last_24h_1h",
+        ):
+            # Predeclare UI helper lists so they exist even if exceptions occur before later assignment
+            hints_extra: list[str] = []
+            await interaction.response.defer()
+            try:
+                if not _interaction_allowed(interaction) or not _sensitive_allowed(interaction):
+                    await interaction.followup.send("Not authorized for this command.")
+                    return
+                if not self.config.can_write_stakes(int(interaction.user.id)):
+                    await interaction.followup.send("Not authorized for stake operations.", ephemeral=True)
+                    return
+
+                backend = self.config.backend_base_url or "http://127.0.0.1:5001"
+                async def _post(path: str, payload: Dict[str, Any]):
+                    def _do():
+                        r = requests.post(f"{backend}{path}", json=payload, timeout=180)
+                        r.raise_for_status()
+                        return r.json()
+                    return await asyncio.to_thread(_do)
+                async def _post_retry(path: str, payload: Dict[str, Any], retries: int = 3, backoff: float = 0.6):
+                    last = None
+                    for i in range(max(1, retries)):
+                        try:
+                            return await _post(path, payload)
+                        except Exception as e:
+                            last = e
+                            await asyncio.sleep(backoff * (1 + i))
+                    if last:
+                        raise last
+                    raise RuntimeError("request_failed")
+                def _unwrap(resp: Dict[str, Any]) -> Dict[str, Any]:
+                    try:
+                        if isinstance(resp, dict):
+                            data = resp.get("data")
+                            if isinstance(data, dict):
+                                raw = data.get("raw_result")
+                                if isinstance(raw, dict):
+                                    return raw
+                    except Exception:
+                        pass
+                    return resp or {}
+
+                # Backfill (best-effort)
+                bf_params: Dict[str, Any] = {"preset": preset}
+                if netuids.strip():
+                    try:
+                        bf_params["netuids"] = [int(x) for x in netuids.replace(" ", "").split(",") if x]
+                    except Exception:
+                        pass
+                try:
+                    _ = await _post_retry("/api/orchestrator/agent/execute", {
+                        "agent_name": "strategy_agent",
+                        "command": "ohlc_backfill_preset_tool",
+                        "parameters": bf_params,
+                    })
+                except Exception:
+                    pass
+
+                # Create workflow
+                wf = await _post_retry("/api/orchestrator/agent/execute", {
+                    "agent_name": "orchestrator",
+                    "command": "create_workflow_state_enhanced",
+                    "parameters": {
+                        "workflow_name": "llm_research_validate_only",
+                        "parameters": {
+                            "investment_amount": float(amount),
+                            "risk_tolerance": "moderate",
+                            "target_timeframe": timeframe,
+                            "top_n": int(top_n),
+                            **({"netuids": [int(x) for x in netuids.replace(' ', '').split(',') if x]} if netuids.strip() else {})
+                        },
+                        "output_format": "json",
+                        "enable_real_time_updates": True,
+                    }
+                })
+                wf_raw = _unwrap(wf)
+                workflow_id = (wf_raw or {}).get("workflow_id")
+                if not workflow_id:
+                    err_msg = (wf_raw or {}).get("error") or (wf or {}).get("message") or "Failed to create workflow"
+                    await interaction.followup.send(f"❌ {err_msg}", ephemeral=True)
+                    return
+
+                # Execute steps 1..4
+                for step in range(1, 5):
+                    try:
+                        _ = await _post_retry("/api/orchestrator/agent/execute", {
+                            "agent_name": "orchestrator",
+                            "command": "execute_workflow_step_enhanced",
+                            "parameters": {"workflow_id": workflow_id, "step_number": step}
+                        })
+                    except Exception:
+                        break
+
+                # Build confirmation view
+                await asyncio.sleep(0.5)
+                status_wrapped = await _post_retry("/api/orchestrator/agent/execute", {
+                    "agent_name": "orchestrator",
+                    "command": "get_workflow_status_enhanced",
+                    "parameters": {"workflow_id": workflow_id}
+                })
+                status = _unwrap(status_wrapped)
+                sc = (status or {}).get("shared_context", {}) or {}
+                ops = sc.get("batch_operations") or sc.get("stake_operations") or []
+                total = sum(float(o.get("amount", 0.0)) for o in ops)
+                # Decision stats (if available)
+                dec = sc.get("decision_agent_results") or {}
+                dec_actions = 0
+                try:
+                    sa = dec.get("staking_actions") or {}
+                    dec_actions = len((sa or {}).get("actions") or [])
+                except Exception:
+                    dec_actions = 0
+
+                self_outer = self
+                class ConfirmView(discord.ui.View):
+                    def __init__(self, *, timeout: Optional[float] = 60.0, post_async=None):
+                        super().__init__(timeout=timeout)
+                        self.executed = False
+                        self._post_async = post_async
+
+                    @discord.ui.button(label="Confirm Execute", style=discord.ButtonStyle.success)
+                    async def confirm(self, interaction_btn: discord.Interaction, button: discord.ui.Button):
+                        try:
+                            # Immediately defer to avoid interaction timeout (3s limit)
+                            try:
+                                await interaction_btn.response.defer(ephemeral=True, thinking=True)
+                            except Exception:
+                                pass
+                            # Enforce DM-only + admin checks for sensitive actions
+                            if not _interaction_allowed(interaction_btn) or not _sensitive_allowed(interaction_btn):
+                                await interaction_btn.followup.send("Not authorized for this action.", ephemeral=True)
+                                return
+                            # Enforce stake-write permission again on button press
+                            if not self_outer.config.can_write_stakes(int(interaction_btn.user.id)):
+                                await interaction_btn.followup.send("Not authorized for execution.", ephemeral=True)
+                                return
+                            # Fetch latest ops from workflow
+                            st_wrapped = await self._post_async("/api/orchestrator/agent/execute", {
+                                "agent_name": "orchestrator",
+                                "command": "get_workflow_status_enhanced",
+                                "parameters": {"workflow_id": workflow_id}
+                            })
+                            st = _unwrap(st_wrapped)
+                            _sc = (st or {}).get("shared_context", {}) or {}
+                            _ops = _sc.get("batch_operations") or _sc.get("stake_operations") or []
+                            try:
+                                logger.info(f"/invest_execute confirm: executing {len(_ops)} ops; sample={_ops[:3]}")
+                            except Exception:
+                                pass
+                            if not _ops:
+                                await interaction_btn.followup.send("No operations to execute.", ephemeral=True)
+                                return
+                            # Execute batch add
+                            exec_res = await self._post_async("/api/orchestrator/agent/execute", {
+                                "agent_name": "stake_agent",
+                                "command": "batch_stake_add",
+                                "parameters": {"operations": _ops, "validate_risk": True}
+                            })
+                            exec_raw = _unwrap(exec_res)
+                            if isinstance(exec_raw, dict) and (exec_raw.get("success") is False or exec_raw.get("error")):
+                                err = exec_raw.get("error") or exec_raw.get("message") or "Execution failed"
+                                await interaction_btn.followup.send(f"❌ {err}", ephemeral=True)
+                                return
+                            self.executed = True
+                            # Build summary if available
+                            try:
+                                summ = ((exec_raw or {}).get("summary") or (exec_raw.get("data") or {}).get("summary")) if isinstance(exec_raw, dict) else None
+                                if isinstance(summ, dict):
+                                    succ = int(summ.get("successful_operations", 0))
+                                    fail = int(summ.get("failed_operations", 0))
+                                    tot = int(summ.get("total_operations", 0))
+                                    amt = float(summ.get("total_amount", 0.0))
+                                    await interaction_btn.followup.send(f"✅ Batch executed: {succ}/{tot} successful • {amt:.6f} TAO", ephemeral=True)
+                                else:
+                                    await interaction_btn.followup.send(f"✅ Executed {len(_ops)} ops.", ephemeral=True)
+                            except Exception:
+                                await interaction_btn.followup.send(f"✅ Executed {len(_ops)} ops.", ephemeral=True)
+                            # Schedule post-execution auto-rebalance if enabled
+                            try:
+                                asyncio.create_task(self_outer._schedule_post_execute_rebalance(workflow_id))
+                            except Exception:
+                                pass
+                        except Exception as e:
+                            try:
+                                await interaction_btn.followup.send(f"❌ Execution failed: {e}", ephemeral=True)
+                            except Exception:
+                                pass
+
+                    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.danger)
+                    async def cancel(self, interaction_btn: discord.Interaction, button: discord.ui.Button):
+                        await interaction_btn.response.send_message("Cancelled.", ephemeral=True)
+                        self.stop()
+
+                    @discord.ui.button(label="Force Execute (Bypass Risk)", style=discord.ButtonStyle.secondary)
+                    async def force_execute(self, interaction_btn: discord.Interaction, button: discord.ui.Button):
+                        try:
+                            try:
+                                await interaction_btn.response.defer(ephemeral=True, thinking=True)
+                            except Exception:
+                                pass
+                            if not _interaction_allowed(interaction_btn) or not _sensitive_allowed(interaction_btn):
+                                await interaction_btn.followup.send("Not authorized for this action.", ephemeral=True)
+                                return
+                            if not self_outer.config.can_write_stakes(int(interaction_btn.user.id)):
+                                await interaction_btn.followup.send("Not authorized for execution.", ephemeral=True)
+                                return
+                            st_wrapped = await self._post_async("/api/orchestrator/agent/execute", {
+                                "agent_name": "orchestrator",
+                                "command": "get_workflow_status_enhanced",
+                                "parameters": {"workflow_id": workflow_id}
+                            })
+                            st = _unwrap(st_wrapped)
+                            _sc = (st or {}).get("shared_context", {}) or {}
+                            _ops = _sc.get("batch_operations") or _sc.get("stake_operations") or []
+                            if not _ops:
+                                await interaction_btn.followup.send("No operations to execute.", ephemeral=True)
+                                return
+                            exec_res = await self._post_async("/api/orchestrator/agent/execute", {
+                                "agent_name": "stake_agent",
+                                "command": "batch_stake_add",
+                                "parameters": {"operations": _ops, "validate_risk": False}
+                            })
+                            exec_raw = _unwrap(exec_res)
+                            if isinstance(exec_raw, dict) and (exec_raw.get("success") is False or exec_raw.get("error")):
+                                err = exec_raw.get("error") or exec_raw.get("message") or "Execution failed"
+                                await interaction_btn.followup.send(f"❌ {err}", ephemeral=True)
+                                return
+                            try:
+                                summ = ((exec_raw or {}).get("summary") or (exec_raw.get("data") or {}).get("summary")) if isinstance(exec_raw, dict) else None
+                                if isinstance(summ, dict):
+                                    succ = int(summ.get("successful_operations", 0))
+                                    tot = int(summ.get("total_operations", 0))
+                                    amt = float(summ.get("total_amount", 0.0))
+                                    await interaction_btn.followup.send(f"✅ Forced batch executed: {succ}/{tot} successful • {amt:.6f} TAO", ephemeral=True)
+                                else:
+                                    await interaction_btn.followup.send(f"✅ Forced executed {len(_ops)} ops.", ephemeral=True)
+                            except Exception:
+                                await interaction_btn.followup.send(f"✅ Forced executed {len(_ops)} ops.", ephemeral=True)
+                        except Exception as e:
+                            try:
+                                await interaction_btn.followup.send(f"❌ Force execute failed: {e}", ephemeral=True)
+                            except Exception:
+                                pass
+
+                fields = [
+                    {"name": "Workflow", "value": workflow_id, "inline": False},
+                    {"name": "Prepared Ops", "value": str(len(ops)), "inline": True},
+                    {"name": "Decision Actions", "value": str(dec_actions), "inline": True},
+                    {"name": "Total TAO", "value": f"{total:.6f}", "inline": True},
+                    {"name": "Note", "value": "Only free TAO is used; reserve and guardrails enforced.", "inline": False},
+                ]
+                if len(ops) == 0:
+                    why = ["No executable amount after scaling to free TAO or decision produced no BUY actions."]
+                    if hints_extra:
+                        why.extend(hints_extra)
+                    fields.append({"name": "Why No Ops", "value": "\n".join(why)[:900], "inline": False})
+                    await interaction.followup.send(embed=self._make_card(
+                        title="LLM Investment Plan — No Executable Ops",
+                        description=f"Amount: {amount} TAO • TF: {timeframe} • Top N: {top_n}",
+                        color=0xf59e0b,
+                        fields=fields,
+                        buttons=None
+                    )[0], ephemeral=True)
+                    return
+                if len(ops) == 0 and hints_extra:
+                    fields.append({"name": "Why No Ops (details)", "value": "\n".join(hints_extra)[:900], "inline": False})
+                # Add risk status field if we applied scaling or projections available
+                if hints_extra:
+                    fields.append({
+                        "name": "Risk/Exposure",
+                        "value": "\n".join(hints_extra)[:900],
+                        "inline": False
+                    })
+                embed, _ = self._make_card(
+                    title="LLM Investment Plan — Confirm to Execute",
+                    description=f"Amount: {amount} TAO • TF: {timeframe} • Top N: {top_n}",
+                    color=0x2563EB,
+                    fields=fields,
+                    buttons=None,
+                )
+                view = ConfirmView(timeout=120.0, post_async=_post)
+                await self._safe_send_message(interaction, embed, view=view, ephemeral=True)
+            except Exception as e:
+                logger.exception("/invest_execute failed: %s", e)
+                await interaction.followup.send(f"❌ Error: {e}")
+
+        # Decision-driven rebalance (one-click)
+        @bot.tree.command(name="rebalance_decision", description="Run decision-driven rebalance: portfolio → strategy → plan; optional confirm to execute")
+        @app_commands.describe(
+            risk_tolerance="Risk tolerance (low|moderate|high)",
+            target_timeframe="Target timeframe (12h|24h|48h|7d)",
+            diversification_mode="Diversification mode (equal_weight|weighted|single)",
+            override_execute="Bypass risk validation and execute plan as-is"
+        )
+        async def rebalance_decision_slash(
+            interaction: discord.Interaction,
+            risk_tolerance: str = "moderate",
+            target_timeframe: str = "24h",
+            diversification_mode: str = "equal_weight",
+            override_execute: bool = False,
+        ):
+            await interaction.response.defer(ephemeral=True)
+            try:
+                if not _interaction_allowed(interaction):
+                    await interaction.followup.send("Not authorized for this command.", ephemeral=True)
+                    return
+
+                backend = self.config.backend_base_url or "http://127.0.0.1:5001"
+                def _post(path: str, payload: Dict[str, Any]):
+                    r = requests.post(f"{backend}{path}", json=payload, timeout=180)
+                    r.raise_for_status()
+                    return r.json()
+                def _unwrap(resp: Dict[str, Any]) -> Dict[str, Any]:
+                    try:
+                        data = resp.get('data') or {}
+                        raw = data.get('raw_result')
+                        if isinstance(raw, dict):
+                            return raw
+                    except Exception:
+                        pass
+                    return resp or {}
+
+                # Create the rebalance workflow with defaults / provided params
+                wf = _post('/api/orchestrator/agent/execute', {
+                    'agent_name': 'orchestrator',
+                    'command': 'create_workflow_state_enhanced',
+                    'parameters': {
+                        'workflow_name': 'rebalance_with_decision',
+                        'parameters': {
+                            'risk_tolerance': risk_tolerance,
+                            'target_timeframe': target_timeframe,
+                            'diversification_mode': diversification_mode,
+                        },
+                        'output_format': 'json',
+                        'enable_real_time_updates': True,
+                    }
+                })
+                wf_raw = _unwrap(wf)
+                workflow_id = wf_raw.get('workflow_id')
+                if not workflow_id:
+                    await interaction.followup.send(f"❌ Failed to create workflow: {(wf_raw.get('error') or '')}", ephemeral=True)
+                    return
+
+                # Execute all steps in template
+                # We will step through up to 5 steps as defined in template
+                for step in range(1, 6):
+                    try:
+                        _post('/api/orchestrator/agent/execute', {
+                            'agent_name': 'orchestrator',
+                            'command': 'execute_workflow_step_enhanced',
+                            'parameters': { 'workflow_id': workflow_id, 'step_number': step }
+                        })
+                    except Exception:
+                        break
+
+                status = _post('/api/orchestrator/agent/execute', {
+                    'agent_name': 'orchestrator',
+                    'command': 'get_workflow_status_enhanced',
+                    'parameters': { 'workflow_id': workflow_id }
+                })
+                s = _unwrap(status)
+                sc = (s or {}).get('shared_context') or {}
+                preview = sc.get('ui_batch_preview') or {}
+                ops = preview.get('operations') or sc.get('batch_operations') or []
+                total = preview.get('total_tao') or sum(float(o.get('amount', 0.0)) for o in ops)
+                issues = (sc.get('stake_agent_results') or {}).get('issues') or []
+
+                fields = []
+                fields.append({ 'name': 'Template', 'value': 'rebalance_with_decision', 'inline': True })
+                fields.append({ 'name': 'Params', 'value': f"risk={risk_tolerance} timeframe={target_timeframe} mode={diversification_mode}", 'inline': False })
+                fields.append({ 'name': 'Planned Ops', 'value': f"{len(ops)} op(s) • {total:.6f} TAO", 'inline': False })
+                if issues:
+                    fields.append({ 'name': 'Risk Issues', 'value': "\n".join(issues)[:900], 'inline': False })
+
+                # Build a confirm+execute view similar to invest_execute flow
+                self_outer = self
+                class RebalanceConfirmView(discord.ui.View):
+                    def __init__(self, *, timeout: Optional[float] = 120.0):
+                        super().__init__(timeout=timeout)
+                        self.executed = False
+
+                    @discord.ui.button(label="Confirm Execute", style=discord.ButtonStyle.success)
+                    async def confirm(self, interaction_btn: discord.Interaction, button: discord.ui.Button):
+                        try:
+                            # Permissions
+                            if not _interaction_allowed(interaction_btn) or not self_outer.config.can_write_stakes(int(interaction_btn.user.id)):
+                                await interaction_btn.response.send_message("Not authorized to execute stakes.", ephemeral=True)
+                                return
+                            try:
+                                await interaction_btn.response.defer(ephemeral=True, thinking=True)
+                            except Exception:
+                                pass
+                            if not ops:
+                                await interaction_btn.followup.send("No operations to execute.", ephemeral=True)
+                                return
+                            # Execute via stake_agent.batch_stake_add; use override_execute to bypass validation
+                            exec_payload = {
+                                'agent_name': 'stake_agent',
+                                'command': 'batch_stake_add',
+                                'parameters': {
+                                    'operations': ops,
+                                    'validate_risk': (not override_execute)
+                                }
+                            }
+                            exec_res_wrapped = _post('/api/orchestrator/agent/execute', exec_payload)
+                            exec_res = _unwrap(exec_res_wrapped)
+                            ok = bool(exec_res.get('success', True))
+                            # Provide a compact summary
+                            summary = (exec_res.get('data') or {}).get('summary') if isinstance(exec_res.get('data'), dict) else None
+                            msg = f"Executed: {ok}. "
+                            if summary:
+                                msg += f"Ops: {summary.get('successful_operations',0)}/{summary.get('total_operations',0)} • TAO: {summary.get('total_amount',0):.6f}"
+                            await interaction_btn.followup.send(msg, ephemeral=True)
+                            self.executed = ok
+                        except Exception as e:
+                            logger.exception("Rebalance confirm execute failed: %s", e)
+                            await interaction_btn.followup.send(f"❌ Execution error: {e}", ephemeral=True)
+
+                embed, view = self._make_card(
+                    title="Decision Rebalance Plan",
+                    description=f"Workflow: {workflow_id}",
+                    color=0x3b82f6,
+                    fields=fields,
+                    buttons=None
+                )
+                await self._safe_send_message(interaction, embed, view=RebalanceConfirmView(), ephemeral=True)
+            except Exception as e:
+                logger.exception("/rebalance_decision failed: %s", e)
+                await interaction.followup.send(f"❌ Error: {e}", ephemeral=True)
 
         @bot.tree.command(name="subnets_live", description="Show top subnets by TAO/α reserves")
         @app_commands.describe(
@@ -453,6 +1249,76 @@ class EnhancedDiscordBotService:
         async def retry_status_slash(interaction: discord.Interaction, hours: int = 24):
             await self.monitoring_handler.retry_status_command(interaction, hours)
 
+        # Logs commands
+        @bot.tree.command(name="logs_recent", description="Summarize recent log issues")
+        @app_commands.describe(lookback_minutes="Lookback window in minutes (default 180)")
+        async def logs_recent_slash(interaction: discord.Interaction, lookback_minutes: int = 180):
+            await self.logs_handler.logs_recent_command(interaction, lookback_minutes)
+
+        @bot.tree.command(name="logs_startup", description="Find startup-related issues in logs")
+        @app_commands.describe(lookback_minutes="Lookback window in minutes (default 180)")
+        async def logs_startup_slash(interaction: discord.Interaction, lookback_minutes: int = 180):
+            await self.logs_handler.logs_startup_command(interaction, lookback_minutes)
+
+        @bot.tree.command(name="logs_search", description="Search logs for a pattern")
+        @app_commands.describe(pattern="Regex pattern to search", case_insensitive="Case-insensitive search (default true)")
+        async def logs_search_slash(interaction: discord.Interaction, pattern: str, case_insensitive: bool = True):
+            await self.logs_handler.logs_search_command(interaction, pattern, case_insensitive)
+
+        # Rebalance commands
+        @bot.tree.command(name="rebalance_status", description="Show drift vs targets")
+        async def rebalance_status_slash(interaction: discord.Interaction):
+            await self.rebalance_handler.rebalance_status_command(interaction)
+
+        @bot.tree.command(name="rebalance_set_target", description="Set target % for a subnet")
+        @app_commands.describe(netuid="Subnet ID", target_pct="Target allocation %", snapshot_id="Optional snapshot id")
+        async def rebalance_set_target_slash(interaction: discord.Interaction, netuid: int, target_pct: float, snapshot_id: str = ""):
+            await self.rebalance_handler.rebalance_set_target_command(interaction, netuid, target_pct, snapshot_id)
+
+        @bot.tree.command(name="rebalance_rules", description="Set drift threshold and execution flags")
+        @app_commands.describe(drift_threshold_pct="Drift % threshold", min_trade_tao="Minimum trade TAO", execute_auto="Auto-execute", dry_run="Dry-run", snapshot_id="Optional snapshot id")
+        async def rebalance_rules_slash(interaction: discord.Interaction, drift_threshold_pct: float, min_trade_tao: float, execute_auto: bool, dry_run: bool, snapshot_id: str = ""):
+            await self.rebalance_handler.rebalance_rules_command(interaction, drift_threshold_pct, min_trade_tao, execute_auto, dry_run, snapshot_id)
+
+        @bot.tree.command(name="rebalance_run_now", description="Run rebalancing workflow (admin only)")
+        @app_commands.describe(dry_run="Whether to run as dry-run only")
+        async def rebalance_run_now_slash(interaction: discord.Interaction, dry_run: bool = True):
+            await self.rebalance_handler.rebalance_run_now_command(interaction, dry_run)
+
+        # Trading Advisor Commands
+        @bot.tree.command(name="trading_advice", description="Get AI-powered trading advice")
+        @app_commands.describe(
+            question="Your trading question",
+            mode="Trading mode: manual (advice only) or automated (execution plan)"
+        )
+        async def trading_advice_slash(interaction: discord.Interaction, question: str, mode: str = "manual"):
+            await self.trading_handler.trading_advice(interaction, question, mode)
+
+        @bot.tree.command(name="market_status", description="Get current market analysis and status")
+        async def market_status_slash(interaction: discord.Interaction):
+            await self.trading_handler.market_status(interaction)
+
+        @bot.tree.command(name="portfolio_advice", description="Get portfolio analysis and optimization advice")
+        async def portfolio_advice_slash(interaction: discord.Interaction):
+            await self.trading_handler.portfolio_advice(interaction)
+
+        @bot.tree.command(name="subnet_opportunities", description="Find subnet investment opportunities")
+        async def subnet_opportunities_slash(interaction: discord.Interaction):
+            await self.trading_handler.subnet_opportunities(interaction)
+
+        @bot.tree.command(name="risk_advice", description="Get risk assessment and management advice")
+        @app_commands.describe(risk_level="Risk tolerance: low, medium, high")
+        async def risk_advice_slash(interaction: discord.Interaction, risk_level: str = "medium"):
+            await self.trading_handler.risk_advice(interaction, risk_level)
+
+        @bot.tree.command(name="auto_trade_plan", description="Generate automated trading execution plan")
+        @app_commands.describe(
+            strategy="Trading strategy focus",
+            amount="TAO amount to allocate (optional)"
+        )
+        async def auto_trade_plan_slash(interaction: discord.Interaction, strategy: str, amount: str = ""):
+            await self.trading_handler.auto_trade_plan(interaction, strategy, amount)
+
     def _register_traditional_commands(self, bot):
         """Register traditional ! commands for backward compatibility."""
         
@@ -482,6 +1348,130 @@ class EnhancedDiscordBotService:
                 logger.error(f"Error in outbound queue processing: {e}")
                 await asyncio.sleep(1)
 
+    async def _schedule_post_execute_rebalance(self, workflow_id: str):
+        """After a successful execute, optionally run a delayed auto-rebalance.
+
+        Reads env:
+        - AUTO_REBALANCE_ENABLE: '1'|'true' to enable (default 0)
+        - AUTO_REBALANCE_DELAY_SECONDS: int seconds (default 300)
+        - AUTO_REBALANCE_MIN_DELTA_PCT: float threshold (default 2.0)
+        - AUTO_REBALANCE_EXECUTE: '1' to execute rebalancing (default 0)
+        """
+        try:
+            import os
+            enable = os.getenv('AUTO_REBALANCE_ENABLE', '0') in ('1','true','True')
+            if not enable:
+                return
+            delay_s = int(os.getenv('AUTO_REBALANCE_DELAY_SECONDS', '300'))
+            threshold = float(os.getenv('AUTO_REBALANCE_MIN_DELTA_PCT', '2.0'))
+            do_execute = os.getenv('AUTO_REBALANCE_EXECUTE', '0') in ('1','true','True')
+            backend = self.config.backend_base_url or "http://127.0.0.1:5001"
+
+            await asyncio.sleep(max(0, delay_s))
+
+            # Helper HTTP
+            def _post(path: str, payload: Dict[str, Any]):
+                r = requests.post(f"{backend}{path}", json=payload, timeout=180)
+                r.raise_for_status()
+                return r.json()
+            def _unwrap(resp: Dict[str, Any]) -> Dict[str, Any]:
+                if isinstance(resp, dict):
+                    data = resp.get('data')
+                    if isinstance(data, dict):
+                        raw = data.get('raw_result')
+                        if isinstance(raw, dict):
+                            return raw
+                return resp or {}
+
+            # Pull latest workflow status to derive target allocations
+            st_wrapped = _post("/api/orchestrator/agent/execute", {
+                "agent_name": "orchestrator",
+                "command": "get_workflow_status_enhanced",
+                "parameters": {"workflow_id": workflow_id}
+            })
+            st = _unwrap(st_wrapped)
+            sc = (st or {}).get("shared_context", {}) or {}
+            strat = sc.get("investment_strategy") or sc.get("strategy") or {}
+            alloc_map = {}
+            try:
+                # Strategy may contain explicit allocation map in TAO amounts
+                am = strat.get("allocation") or {}
+                if isinstance(am, dict) and am:
+                    total = sum(float(v) for v in am.values())
+                    if total > 0:
+                        for k, v in am.items():
+                            try:
+                                alloc_map[int(k)] = (float(v) / total) * 100.0
+                            except Exception:
+                                continue
+            except Exception:
+                alloc_map = {}
+            if not alloc_map:
+                # Fallback: equal weight across any prepared ops
+                ops = sc.get("batch_operations") or sc.get("stake_operations") or []
+                if ops:
+                    w = 100.0 / max(1, len(ops))
+                    for o in ops:
+                        try:
+                            alloc_map[int(o.get("netuid"))] = w
+                        except Exception:
+                            continue
+            if not alloc_map:
+                return
+
+            # Dry-run rebalance
+            reb_wrapped = _post("/api/orchestrator/agent/execute", {
+                "agent_name": "stake_agent",
+                "command": "auto_rebalance_portfolio",
+                "parameters": {"target_allocations": alloc_map, "dry_run": True, "rebalance_threshold": float(threshold)}
+            })
+            reb = _unwrap(reb_wrapped)
+            plan = reb if isinstance(reb, dict) else {}
+            needs = bool(plan.get("needs_rebalancing", False))
+            trades = int(plan.get("total_trades", 0)) if isinstance(plan.get("total_trades"), (int,float)) else 0
+
+            # Optionally execute
+            executed = False
+            if do_execute and needs and trades > 0:
+                try:
+                    reb2_wrapped = _post("/api/orchestrator/agent/execute", {
+                        "agent_name": "stake_agent",
+                        "command": "auto_rebalance_portfolio",
+                        "parameters": {"target_allocations": alloc_map, "dry_run": False, "rebalance_threshold": float(threshold)}
+                    })
+                    _ = _unwrap(reb2_wrapped)
+                    executed = True
+                except Exception:
+                    executed = False
+
+            # Notify default channel if configured
+            try:
+                ch_id = self.config.default_channel_id
+                if ch_id:
+                    title = "Post-Execution Auto-Rebalance"
+                    desc = f"Threshold {threshold:.1f}% • Trades: {trades} • Executed: {'Yes' if executed else 'No'}"
+                    fields = [
+                        {"name": "Workflow", "value": workflow_id, "inline": False},
+                        {"name": "Needs Rebalancing", "value": str(needs), "inline": True},
+                        {"name": "Execute Enabled", "value": str(do_execute), "inline": True},
+                    ]
+                    embed, view = self._make_card(title, desc, 0x0ea5e9, fields, [])
+                    channel = self._bot.get_channel(int(ch_id))
+                    if channel:
+                        await channel.send(embed=embed, view=view)
+            except Exception:
+                pass
+        except Exception as e:
+            try:
+                ch_id = getattr(self.config, 'default_channel_id', None)
+                if ch_id:
+                    embed, view = self._make_card("Auto-Rebalance Error", str(e)[:1000], 0xef4444, [], [])
+                    channel = self._bot.get_channel(int(ch_id))
+                    if channel:
+                        await channel.send(embed=embed, view=view)
+            except Exception:
+                pass
+
     async def _process_outbound_message(self, msg: Dict[str, Any]):
         """Process an outbound message from the queue."""
         try:
@@ -506,8 +1496,27 @@ class EnhancedDiscordBotService:
                         color = int(msg.get("color") or 0x2563EB)
                         fields = msg.get("fields") or []
                         buttons = msg.get("buttons") or []
+                        # Optional content (for mentions) and critical flag to auto-mention
+                        content = msg.get("content") or None
+                        if (msg.get("critical") is True) and self.config.critical_mention_enable:
+                            mentions: list[str] = []
+                            try:
+                                for uid in (self.config.critical_mention_users or []):
+                                    mentions.append(f"<@{int(uid)}>")
+                                for rid in (self.config.critical_mention_roles or []):
+                                    mentions.append(f"<@&{int(rid)}>")
+                            except Exception:
+                                pass
+                            if self.config.critical_mention_text:
+                                mentions.append(self.config.critical_mention_text)
+                            if mentions:
+                                prefix = " ".join(mentions)
+                                content = f"{prefix} {content}" if content else prefix
                         embed, view = self._make_card(title, desc, color, fields, buttons)
-                        await channel.send(embed=embed, view=view)
+                        if content:
+                            await channel.send(content=content, embed=embed, view=view)
+                        else:
+                            await channel.send(embed=embed, view=view)
             elif msg_type == "text":
                 ch_id = msg.get("channel_id") or self.config.default_channel_id
                 if ch_id:
@@ -521,8 +1530,11 @@ class EnhancedDiscordBotService:
                     if channel:
                         p = msg.get("payload") or {}
                         title = p.get("title") or "Trade Alert"
+                        # Append suggested action inline to make alert actionable
                         desc = p.get("description") or ""
-                        color = 0x16a34a if "Momentum" in title else 0xef4444
+                        if p.get("suggested_action"):
+                            desc = (desc + "\n\nTry: " + str(p.get("suggested_action"))).strip()
+                        color = 0x16a34a if "Momentum" in title or "Re-Entry" in title else 0xef4444
                         fields = []
                         n = p.get("netuid")
                         if n is not None:
@@ -531,16 +1543,35 @@ class EnhancedDiscordBotService:
                             fields.append({"name": "Price", "value": f"{float(p['price']):.6f} TAO/α", "inline": True})
                         if p.get("change_pct") is not None:
                             fields.append({"name": "Δ%", "value": f"{float(p['change_pct']):+.2f}%", "inline": True})
-                        buttons = []
+                        # Include current position context when available
                         try:
-                            from tools.url_utils import normalize_base, build_url
-                            base = normalize_base(self.config.backend_base_url, "http://127.0.0.1:5001")
-                            base_ui = normalize_base(self.config.frontend_base_url or base.replace(":5001", ":3000"))
-                            if n is not None:
-                                buttons.append({"label": "Returns", "url": build_url(base, "/returns", {"scope": "all", "mode": "all", "netuids": n, "timeframe": "1h", "res_hint": "1m"})})
-                                buttons.append({"label": "Stake UI", "url": f"{base_ui}?netuid={n}"})
+                            pos = p.get("position") or {}
+                            tao_val = pos.get("tao_value")
+                            alpha_amt = pos.get("alpha_amount")
+                            if tao_val is not None:
+                                fields.append({"name": "Position (TAO)", "value": f"{float(tao_val):.6f}", "inline": True})
+                            if alpha_amt is not None:
+                                fields.append({"name": "Position (α)", "value": f"{float(alpha_amt):.6f}", "inline": True})
                         except Exception:
                             pass
+                        # Prefer buttons provided by payload; else provide sensible defaults
+                        buttons = []
+                        try:
+                            for b in (p.get("buttons") or [])[:3]:
+                                if isinstance(b, dict) and b.get("label") and b.get("url"):
+                                    buttons.append({"label": str(b.get("label")), "url": str(b.get("url"))})
+                        except Exception:
+                            buttons = []
+                        if not buttons:
+                            try:
+                                from tools.url_utils import normalize_base, build_url
+                                base = normalize_base(self.config.backend_base_url, "http://127.0.0.1:5001")
+                                base_ui = normalize_base(self.config.frontend_base_url or base.replace(":5001", ":3000"))
+                                if n is not None:
+                                    buttons.append({"label": "Returns", "url": build_url(base, "/returns", {"scope": "all", "mode": "all", "netuids": n, "timeframe": "1h", "res_hint": "1m"})})
+                                    buttons.append({"label": "Stake UI", "url": f"{base_ui}?netuid={n}"})
+                            except Exception:
+                                pass
                         embed, view = self._make_card(title, desc, color, fields, buttons)
                         await channel.send(embed=embed, view=view)
             elif msg_type == "strategy_workflow" and self.config.default_channel_id:

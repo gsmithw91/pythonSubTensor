@@ -18,7 +18,8 @@ except ImportError:
     def _lc_tool(func):
         return func
 
-from logs.logger import strategy_logger
+from config.logging_config import get_logger
+strategy_logger = get_logger("strategy_enhanced", extra={"service":"strategy"})
 
 # Enhanced strategy storage
 STRATEGY_DIR = Path("data/strategies")

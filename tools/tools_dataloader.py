@@ -20,8 +20,64 @@ except Exception:  # pragma: no cover - optional
         return fn
 
 from . import dataloader as dl
-from logs.logger import log_tool_call, data_loader_logger
+from logs.logger import log_tool_call
+from config.logging_config import get_logger
+data_loader_logger = get_logger("data_loader_tools", extra={"service":"data"})
 import glob
+
+"""
+Data Loader Tools - Comprehensive data discovery, loading, and dataset assembly toolkit providing flexible CSV combination, file resolution, and dataset creation capabilities. Supports interactive data discovery with smart file selection and automated dataset assembly for analysis workflows.
+
+Core Functions:
+- discover_available_files
+- smart_file_selector
+- load_csv_data
+- combine_csv_files
+- create_dataset
+- validate_data_quality
+- preprocess_dataset
+- export_dataset
+- get_file_metadata
+- resolve_file_paths
+- batch_load_files
+- merge_datasets
+- filter_dataset
+- transform_dataset
+
+LangChain Tools:
+- discover_available_files()
+- smart_file_selector()
+- load_csv_data()
+- combine_csv_files()
+- create_dataset()
+- validate_data_quality()
+- preprocess_dataset()
+- export_dataset()
+- get_file_metadata()
+- resolve_file_paths()
+- batch_load_files()
+- merge_datasets()
+- filter_dataset()
+- transform_dataset()
+
+Type: Core
+Status: Production
+Priority: High
+Used by: data_loader_agent, analysis_agent, strategy_agent, orchestrator_agent
+
+
+Documentation: tools_dataloader.md
+"""
+# Function Documentation Guidelines:
+# - Clear parameter descriptions with file path and format specifications
+# - Return value specifications with dataset structure and metadata
+# - Usage examples for different data loading scenarios
+# - Error handling for file access and format validation
+# - Performance considerations for large dataset operations
+# - Data quality validation and preprocessing guidelines
+# - Memory management for efficient data processing
+
+
 
 def log_tool_wrapper(tool_name: str):
     """Decorator to log tool calls with error handling."""

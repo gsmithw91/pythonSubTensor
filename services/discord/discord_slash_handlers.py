@@ -22,9 +22,11 @@ except ImportError:
     discord = None
     app_commands = None
 
-from logs.logger import setup_logger
+from config.logging_config import get_logger
+discord_slash_logger = get_logger("discord_slash_handlers", extra={"service":"discord"})
 
-logger = setup_logger("discord_slash", "logs/discord_bot.log")
+from config.logging_config import get_logger as _get_logger
+logger = _get_logger("discord_slash", extra={"service":"discord"})
 
 
 class BaseSlashHandler:
@@ -119,6 +121,18 @@ class GeneralHandler(BaseSlashHandler):
                 ),
                 inline=False
             )
+
+            # Rebalance
+            embed.add_field(
+                name="🧭 Rebalance",
+                value=(
+                    "`/rebalance_status` - Show drift vs targets\n"
+                    "`/rebalance_set_target` - Set target % for subnet\n"
+                    "`/rebalance_rules` - Configure drift threshold and execution\n"
+                    "`/rebalance_run_now` - Run rebalancing (dry-run/live)"
+                ),
+                inline=False
+            )
             
             # Database & Files
             embed.add_field(
@@ -133,11 +147,14 @@ class GeneralHandler(BaseSlashHandler):
                 inline=False
             )
             
-            # System Monitoring
+            # System Monitoring & Logs
             embed.add_field(
                 name="🔧 System Monitoring",
                 value=(
                     "`/retry_status` - Retry queue status\n"
+                    "`/logs_recent` - Recent log issues\n"
+                    "`/logs_startup` - Startup issues\n"
+                    "`/logs_search` - Search logs\n"
                     "**Chat:** Mention the bot or DM for natural conversation"
                 ),
                 inline=False
@@ -607,8 +624,9 @@ class AlertsHandler(BaseSlashHandler):
             backend_url = self.config.backend_base_url or "http://127.0.0.1:5001"
             
             try:
+                # Align with backend route: POST /api/services/all-subnet-alert/run-now
                 response = requests.post(
-                    f"{backend_url}/api/alerts/all-subnets/run",
+                    f"{backend_url}/api/services/all-subnet-alert/run-now",
                     timeout=60
                 )
                 
@@ -652,6 +670,208 @@ class AlertsHandler(BaseSlashHandler):
             logger.error(f"Error in alerts_run_now command: {e}")
             await interaction.followup.send("❌ Error processing alert run command", ephemeral=True)
             self.metrics["errors"] += 1
+
+    async def alerts_targets_command(self, interaction: discord.Interaction,
+                                     netuid: int,
+                                     take_profit_pct: float,
+                                     reentry_pullback_pct: float,
+                                     snapshot_id: str = ""):
+        """Create/update profit targets for the default wallet on a subnet."""
+        await interaction.response.defer(ephemeral=True)
+        try:
+            if not self._interaction_allowed(interaction):
+                await interaction.followup.send("❌ Not authorized for this command.")
+                return
+            # Admins only by default
+            if self.config.admin_user_ids and int(interaction.user.id) not in self.config.admin_user_ids:
+                await interaction.followup.send("❌ Admin permissions required.")
+                return
+
+            try:
+                from config.config import get_default_wallet_name
+                from tools.tools_database import upsert_profit_target
+                wallet = get_default_wallet_name()
+                payload = {
+                    "wallet_name": wallet,
+                    "netuid": int(netuid),
+                    "take_profit_pct": float(take_profit_pct),
+                    "reentry_pullback_pct": float(reentry_pullback_pct),
+                    "alert_enabled": True,
+                    "snapshot_id": snapshot_id or None,
+                }
+                ret = upsert_profit_target.invoke(payload) if hasattr(upsert_profit_target, 'invoke') else upsert_profit_target(**payload)
+                ok = bool(ret and ret.get("success", False))
+            except Exception as e:
+                ok = False
+                ret = {"error": str(e)}
+
+            color = 0x22c55e if ok else 0xef4444
+            desc = (f"Targets saved for wallet on subnet {netuid}: TP={take_profit_pct:.1f}%, RE={reentry_pullback_pct:.1f}%"
+                    if ok else f"Failed to save targets: {ret.get('error')}")
+            embed, view = self._make_card("Profit Targets", desc, color, [
+                {"name": "Subnet", "value": str(netuid), "inline": True},
+                {"name": "Take Profit %", "value": f"{take_profit_pct:.2f}", "inline": True},
+                {"name": "Re-Entry %", "value": f"{reentry_pullback_pct:.2f}", "inline": True},
+                {"name": "Snapshot", "value": snapshot_id or "(default)", "inline": False},
+            ], [])
+            await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+            self.metrics["commands"] += 1
+        except Exception as e:
+            logger.error(f"Error in alerts_targets command: {e}")
+            await interaction.followup.send("❌ Error updating targets", ephemeral=True)
+            self.metrics["errors"] += 1
+
+    async def alerts_targets_overview_command(self, interaction: discord.Interaction,
+                                              snapshot_id: str = "",
+                                              netuid: int = 0,
+                                              take_profit_pct: float = 0.0,
+                                              reentry_pullback_pct: float = 0.0):
+        """Show current targets and optionally update one inline."""
+        await interaction.response.defer(ephemeral=True)
+        try:
+            if not self._interaction_allowed(interaction):
+                await interaction.followup.send("❌ Not authorized for this command.")
+                return
+            from config.config import get_default_wallet_name
+            from tools.tools_database import list_profit_targets, upsert_profit_target
+            wallet = get_default_wallet_name()
+
+            # Optional update
+            if netuid and (take_profit_pct > 0 or reentry_pullback_pct > 0):
+                try:
+                    payload = {
+                        "wallet_name": wallet,
+                        "netuid": int(netuid),
+                        "take_profit_pct": float(take_profit_pct) if take_profit_pct > 0 else 10.0,
+                        "reentry_pullback_pct": float(reentry_pullback_pct) if reentry_pullback_pct > 0 else 5.0,
+                        "alert_enabled": True,
+                        "snapshot_id": snapshot_id or None,
+                    }
+                    _ = upsert_profit_target.invoke(payload) if hasattr(upsert_profit_target, 'invoke') else upsert_profit_target(**payload)
+                except Exception:
+                    pass
+
+            # Fetch targets
+            args = {"wallet_name": wallet}
+            if snapshot_id:
+                args["snapshot_id"] = snapshot_id
+            ret = list_profit_targets.invoke(args) if hasattr(list_profit_targets, 'invoke') else list_profit_targets(**args)
+            items = ret.get("targets", []) if isinstance(ret, dict) else []
+
+            # Build overview embed
+            rows = []
+            for t in items[:12]:
+                rows.append(f"{t.get('netuid')}: TP {t.get('take_profit_pct')}% | RE {t.get('reentry_pullback_pct')}%")
+            desc = "\n".join(rows) if rows else "No targets set. Use /alerts_targets to add."
+            fields = []
+            if snapshot_id:
+                fields.append({"name": "Snapshot", "value": snapshot_id, "inline": True})
+            fields.append({"name": "Count", "value": str(len(items)), "inline": True})
+            instructions = "Use /alerts_targets_overview with netuid + new percents to update inline."
+            embed, view = self._make_card("Targets Overview", desc + f"\n\n{instructions}", 0x2563EB, fields, [])
+            await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+            self.metrics["commands"] += 1
+        except Exception as e:
+            logger.error(f"Error in alerts_targets_overview: {e}")
+            await interaction.followup.send("❌ Error showing targets", ephemeral=True)
+            self.metrics["errors"] += 1
+
+    async def alerts_targets_snapshot_command(self, interaction: discord.Interaction,
+                                              snapshot_id: str,
+                                              note: str = ""):
+        """Set the active snapshot id for profit targets used by alerts."""
+        await interaction.response.defer(ephemeral=True)
+        try:
+            if not self._interaction_allowed(interaction):
+                await interaction.followup.send("❌ Not authorized for this command.")
+                return
+            if self.config.admin_user_ids and int(interaction.user.id) not in self.config.admin_user_ids:
+                await interaction.followup.send("❌ Admin permissions required.")
+                return
+            from config.config import get_default_wallet_name
+            from tools.tools_database import upsert_wallet_snapshot, set_alert_setting
+            wallet = get_default_wallet_name()
+            # Ensure snapshot exists
+            _ = upsert_wallet_snapshot.invoke({"snapshot_id": snapshot_id, "wallet_name": wallet, "note": note}) if hasattr(upsert_wallet_snapshot, 'invoke') else upsert_wallet_snapshot(snapshot_id=snapshot_id, wallet_name=wallet, note=note)
+            # Set active in settings
+            _ = set_alert_setting.invoke({"key": "profit_targets_snapshot_id", "value": snapshot_id}) if hasattr(set_alert_setting, 'invoke') else set_alert_setting(key="profit_targets_snapshot_id", value=snapshot_id)
+            embed, view = self._make_card("Active Snapshot", f"Profit targets snapshot set to '{snapshot_id}'.", 0x22c55e, [], [])
+            await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+            self.metrics["commands"] += 1
+        except Exception as e:
+            logger.error(f"Error in alerts_targets_snapshot: {e}")
+            await interaction.followup.send("❌ Error setting snapshot", ephemeral=True)
+            self.metrics["errors"] += 1
+
+
+class RebalanceHandler(BaseSlashHandler):
+    """Handles rebalance-related commands."""
+
+    async def rebalance_status_command(self, interaction: discord.Interaction):
+        await interaction.response.defer()
+        try:
+            backend_url = self.config.backend_base_url or "http://127.0.0.1:5001"
+            r = requests.get(f"{backend_url}/api/rebalance/status", timeout=20)
+            data = r.json() if r.status_code == 200 else {"success": False, "error": r.text}
+            if not data.get('success', False):
+                await interaction.followup.send(f"❌ {data.get('error','status failed')}")
+                return
+            drifts = data.get('drifts') or []
+            fields = []
+            if drifts:
+                top = drifts[:10]
+                txt = "\n".join([f"{d['netuid']}: {d['current_pct']:.2f}% → {d['target_pct']:.2f}% (Δ {d['drift_pct']:.2f}%)" for d in top])
+                fields.append({"name": "Top Drifts", "value": txt, "inline": False})
+            embed, view = self._make_card("Rebalance Status", f"Max drift: {data.get('max_drift',0):.2f}%", 0x0ea5e9, fields, [])
+            await interaction.followup.send(embed=embed, view=view)
+            self.metrics['commands'] += 1
+        except Exception as e:
+            await interaction.followup.send(f"Error: {e}")
+            self.metrics['errors'] += 1
+
+    async def rebalance_set_target_command(self, interaction: discord.Interaction, netuid: int, target_pct: float, snapshot_id: str = ""):
+        await interaction.response.defer(ephemeral=True)
+        try:
+            from config.config import get_default_wallet_name
+            wallet = get_default_wallet_name()
+            from tools.tools_database import upsert_rebalance_target
+            payload = {"wallet_name": wallet, "netuid": netuid, "target_pct": target_pct, "snapshot_id": snapshot_id}
+            res = upsert_rebalance_target.invoke(payload) if hasattr(upsert_rebalance_target, 'invoke') else upsert_rebalance_target(**payload)
+            ok = bool(res and res.get('success', False))
+            await interaction.followup.send(f"{'✅' if ok else '❌'} Target for {netuid} set to {target_pct}%", ephemeral=True)
+            self.metrics['commands'] += 1
+        except Exception as e:
+            await interaction.followup.send(f"❌ Error: {e}", ephemeral=True)
+            self.metrics['errors'] += 1
+
+    async def rebalance_rules_command(self, interaction: discord.Interaction, drift_threshold_pct: float, min_trade_tao: float, execute_auto: bool, dry_run: bool, snapshot_id: str = ""):
+        await interaction.response.defer(ephemeral=True)
+        try:
+            from config.config import get_default_wallet_name
+            wallet = get_default_wallet_name()
+            from tools.tools_database import upsert_rebalance_rule
+            payload = {"wallet_name": wallet, "snapshot_id": snapshot_id, "drift_threshold_pct": drift_threshold_pct, "min_trade_tao": min_trade_tao, "execute_auto": execute_auto, "dry_run": dry_run}
+            res = upsert_rebalance_rule.invoke(payload) if hasattr(upsert_rebalance_rule, 'invoke') else upsert_rebalance_rule(**payload)
+            ok = bool(res and res.get('success', False))
+            await interaction.followup.send(f"{'✅' if ok else '❌'} Rules saved", ephemeral=True)
+            self.metrics['commands'] += 1
+        except Exception as e:
+            await interaction.followup.send(f"❌ Error: {e}", ephemeral=True)
+            self.metrics['errors'] += 1
+
+    async def rebalance_run_now_command(self, interaction: discord.Interaction, dry_run: bool = True):
+        await interaction.response.defer()
+        try:
+            backend_url = self.config.backend_base_url or "http://127.0.0.1:5001"
+            r = requests.post(f"{backend_url}/api/rebalance/run-now", json={"dry_run": bool(dry_run)}, timeout=60)
+            data = r.json() if r.status_code == 200 else {"success": False, "error": r.text}
+            ok = bool(data.get('success', False))
+            embed, view = self._make_card("Rebalance", f"Run now → {'DRY RUN' if dry_run else 'LIVE'} • {'ok' if ok else 'failed'}", (0x22c55e if ok else 0xef4444), [], [])
+            await interaction.followup.send(embed=embed, view=view)
+            self.metrics['commands'] += 1
+        except Exception as e:
+            await interaction.followup.send(f"❌ Error: {e}")
+            self.metrics['errors'] += 1
     
     async def alerts_watchlist_command(self, interaction: discord.Interaction, 
                                      action: str = "show", netuid: int = 0, tier: str = "15m", netuids: str = ""):
@@ -1115,6 +1335,92 @@ class ServiceHandler(BaseSlashHandler):
             logger.error(f"Error in services command: {e}")
             await interaction.followup.send("❌ Error processing services command", ephemeral=True)
             self.metrics["errors"] += 1
+
+
+class LogsHandler(BaseSlashHandler):
+    """Handles logs-related slash commands via logs_agent."""
+
+    async def logs_recent_command(self, interaction: 'discord.Interaction', lookback_minutes: int = 180):
+        await interaction.response.defer(ephemeral=True)
+        try:
+            backend_url = self.config.backend_base_url or "http://127.0.0.1:5001"
+            payload = {
+                "agent_name": "logs_agent",
+                "command": "recent_errors",
+                "parameters": {"lookback_minutes": int(lookback_minutes)}
+            }
+            res = requests.post(f"{backend_url}/api/orchestrator/agent/execute", json=payload, timeout=20).json()
+            ok = bool(res.get('success', True))
+            data = (res.get('data') or {}).get('raw_result') if isinstance(res, dict) else {}
+            issues = data.get('issues', []) if isinstance(data, dict) else []
+            actions = data.get('action_items', []) if isinstance(data, dict) else []
+            # Build embed
+            fields = []
+            top = issues[:5]
+            if top:
+                txt = "\n".join([f"{i+1}. [{it.get('level','-')}] {str(it.get('message'))[:80]} (x{it.get('count')})" for i, it in enumerate(top)])
+                fields.append({"name": "Top Issues", "value": txt, "inline": False})
+            if actions:
+                txt = "\n".join([f"• {a.get('suggestion')}" for a in actions[:5]])
+                fields.append({"name": "Action Items", "value": txt or "(none)", "inline": False})
+            color = 0xef4444 if issues else 0x22c55e
+            embed, view = self._make_card("Logs: Recent Issues", f"Lookback {lookback_minutes}m", color, fields, [])
+            await interaction.followup.send(embed=embed, ephemeral=True)
+            await self._post_log("/logs_recent", f"issues={len(issues)}", ok=ok)
+        except Exception as e:
+            logger.exception("/logs_recent failed: %s", e)
+            await interaction.followup.send(f"Error: {e}", ephemeral=True)
+
+    async def logs_startup_command(self, interaction: 'discord.Interaction', lookback_minutes: int = 180):
+        await interaction.response.defer(ephemeral=True)
+        try:
+            backend_url = self.config.backend_base_url or "http://127.0.0.1:5001"
+            payload = {
+                "agent_name": "logs_agent",
+                "command": "startup_issues",
+                "parameters": {"lookback_minutes": int(lookback_minutes)}
+            }
+            res = requests.post(f"{backend_url}/api/orchestrator/agent/execute", json=payload, timeout=20).json()
+            data = (res.get('data') or {}).get('raw_result') if isinstance(res, dict) else {}
+            issues = data.get('issues', []) if isinstance(data, dict) else []
+            # Build embed with first few messages
+            fields = []
+            if issues:
+                samples = []
+                for it in issues[:3]:
+                    samples.append(f"• {str(it.get('message'))[:90]}")
+                fields.append({"name": "Examples", "value": "\n".join(samples), "inline": False})
+            color = 0xf59e0b if issues else 0x22c55e
+            embed, view = self._make_card("Logs: Startup Issues", f"Found {len(issues)} candidates", color, fields, [])
+            await interaction.followup.send(embed=embed, ephemeral=True)
+            await self._post_log("/logs_startup", f"issues={len(issues)}", ok=True)
+        except Exception as e:
+            logger.exception("/logs_startup failed: %s", e)
+            await interaction.followup.send(f"Error: {e}", ephemeral=True)
+
+    async def logs_search_command(self, interaction: 'discord.Interaction', pattern: str, case_insensitive: bool = True):
+        await interaction.response.defer(ephemeral=True)
+        try:
+            backend_url = self.config.backend_base_url or "http://127.0.0.1:5001"
+            payload = {
+                "agent_name": "logs_agent",
+                "command": "search",
+                "parameters": {"pattern": pattern, "case_insensitive": bool(case_insensitive)}
+            }
+            res = requests.post(f"{backend_url}/api/orchestrator/agent/execute", json=payload, timeout=20).json()
+            data = (res.get('data') or {}).get('raw_result') if isinstance(res, dict) else {}
+            total = int(data.get('total', 0)) if isinstance(data, dict) else 0
+            fields = []
+            if total:
+                examples = data.get('matches', [])[:3]
+                preview = "\n".join([f"• {m.get('file')}: {str(m.get('line'))[:90]}" for m in examples])
+                fields.append({"name": "Examples", "value": preview or "(none)", "inline": False})
+            embed, view = self._make_card("Logs: Search", f"Pattern matches: {total}", 0x2563EB, fields, [])
+            await interaction.followup.send(embed=embed, ephemeral=True)
+            await self._post_log("/logs_search", f"pattern={pattern} total={total}", ok=True)
+        except Exception as e:
+            logger.exception("/logs_search failed: %s", e)
+            await interaction.followup.send(f"Error: {e}", ephemeral=True)
     
     async def services_ohlc_run_now_command(self, interaction: discord.Interaction):
         """Handle /services_ohlc_run_now command - admin only."""
@@ -1132,8 +1438,9 @@ class ServiceHandler(BaseSlashHandler):
             backend_url = self.config.backend_base_url or "http://127.0.0.1:5001"
             
             try:
+                # Align with backend route: POST /api/services/ohlc-minute/run-now
                 response = requests.post(
-                    f"{backend_url}/api/services/ohlc-minute/run",
+                    f"{backend_url}/api/services/ohlc-minute/run-now",
                     timeout=120
                 )
                 

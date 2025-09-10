@@ -35,7 +35,8 @@ except Exception:
     commands = None
     app_commands = None
 
-from logs.logger import setup_logger
+from config.logging_config import get_logger
+discord_bot_logger = get_logger("discord_bot_service_legacy", extra={"service":"discord"})
 
 logger = setup_logger("discord_bot", "logs/discord_bot.log")
 

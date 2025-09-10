@@ -2,7 +2,9 @@
 import os
 import pandas as pd
 import time
-from logs.logger import data_loader_logger, log_data_combination
+from logs.logger import log_data_combination
+from config.logging_config import get_logger
+data_loader_logger = get_logger("data_loader", extra={"service":"data"})
 
 def combine_subnet_hist(folder="subnetPoolHist", output="all_subnets_hist.csv"):
     """Combine all subnetPoolHist/*.csv into one file."""

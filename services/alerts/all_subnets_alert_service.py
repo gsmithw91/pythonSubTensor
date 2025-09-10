@@ -19,13 +19,18 @@ import threading
 import time
 from typing import Dict, Any, List, Optional
 
-from logs.logger import setup_logger
+from config.logging_config import get_logger
+all_subnets_alerts_logger = get_logger("all_subnets_alert_service", extra={"service":"alerts"})
+from services.core.generic_db_service import get_generic_db_service
 from tools.url_utils import normalize_base, build_url
 
-logger = setup_logger("all_subnet_alert", "logs/all_subnet_alert.log")
+logger = get_logger("all_subnet_alert", extra={"service":"alerts"})
 
 
 class AllSubnetsAlertService:
+    # Standardized metadata
+    name: str = "all_subnets_alert"
+    version: str = "0.1.0"
     def __init__(self,
                  interval_seconds: int = 900,
                  top_n: int = 10,
@@ -63,6 +68,23 @@ class AllSubnetsAlertService:
             "top_n": self.top_n,
             "alert_channel_id": self.alert_channel_id,
         }
+
+    # BaseService-compatible helpers
+    def health_check(self) -> Dict[str, Any]:
+        try:
+            st = self.status()
+            return {"status": "ok" if st.get("running") else "degraded", "details": st}
+        except Exception as e:
+            return {"status": "error", "message": str(e)}
+
+    def get_metrics(self) -> Dict[str, Any]:
+        try:
+            # Minimal metrics for visibility; extended metrics handled in tools
+            return {
+                "top_n": int(self.top_n),
+            }
+        except Exception:
+            return {}
 
     def update_config(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
         try:
@@ -114,7 +136,7 @@ class AllSubnetsAlertService:
         # Try quick returns summary
         try:
             from tools.tools_returns_quick import quick_returns_summary
-            payload = {"netuids": netuids, "timeframe": tf, "res_hint": res, "mode": "all", "top_n": self.top_n}
+            payload = {"netuids": netuids, "timeframe": tf, "res_hint": res, "mode": "all", "top_n": self.top_n, "use_live_price_latest": True}
             qr = quick_returns_summary.invoke(payload) if hasattr(quick_returns_summary,'invoke') else quick_returns_summary(**payload)
             sections = (qr.get("summary",{}) or {}).get("sections", {}) if isinstance(qr, dict) else {}
             # Filter non-list metadata keys to satisfy tool schema (pydantic)
@@ -148,7 +170,17 @@ class AllSubnetsAlertService:
             if isinstance(embed, dict):
                 # Emphasize buy/sell signals from sections using threshold (default 3%)
                 try:
-                    thr = float(os.getenv("ALL_ALERT_SIGNAL_PCT", os.getenv("ALERT_ENTRY_5M_RET_PCT", 3.0)))
+                    # Robust parsing for env floats (tolerate inline comments)
+                    def _pf(name: str, default_val: float) -> float:
+                        val = os.getenv(name)
+                        if val is None:
+                            return default_val
+                        try:
+                            token = str(val).strip().split()[0]
+                            return float(token)
+                        except Exception:
+                            return default_val
+                    thr = _pf("ALL_ALERT_SIGNAL_PCT", _pf("ALERT_ENTRY_5M_RET_PCT", 3.0))
                     sig_fields = []
                     tg = (clean_sections.get("top_gainers") or [])
                     td = (clean_sections.get("top_decliners") or [])
@@ -160,6 +192,17 @@ class AllSubnetsAlertService:
                         sig_fields.append({"name": f"🔴 Sell Watch (≤ -{thr:.1f}%)", "value": "\n".join([f"{int(r['netuid'])} {float(r['return_pct']):+.2f}%" for r in sells]), "inline": True})
                     embed.setdefault("fields", []).extend(sig_fields)
                     embed.setdefault("fields", []).append({"name": "Legend", "value": "🟢 Buy ≥ thr | 🔴 Sell ≤ -thr", "inline": False})
+                    # Add execute hints for quick action
+                    try:
+                        suggestions: List[str] = []
+                        for r in buys[:3]:
+                            suggestions.append(f"/stake_quote netuid:{int(r['netuid'])} tao_amount:0.5")
+                        for r in sells[:3]:
+                            suggestions.append(f"/unstake_quote netuid:{int(r['netuid'])} alpha_amount:0.250000")
+                        if suggestions:
+                            embed.setdefault("fields", []).append({"name": "Try", "value": "\n".join(suggestions), "inline": False})
+                    except Exception:
+                        pass
                     # Color shift
                     if sells:
                         embed["color"] = 0xef4444
@@ -182,12 +225,35 @@ class AllSubnetsAlertService:
                                 preferred = int(td[0]["netuid"])
                     except Exception:
                         preferred = None
-                    stake_url = f"{base_ui}?netuid={preferred}" if preferred is not None else base_ui
+                    if preferred is not None:
+                        stake_url = f"{base_ui}?netuid={preferred}&prefill=stake&tao=0.5"
+                    else:
+                        stake_url = base_ui
                     embed.setdefault("buttons", []).append({"label": "Stake UI", "url": stake_url})
                 except Exception:
                     pass
                 # Attach a brief description about netuids count
                 embed["description"] = f"Evaluated from {len(netuids)} live subnets"
+                # DB logging for buy/sell signals
+                try:
+                    if os.getenv("ALERTS_DB_ENABLE", "1") in ("1","true","True"):
+                        self._log_to_db_from_sections(clean_sections, thr=float(os.getenv("ALL_ALERT_SIGNAL_PCT", os.getenv("ALERT_ENTRY_5M_RET_PCT", 3.0))), timeframe=tf, res_hint=res)
+                except Exception:
+                    pass
+                # Critical emphasis when movers exceed CRITICAL threshold
+                try:
+                    crit_thr = float(os.getenv("ALL_ALERT_CRITICAL_PCT", 10.0))
+                    tg = (clean_sections.get("top_gainers") or [])
+                    td = (clean_sections.get("top_decliners") or [])
+                    has_critical = any(abs(float(r.get("return_pct", 0.0) or 0.0)) >= crit_thr for r in (tg + td))
+                    if has_critical:
+                        embed["title"] = f"🚨 CRITICAL Movers • {embed.get('title','')}"
+                        embed["color"] = 0xdc2626
+                        embed["description"] = (embed.get("description") or "") + "\nAct now: review top movers and execute trades."
+                except Exception:
+                    pass
+                # Mark as critical to trigger mentions when configured
+                embed["critical"] = True if any(abs(float((r or {}).get("return_pct") or 0.0)) >= float(os.getenv("ALL_ALERT_CRITICAL_PCT", 10.0)) for r in (clean_sections.get("top_gainers") or []) + (clean_sections.get("top_decliners") or [])) else False
                 self._send_embed(embed)
                 logger.info("AllSubnetsAlertService sent returns summary embed")
                 return {"success": True, "evaluated": len(netuids), "mode": "returns"}
@@ -206,6 +272,12 @@ class AllSubnetsAlertService:
                 {"name": f"Top by Price ({self.top_n})", "value": fmt_top(top), "inline": False}
             ]
             embed = {"title": "All Subnets Price Snapshot", "description": f"Now | {len(rows)} subnets", "color": 0x38bdf8, "fields": fields, "buttons": [{"label": "Open Returns", "url": build_url(base, "/returns", {"scope": "all", "timeframe": tf, "res_hint": res, "mode": "all", "top_n": self.top_n})}]}
+            # DB logging for top price snapshot (info category)
+            try:
+                if os.getenv("ALERTS_DB_ENABLE", "1") in ("1","true","True"):
+                    self._log_price_snapshot(rows, top_n=self.top_n)
+            except Exception:
+                pass
             self._send_embed(embed)
             return {"success": True, "evaluated": len(rows), "mode": "live_price"}
         except Exception as e:
@@ -218,3 +290,114 @@ class AllSubnetsAlertService:
                 self._discord.notify_embed(embed, channel_id=self.alert_channel_id)
         except Exception:
             pass
+
+    def _log_to_db_from_sections(self, sections: Dict[str, Any], thr: float, timeframe: str, res_hint: str) -> None:
+        try:
+            svc = get_generic_db_service()
+            schema = {
+                "id": "INTEGER PRIMARY KEY AUTOINCREMENT",
+                "service": "TEXT",
+                "event_time": "INTEGER",
+                "run_id": "TEXT",
+                "netuid": "INTEGER",
+                "category": "TEXT",
+                "price": "REAL",
+                "change_pct": "REAL",
+                "message": "TEXT",
+                "extra": "TEXT"
+            }
+            _ = svc.create_table("alerts_log", schema=schema, primary_key=None, if_not_exists=True)
+            ts = int(time.time())
+            run_id = f"all_subnets_{ts}"
+            rows: List[Dict[str, Any]] = []
+            tg = sections.get("top_gainers") or []
+            td = sections.get("top_decliners") or []
+            buys = [r for r in tg if float(r.get("return_pct", 0)) >= thr][:10]
+            sells = [r for r in td if abs(float(r.get("return_pct", 0))) >= thr][:10]
+            for r in buys:
+                try:
+                    rows.append({
+                        "service": "all_subnets",
+                        "event_time": ts,
+                        "run_id": run_id,
+                        "netuid": int(r.get("netuid")),
+                        "category": "buy",
+                        "price": None,
+                        "change_pct": float(r.get("return_pct")),
+                        "message": None,
+                        "extra": None,
+                    })
+                except Exception:
+                    continue
+            for r in sells:
+                try:
+                    rows.append({
+                        "service": "all_subnets",
+                        "event_time": ts,
+                        "run_id": run_id,
+                        "netuid": int(r.get("netuid")),
+                        "category": "sell",
+                        "price": None,
+                        "change_pct": float(r.get("return_pct")),
+                        "message": None,
+                        "extra": None,
+                    })
+                except Exception:
+                    continue
+            # Add summary row
+            rows.append({
+                "service": "all_subnets",
+                "event_time": ts,
+                "run_id": run_id,
+                "netuid": None,
+                "category": "summary",
+                "price": None,
+                "change_pct": None,
+                "message": f"returns_summary {timeframe}/{res_hint}",
+                "extra": None,
+            })
+            if rows:
+                svc.insert_rows("alerts_log", rows)
+        except Exception as e:
+            logger.warning(f"DB log (all_subnets sections) failed: {e}")
+
+    def _log_price_snapshot(self, rows_live: List[Dict[str, Any]], top_n: int = 10) -> None:
+        try:
+            svc = get_generic_db_service()
+            schema = {
+                "id": "INTEGER PRIMARY KEY AUTOINCREMENT",
+                "service": "TEXT",
+                "event_time": "INTEGER",
+                "run_id": "TEXT",
+                "netuid": "INTEGER",
+                "category": "TEXT",
+                "price": "REAL",
+                "change_pct": "REAL",
+                "message": "TEXT",
+                "extra": "TEXT"
+            }
+            _ = svc.create_table("alerts_log", schema=schema, primary_key=None, if_not_exists=True)
+            ts = int(time.time())
+            run_id = f"all_subnets_price_{ts}"
+            # Top by price
+            top = sorted(rows_live, key=lambda r: (r.get("price_tao_per_alpha") or 0.0), reverse=True)[: top_n]
+            rows = []
+            for r in top:
+                try:
+                    rows.append({
+                        "service": "all_subnets",
+                        "event_time": ts,
+                        "run_id": run_id,
+                        "netuid": int(r.get("netuid")),
+                        "category": "info",
+                        "price": float(r.get("price_tao_per_alpha") or 0),
+                        "change_pct": None,
+                        "message": "top_by_price",
+                        "extra": None,
+                    })
+                except Exception:
+                    continue
+            if rows:
+                svc.insert_rows("alerts_log", rows)
+        except Exception as e:
+            logger.warning(f"DB log (price snapshot) failed: {e}")

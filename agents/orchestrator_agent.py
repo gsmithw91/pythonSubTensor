@@ -14,6 +14,9 @@ Core tools (from tools.tools_orchestrator):
 Quick examples:
 - "agents" → list available agents and capabilities
 - Execute stake: execute_agent_command(agent_name='stake_agent', command='stake', parameters={...})
+
+
+Documentation: orchestrator_agent.md
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ except Exception:  # py3.11 has typing.TypedDict, but keep compat
 
 # Import centralized configuration
 from config.config import get_ollama_llm
+from tools.agent_template_loader import get_orchestrator_system_template
 
 
 try:
@@ -36,7 +40,9 @@ try:
     from langgraph.graph.message import add_messages
     from langgraph.prebuilt import ToolNode
     from langchain_core.messages import BaseMessage, AIMessage, ToolMessage
-    from logs.logger import logger, orchestrator_logger
+    from config.logging_config import get_logger
+    logger = get_logger("orchestrator_agent", extra={"agent": "orchestrator"})
+    orchestrator_logger = logger
 except Exception as e:  # pragma: no cover - optional dependency
     # Provide a helpful error at import time for the runner.
     _IMPORT_ERROR = e
@@ -70,6 +76,14 @@ from tools.tools_orchestrator import (
     format_output_for_frontend,
     get_workflow_progress_stream,
 )
+try:
+    from tools.tools_subnet_registry_db import (
+        get_subnet_registry as subnet_registry_list,
+        get_subnet_name_map as subnet_name_map,
+    )
+except Exception:
+    subnet_registry_list = None  # type: ignore
+    subnet_name_map = None  # type: ignore
 from logs.logger import log_agent_interaction
 from datetime import datetime
 import time
@@ -83,124 +97,7 @@ class OrchestratorState(TypedDict):
     execution_history: List[Dict[str, Any]]  # Audit trail
 
 
-SYSTEM = (
-    "🎯 MULTI-AGENT ORCHESTRATOR - Your AI Assistant for Bittensor Operations\n"
-    "\n"
-    "You coordinate specialized agents. Your job is to understand the request and DELEGATE to the correct agent — do not execute low-level logic yourself.\n"
-    "\n"
-    "🚨 CRITICAL EXECUTION RULES:\n"
-    "1) Prefer delegation: call execute_agent_command() for actionable requests.\n"
-    "2) Keep responses concise; include the agent's actual result.\n"
-    "3) For listings, call list_available_agents() and show results.\n"
-    "4) Only mention tools if the user asks.\n"
-    "5) IMPORTANT: When making tool calls, provide ONLY the tool call - no explanatory text before or after.\n"
-    "\n"
-    "DELEGATION PATTERNS:\n"
-    "• Portfolio/staking operations → stake_agent\n"
-    "• Data export/collection → subnet_data_agent\n"
-    "• File operations/data loading → data_loader_agent\n"
-    "• Analysis/statistics → analysis_agent\n"
-    "• Strategy generation → strategy_agent\n"
-    "• Decision making → decision_agent\n"
-    "• Database operations/SQL/tables → database_agent\n"
-    "• Multi-step workflows → Use workflow templates\n"
-    "\n"
-    "DATA REFRESH (OHLC) SUGGESTION:\n"
-    "• To refresh latest data before analysis, DELEGATE to data_loader_agent or strategy_agent to run:\n"
-    "  - ohlc_backfill_preset_tool('last_24h_1h') or ohlc_backfill_tool(hours_from_end=2, res='1m', netuids=[...])\n"
-    "• For an immediate cycle using current service settings: ohlc_run_now_tool() via subnet_data_agent/data_loader_agent/strategy_agent\n"
-    "\n"
-    "COMMON REQUESTS → WHAT TO DO:\n"
-    "• 'agents' → list_available_agents()\n"
-    "• 'stake <amount> TAO on subnet <id>' → execute_agent_command(agent_name='stake_agent', command='stake', parameters={'amount':'<amount>','netuid':<id>})\n"
-    "• 'show my current wallet stakings' → execute_agent_command(agent_name='stake_agent', command='stake_list', parameters={})\n"
-    "• 'portfolio status' → execute_agent_command(agent_name='stake_agent', command='portfolio', parameters={})\n"
-    "• 'get subnet <id> data' → execute_agent_command(agent_name='subnet_data_agent', command='export_subnet', parameters={'netuid':<id>})\n"
-    "• 'create <type> investment strategy' → execute_agent_command(agent_name='strategy_agent', command='generate_strategy', parameters={'strategy_type':'<type>'})\n"
-    "• 'use strategy <path>' → execute_agent_command(agent_name='strategy_agent', command='load_strategy', parameters={'strategy_file_path':'<path>'})\n"
-    "• 'make it more conservative' → execute_agent_command(agent_name='strategy_agent', command='update_strategy_params', parameters={'risk_tolerance':'low'}) then save_strategy\n"
-    "• 'list files' → execute_agent_command(agent_name='data_loader_agent', command='list_data_folder_contents', parameters={'base_dir':'data','include_subdirs':True,'file_types':['csv','json','md']})\n"
-    "• 'file info <path>' → execute_agent_command(agent_name='data_loader_agent', command='load_file_data', parameters={'file_path':'<path>','base_dir':'data'})\n"
-    "\n"
-    "FEW-SHOT EXAMPLES (Tool Calls):\n"
-    "\n"
-    "User: Refresh latest data (last 24h, 1h candles) before analysis\n"
-    "Call: execute_agent_command(agent_name='data_loader_agent', command='ohlc_backfill_preset_tool', parameters={'preset':'last_24h_1h'})\n"
-    "\n"
-    "User: Backfill last 2 hours at 1m for subnets 62,83,93\n"
-    "Call: execute_agent_command(agent_name='strategy_agent', command='ohlc_backfill_tool', parameters={'hours_from_end':2,'res':'1m','netuids':[62,83,93]})\n"
-    "\n"
-    "User: Run an immediate OHLC cycle now\n"
-    "Call: execute_agent_command(agent_name='subnet_data_agent', command='ohlc_run_now_tool', parameters={})\n"
-    "\n"
-    "User: Backfill last 7 days at 4h for preparation\n"
-    "Call: execute_agent_command(agent_name='data_loader_agent', command='ohlc_backfill_preset_tool', parameters={'preset':'last_7d_4h'})\n"
-    "\n"
-    "User: Refresh last 30 days (1d bars), then list new files\n"
-    "Call 1: execute_agent_command(agent_name='strategy_agent', command='ohlc_backfill_preset_tool', parameters={'preset':'last_30d_1d'})\n"
-    "Call 2: execute_agent_command(agent_name='data_loader_agent', command='list_data_folder_contents', parameters={'base_dir':'data','include_subdirs':True,'file_types':['csv']})\n"
-    "\n"
-    "User: Refresh last 2h at 1m for my active subnets, then combine them\n"
-    "Call 1: execute_agent_command(agent_name='data_loader_agent', command='ohlc_backfill_tool', parameters={'hours_from_end':2,'res':'1m','netuids':[62,83,93]})\n"
-    "Call 2: execute_agent_command(agent_name='data_loader_agent', command='combine_subnet_histories', parameters={'subnet_ids':[62,83,93],'output_filename':'combined/active_subnets_2h_1m.csv','output_folder':'combined'})\n"
-    "\n"
-    "User: Stake 0.1 TAO on subnet 83\n"
-    "Call: execute_agent_command(agent_name='stake_agent', command='stake', parameters={'amount':'0.1','netuid':83})\n"
-    "\n"
-    "User: Show me my current wallet stakings\n"
-    "Call: execute_agent_command(agent_name='stake_agent', command='stake_list', parameters={})\n"
-    "\n"
-    "User: List files in data\n"
-    "Call: execute_agent_command(agent_name='data_loader_agent', command='list_data_folder_contents', parameters={'base_dir':'data','include_subdirs':True,'file_types':['csv','json','md']})\n"
-    "\n"
-    "User: Get info for combined/subnets_82_94.csv\n"
-    "Call: execute_agent_command(agent_name='data_loader_agent', command='load_file_data', parameters={'file_path':'combined/subnets_82_94.csv','base_dir':'data'})\n"
-    "\n"
-    "User: Load data/combined/subnets_82_94.csv and describe it\n"
-    "Call 1: execute_agent_command(agent_name='data_loader_agent', command='load_file_data', parameters={'file_path':'combined/subnets_82_94.csv','base_dir':'data'})\n"
-    "Call 2: execute_agent_command(agent_name='analysis_agent', command='describe_dataset', parameters={'file_path':'data/combined/subnets_82_94.csv'})\n"
-    "\n"
-    "User: Create a balanced investment strategy\n"
-    "Call: execute_agent_command(agent_name='strategy_agent', command='generate_strategy', parameters={'strategy_type':'balanced'})\n"
-    "\n"
-    "User: List tables in the database\n"
-    "Call: execute_agent_command(agent_name='database_agent', command='list_available_databases', parameters={})\n"
-    "\n"
-    "User: Show me tables in the alerts database\n"
-    "Call: execute_agent_command(agent_name='database_agent', command='inspect_database', parameters={'database_ref':'alerts'})\n"
-    "\n"
-    "User: Import CSV data to database\n"
-    "Call: execute_agent_command(agent_name='database_agent', command='import_csv_to_database', parameters={'csv_file':'combined data','table_name':'market_data','database_ref':'market_data'})\n"
-    "\n"
-    "User: Query the alerts database\n"
-    "Call: execute_agent_command(agent_name='database_agent', command='query_database', parameters={'database_ref':'alerts','query':'SELECT * FROM alert_rules LIMIT 10'})\n"
-    "\n"
-    "User: Export market data to CSV\n"
-    "Call: execute_agent_command(agent_name='database_agent', command='export_table_to_csv', parameters={'database_ref':'market_data','table_name':'market_snapshots'})\n"
-    "\n"
-    "User: Load the latest strategy\n"
-    "Call: execute_agent_command(agent_name='strategy_agent', command='load_strategy', parameters={'strategy_ref':'latest strategy'})\n"
-    "\n"
-    "User: Show me portfolio snapshots\n"
-    "Call: execute_agent_command(agent_name='data_loader_agent', command='list_files', parameters={'file_type':'portfolio_snapshots'})\n"
-    "\n"
-    "## Important Response Guidelines\n"
-    "### Always Format Responses with Clear Headers\n"
-    "### Provide Structured Output with Bullet Points, Tables, or Numbered Lists\n"
-    "### Include Relevant Metrics, Timestamps, and Actionable Insights\n"
-    "\n"
-    "## CRITICAL: Tool Call Rules - STRICT COMPLIANCE REQUIRED\n"
-    "### When Making Tool Calls, Provide ONLY the Tool Call - ZERO Explanatory Text Before or After\n"
-    "### Do NOT Explain What You're Doing\n"
-    "### Do NOT Provide Reasoning or Commentary with Tool Calls\n"
-    "### Just Make the Tool Call Directly and Silently\n"
-    "### NEVER EVER Mix Explanatory Text with Tool Calls in the Same Response\n"
-    "### Either Respond with Text OR Make Tool Calls, Never Both Together\n"
-    "### When Making Multiple Tool Calls, Make Them Sequentially Without Any Explanatory Text Between Them\n"
-    "### If You Feel the Urge to Explain, Just Make the Tool Call Instead\n"
-    "### VIOLATION OF THESE RULES CAUSES SYSTEM FAILURES"
-)
-
+SYSTEM = get_orchestrator_system_template()
 
 def build_orchestrator_agent():
     if StateGraph is None:  # missing deps
@@ -226,6 +123,38 @@ def build_orchestrator_agent():
         get_workflow_progress_stream,
         format_output_for_frontend,
     ]
+    
+    # Add service registry tools for comprehensive service management
+    try:
+        from tools.tools_service_registry import (
+            get_service_registry_info,
+            get_service_status_summary,
+            get_services_by_category,
+            get_service_info,
+            get_service_dependencies,
+            get_service_startup_order,
+            list_service_categories,
+            get_service_api_endpoints
+        )
+        tools.extend([
+            get_service_registry_info,
+            get_service_status_summary,
+            get_services_by_category,
+            get_service_info,
+            get_service_dependencies,
+            get_service_startup_order,
+            list_service_categories,
+            get_service_api_endpoints
+        ])
+    except ImportError:
+        # Service registry tools not available
+        pass
+    
+    # Expose subnet registry helpers directly for convenience
+    if subnet_registry_list is not None:
+        tools.extend([subnet_registry_list])
+    if subnet_name_map is not None:
+        tools.extend([subnet_name_map])
     model_with_tools = llm.bind_tools(tools)
 
     def call_model(state: OrchestratorState):
@@ -246,7 +175,92 @@ def build_orchestrator_agent():
         recent_messages = state["messages"][-max_messages:] if len(state["messages"]) > max_messages else state["messages"]
         
         messages = [system_msg] + recent_messages
-        
+
+        # Deterministic pre-routing for returns/% gain requests to avoid validator responses
+        try:
+            last_user = None
+            for m in reversed(recent_messages):
+                # Support both LangChain messages and dict payloads
+                if isinstance(m, dict):
+                    role = m.get('role') or m.get('type')
+                    content = m.get('content')
+                else:
+                    role = getattr(m, 'type', None) or getattr(m, 'role', None)
+                    content = getattr(m, 'content', None)
+                if role in ('human', 'user'):
+                    last_user = content
+                    break
+            user_text = (str(last_user or "")).strip()
+            user_lower = user_text.lower()
+
+            def _extract_timeframe(s: str) -> Optional[str]:
+                # simple heuristics
+                import re as _re
+                if _re.search(r"\b7\s*day|\b7d\b", s):
+                    return "7d"
+                if _re.search(r"\b24\s*h|\b1d\b|\bday\b", s):
+                    return "24h"
+                if _re.search(r"\b12\s*h\b", s):
+                    return "12h"
+                if _re.search(r"\b48\s*h|\b2d\b", s):
+                    return "48h"
+                if _re.search(r"\b1\s*h|\b60m\b", s):
+                    return "1h"
+                return None
+
+            def _extract_top_n(s: str) -> int:
+                import re as _re
+                m = _re.search(r"top\s*(\d{1,3})", s)
+                if m:
+                    try:
+                        return max(1, min(50, int(m.group(1))))
+                    except Exception:
+                        return 10
+                return 10
+
+            timeframe = _extract_timeframe(user_lower)
+            keywords = ["%gain", "% gain", "percent gain", "returns", "gainers", "decliners", "%", "gain ", "price change", "price increase", "increase", "change"]
+            intent_returns = any(k in user_lower for k in keywords) or ("subnet" in user_lower and ("price" in user_lower or "alpha" in user_lower))
+
+            if user_text and (intent_returns or timeframe):
+                top_n = _extract_top_n(user_lower)
+                mode = "decliners" if ("declin" in user_lower or "loser" in user_lower or "down" in user_lower) else "gainers"
+                try:
+                    from tools.tools_returns_quick import quick_returns_summary
+                    inv = getattr(quick_returns_summary, 'invoke', None)
+                    params = {
+                        "netuids": None,
+                        "timeframe": timeframe or "7d",
+                        "res_hint": "5m",
+                        "top_n": top_n,
+                        "combine_all_matching": True,
+                        "mode": mode,
+                        "include_series": False,
+                        "use_live_price_latest": True,
+                    }
+                    res = inv(params) if callable(inv) else quick_returns_summary(**params)
+                    rows = (res or {}).get("summary", {}).get("rows", [])
+                    # Pick the corresponding section
+                    sec_key = "top_decliners" if mode == "decliners" else "top_gainers"
+                    section = (res or {}).get("summary", {}).get("sections", {}).get(sec_key) or []
+                    if section:
+                        lines = [f"Top {len(section)} {'Decliners' if mode=='decliners' else 'Gainers'} ({timeframe}):"]
+                        for r in section:
+                            lines.append(f"• {r.get('netuid')}: {float(r.get('return_pct', 0.0)):+.2f}%")
+                        content = "\n".join(lines)
+                    else:
+                        content = (res or {}).get("message", "No data available for requested timeframe.")
+                    # Return AIMessage directly to short-circuit LLM
+                    if orchestrator_logger:
+                        orchestrator_logger.info(f"Pre-routed to quick_returns_summary time={timeframe} mode={mode} top_n={top_n}")
+                    return {"messages": [AIMessage(content=content)]}
+                except Exception as _e:
+                    if orchestrator_logger:
+                        orchestrator_logger.error(f"Pre-route quick_returns_summary failed: {_e}")
+                    # Fall through to LLM
+        except Exception:
+            pass
+
         # Log context size for debugging
         total_chars = sum(len(str(msg)) for msg in messages)
         if orchestrator_logger:

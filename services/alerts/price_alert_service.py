@@ -27,13 +27,45 @@ import time
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 
-from logs.logger import setup_logger
+from config.logging_config import get_logger
+price_alert_logger = get_logger("price_alert", extra={"service":"alerts"})
+from services.core.generic_db_service import get_generic_db_service
 from tools.url_utils import normalize_base, build_url
+from config.config import get_default_wallet_name
 
-logger = setup_logger("price_alert", "logs/price_alert.log")
+# Import the new configuration loader
+try:
+    from config.services_config_loader import (
+        get_services_config,
+        get_services_config_bool,
+        get_services_config_int,
+        get_services_config_float
+    )
+except ImportError:
+    # Fallback to environment-only if config loader not available
+    def get_services_config(key_path, env_var=None, default=None, value_type=str):
+        return os.getenv(env_var, default) if env_var else default
+    def get_services_config_bool(key_path, env_var=None, default=False):
+        val = os.getenv(env_var, str(default))
+        return val.lower() in ("1", "true", "yes", "on")
+    def get_services_config_int(key_path, env_var=None, default=0):
+        return int(os.getenv(env_var, str(default)))
+    def get_services_config_float(key_path, env_var=None, default=0.0):
+        return float(os.getenv(env_var, str(default)))
+from tools.tools_database import (
+    init_trading_schema as _db_init,
+    list_profit_targets as _db_list_targets,
+    get_alert_settings as _db_get_settings,
+)
+import sqlite3
+
+logger = get_logger("price_alert", extra={"service":"alerts"})
 
 
 class PriceAlertService:
+    # Standardized metadata
+    name: str = "price_alert"
+    version: str = "0.1.0"
     def __init__(self,
                  interval_seconds: int = 900,
                  min_change_pct: float = 0.0,
@@ -48,7 +80,12 @@ class PriceAlertService:
         self.state_path = state_path
         self._running = False
         self._thread: Optional[threading.Thread] = None
-        self._state: Dict[str, Any] = {"last": {}}  # {netuid: price}
+        # State layout:
+        #  - last: {netuid: last_seen_price}
+        #  - entry: {netuid: tracked_entry_price}
+        #  - peak: {netuid: highest_price_since_entry}
+        #  - took_profit: {netuid: bool}
+        self._state: Dict[str, Any] = {"last": {}, "entry": {}, "peak": {}, "took_profit": {}}
         self._orchestrator = orchestrator
         self._discord = discord_service
         # Tier manager (optional)
@@ -68,6 +105,11 @@ class PriceAlertService:
     def start(self) -> bool:
         if self._running:
             return False
+        try:
+            # Ensure trading schema exists for targets/ledger
+            _ = _db_init.invoke({}) if hasattr(_db_init, 'invoke') else _db_init()
+        except Exception:
+            pass
         self._running = True
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
         self._thread.start()
@@ -89,6 +131,28 @@ class PriceAlertService:
             "last_seen_count": len(self._state.get("last", {})),
             "state_path": self.state_path,
         }
+
+    # BaseService-compatible health and metrics helpers
+    def health_check(self) -> Dict[str, Any]:
+        try:
+            status = "ok" if self._running else "degraded"
+            details = {
+                "interval_seconds": self.interval_seconds,
+                "min_change_pct": self.min_change_pct,
+                "last_seen_count": len(self._state.get("last", {})),
+            }
+            return {"status": status, "details": details}
+        except Exception as e:
+            return {"status": "error", "message": str(e)}
+
+    def get_metrics(self) -> Dict[str, Any]:
+        try:
+            # Track basic counters we can derive from state; extend over time
+            return {
+                "tracked_assets": int(len(self._state.get("last", {}))),
+            }
+        except Exception:
+            return {}
     def get_config(self) -> Dict[str, Any]:
         return {
             "interval_seconds": self.interval_seconds,
@@ -158,6 +222,63 @@ class PriceAlertService:
             logger.warning(f"Failed to derive portfolio netuids: {e}")
             return []
 
+    def _load_profit_targets(self) -> Dict[int, Dict[str, float]]:
+        """Load per-netuid targets for the active wallet.
+
+        Returns a map: netuid -> {take_profit_pct, reentry_pullback_pct}
+        """
+        try:
+            wallet = get_default_wallet_name()
+            # Find active snapshot from settings or env
+            active_snapshot = None
+            try:
+                sret = _db_get_settings.invoke({"keys": ["profit_targets_snapshot_id"]}) if hasattr(_db_get_settings, 'invoke') else _db_get_settings(keys=["profit_targets_snapshot_id"])
+                active_snapshot = (sret.get("settings") or {}).get("profit_targets_snapshot_id")
+            except Exception:
+                active_snapshot = None
+            if not active_snapshot:
+                active_snapshot = os.getenv("PROFIT_TARGETS_SNAPSHOT_ID") or None
+            list_args = {"wallet_name": wallet}
+            if active_snapshot is not None:
+                list_args["snapshot_id"] = active_snapshot
+            ret = _db_list_targets.invoke(list_args) if hasattr(_db_list_targets, 'invoke') else _db_list_targets(**list_args)
+            targets = {}
+            for item in (ret.get("targets") or []):
+                try:
+                    if not bool(item.get("alert_enabled", True)):
+                        continue
+                    n = int(item.get("netuid"))
+                    targets[n] = {
+                        "take_profit_pct": float(item.get("take_profit_pct", 0.0)),
+                        "reentry_pullback_pct": float(item.get("reentry_pullback_pct", 0.0)),
+                    }
+                except Exception:
+                    continue
+            return targets
+        except Exception:
+            return {}
+
+    def _get_portfolio_positions_map(self) -> Dict[int, Dict[str, float]]:
+        """Return a map of netuid -> {tao_value, alpha_amount} for current portfolio positions."""
+        try:
+            from tools.tools_stake_enhanced import get_portfolio_status
+            res = get_portfolio_status.invoke({}) if hasattr(get_portfolio_status, 'invoke') else get_portfolio_status()
+            positions = res.get("data", {}).get("portfolio", {}).get("positions", []) if isinstance(res, dict) else []
+            m: Dict[int, Dict[str, float]] = {}
+            for p in positions or []:
+                try:
+                    n = int(p.get("netuid"))
+                except Exception:
+                    continue
+                tao_val = float(p.get("tao_value", 0.0) or 0.0)
+                alpha_amt = float(p.get("alpha_amount", 0.0) or 0.0)
+                acc = m.setdefault(n, {"tao_value": 0.0, "alpha_amount": 0.0})
+                acc["tao_value"] += tao_val
+                acc["alpha_amount"] += alpha_amt
+            return m
+        except Exception:
+            return {}
+
     def _fetch_live_prices(self) -> Dict[int, float]:
         try:
             # Prefer wrapper for normalized rows
@@ -191,6 +312,38 @@ class PriceAlertService:
         sell_watch = []      # <= -threshold
         last: Dict[str, Any] = self._state.get("last", {})
         now_seen: Dict[str, Any] = dict(last)
+        # Helper to parse float threshold envs safely (tolerate comments)
+        def _pf(name: str, default_val: float) -> float:
+            val = os.getenv(name)
+            if val is None:
+                return default_val
+            try:
+                token = str(val).strip().split()[0]
+                return float(token)
+            except Exception:
+                return default_val
+
+        # Profit targets envs
+        def _pf(name: str, default_val: float) -> float:
+            val = os.getenv(name)
+            if val is None:
+                return default_val
+            try:
+                token = str(val).strip().split()[0]
+                return float(token)
+            except Exception:
+                return default_val
+
+        # Get portfolio positions first
+        positions_map = self._get_portfolio_positions_map()
+        
+        # Per-wallet overrides via DB
+        target_overrides = self._load_profit_targets()
+        default_tp = _pf("PROFIT_TAKE_PCT", 10.0)
+        default_re = _pf("REENTRY_PULLBACK_PCT", 5.0)
+        # Compute true cost basis from ledger to override entry prices where possible
+        cost_basis: Dict[int, float] = self._compute_cost_basis_map(get_default_wallet_name(), positions_map)
+
         for n in netuids:
             cur = prices.get(n)
             if cur is None:
@@ -206,10 +359,105 @@ class PriceAlertService:
             # Collect signal buckets for UI emphasis (±3% default via tier manager thresholds)
             try:
                 if pct is not None:
-                    if pct >= float(os.getenv("PRICE_ALERT_BUY_SIGNAL_PCT", os.getenv("ALERT_ENTRY_5M_RET_PCT", 3.0))):
+                    buy_thr = _pf("PRICE_ALERT_BUY_SIGNAL_PCT", _pf("ALERT_ENTRY_5M_RET_PCT", 3.0))
+                    sell_thr = _pf("PRICE_ALERT_SELL_SIGNAL_PCT", _pf("ALERT_ENTRY_5M_RET_PCT", 3.0))
+                    if pct >= buy_thr:
                         buy_candidates.append({"netuid": n, "change_pct": pct})
-                    elif pct <= -float(os.getenv("PRICE_ALERT_SELL_SIGNAL_PCT", os.getenv("ALERT_ENTRY_5M_RET_PCT", 3.0))):
+                    elif pct <= -sell_thr:
                         sell_watch.append({"netuid": n, "change_pct": pct})
+            except Exception:
+                pass
+
+            # Initialize entry/peak tracking if missing
+            try:
+                s_entry = self._state.setdefault("entry", {})
+                s_peak = self._state.setdefault("peak", {})
+                s_tp = self._state.setdefault("took_profit", {})
+                key = str(n)
+                if key not in s_entry:
+                    # Prefer cost basis if available
+                    cb = cost_basis.get(n)
+                    s_entry[key] = float(cb) if isinstance(cb, (int, float)) and cb > 0 else float(cur)
+                # Update peak since entry
+                if key not in s_peak or float(cur) > float(s_peak.get(key, 0.0)):
+                    s_peak[key] = float(cur)
+                # Check take-profit
+                entry_price = float(s_entry.get(key, cur))
+                peak_price = float(s_peak.get(key, cur))
+                # Resolve targets (DB override per netuid, else defaults)
+                t_cfg = target_overrides.get(n, {})
+                tp_pct = float(t_cfg.get("take_profit_pct", default_tp))
+                re_pct = float(t_cfg.get("reentry_pullback_pct", default_re))
+                tp_hit = (float(cur) >= entry_price * (1.0 + tp_pct / 100.0)) and not bool(s_tp.get(key, False))
+                if tp_hit:
+                    # Build actionable alert
+                    pos = positions_map.get(n, {"tao_value": 0.0, "alpha_amount": 0.0})
+                    payload = {
+                        "title": "Take Profit Target Hit",
+                        "description": f"Subnet {n} reached +{tp_pct:.1f}% vs entry. Consider trimming to lock gains.",
+                        "netuid": n,
+                        "price": float(cur),
+                        "change_pct": ((cur / entry_price - 1.0) * 100.0),
+                        "position": {"tao_value": pos.get("tao_value", 0.0), "alpha_amount": pos.get("alpha_amount", 0.0)},
+                        "suggested_action": f"/unstake_quote netuid:{n} alpha_amount:{max(0.0, pos.get('alpha_amount', 0.0)*0.25):.6f}",
+                        "buttons": [],
+                        "tier": "tp",
+                    }
+                    try:
+                        from tools.url_utils import normalize_base, build_url
+                        backend_url = get_services_config("urls.backend_base_url", "BACKEND_BASE_URL", "http://127.0.0.1:5001")
+                        frontend_url = get_services_config("urls.frontend_base_url", "FRONTEND_BASE_URL", backend_url.replace(":5001", ":3000"))
+                        base = normalize_base(backend_url, "http://127.0.0.1:5001")
+                        base_ui = normalize_base(frontend_url, base.replace(":5001", ":3000"))
+                        payload["buttons"] = [
+                            {"label": "Returns", "url": build_url(base, "/returns", {"scope": "all", "mode": "all", "netuids": n, "timeframe": "1h", "res_hint": "1m"})},
+                            {"label": "Unstake UI", "url": f"{base_ui}?netuid={n}&prefill=unstake&alpha=0.25"},
+                        ]
+                    except Exception:
+                        pass
+                    try:
+                        if self._discord is not None:
+                            self._discord.notify_trade_alert(payload, channel_id=self.alert_channel_id)
+                    except Exception:
+                        pass
+                    # Mark as taken; start watching for re-entry
+                    s_tp[key] = True
+                    s_peak[key] = float(cur)
+                # Check re-entry only after profit taken
+                took = bool(self._state.get("took_profit", {}).get(str(n), False))
+                if took and float(cur) <= peak_price * (1.0 - re_pct / 100.0):
+                    payload = {
+                        "title": "Re-Entry Opportunity",
+                        "description": f"Subnet {n} pulled back {re_pct:.1f}% from peak. Consider re‑entry.",
+                        "netuid": n,
+                        "price": float(cur),
+                        "change_pct": ((cur / peak_price - 1.0) * 100.0),
+                        "position": positions_map.get(n, {"tao_value": 0.0, "alpha_amount": 0.0}),
+                        "suggested_action": f"/stake_quote netuid:{n} tao_amount:0.5",
+                        "buttons": [],
+                        "tier": "reentry",
+                    }
+                    try:
+                        from tools.url_utils import normalize_base, build_url
+                        backend_url = get_services_config("urls.backend_base_url", "BACKEND_BASE_URL", "http://127.0.0.1:5001")
+                        frontend_url = get_services_config("urls.frontend_base_url", "FRONTEND_BASE_URL", backend_url.replace(":5001", ":3000"))
+                        base = normalize_base(backend_url, "http://127.0.0.1:5001")
+                        base_ui = normalize_base(frontend_url, base.replace(":5001", ":3000"))
+                        payload["buttons"] = [
+                            {"label": "Returns", "url": build_url(base, "/returns", {"scope": "all", "mode": "all", "netuids": n, "timeframe": "1h", "res_hint": "1m"})},
+                            {"label": "Stake UI", "url": f"{base_ui}?netuid={n}&prefill=stake&tao=0.5"},
+                        ]
+                    except Exception:
+                        pass
+                    try:
+                        if self._discord is not None:
+                            self._discord.notify_trade_alert(payload, channel_id=self.alert_channel_id)
+                    except Exception:
+                        pass
+                    # Reset entry to current to avoid spamming, and clear took_profit
+                    self._state["entry"][str(n)] = float(cur)
+                    self._state["peak"][str(n)] = float(cur)
+                    self._state["took_profit"][str(n)] = False
             except Exception:
                 pass
             # Update last seen
@@ -217,6 +465,57 @@ class PriceAlertService:
 
         self._state["last"] = now_seen
         self._save_state()
+
+    def _compute_cost_basis_map(self, wallet_name: str, positions_map: Dict[int, Dict[str, float]]) -> Dict[int, float]:
+        """Compute average entry price (TAO/α) per netuid using trade_ledger events.
+
+        Approach: accumulate cost_tao and alpha_position using stake_add events (requires price). On stake_remove,
+        reduce alpha_position and cost_tao proportionally. Returns avg price = cost_tao / alpha_position.
+        """
+        try:
+            # Allow tests to override via env
+            db_path = os.getenv("GENERIC_DB_PATH") or get_services_config("database.generic_db_path", "GENERIC_DB_PATH", "data/system.db")
+            out: Dict[int, float] = {}
+            with sqlite3.connect(db_path) as conn:
+                for n in positions_map.keys():
+                    alpha_pos = 0.0
+                    cost_tao = 0.0
+                    rows = conn.execute(
+                        """
+                        SELECT timestamp, action, tao_amount, alpha_amount, price_tao_per_alpha
+                        FROM trade_ledger
+                        WHERE wallet_name = ? AND netuid = ?
+                        ORDER BY timestamp ASC
+                        """,
+                        (wallet_name, int(n)),
+                    ).fetchall()
+                    for (_ts, action, tao_amt, alpha_amt, price) in rows:
+                        act = (action or "").lower()
+                        if act == "stake_add":
+                            try:
+                                tao = float(tao_amt or 0.0)
+                                px = float(price or 0.0)
+                                if tao > 0 and px > 0:
+                                    add_alpha = tao / px
+                                    # new cost_tao and alpha
+                                    cost_tao += tao
+                                    alpha_pos += add_alpha
+                            except Exception:
+                                continue
+                        elif act == "stake_remove":
+                            try:
+                                a = float(alpha_amt or 0.0)
+                                if a > 0 and alpha_pos > 1e-12:
+                                    ratio = min(1.0, a / alpha_pos)
+                                    cost_tao *= (1.0 - ratio)
+                                    alpha_pos -= a
+                            except Exception:
+                                continue
+                    if alpha_pos > 1e-12 and cost_tao > 0:
+                        out[int(n)] = cost_tao / alpha_pos
+            return out
+        except Exception:
+            return {}
 
         if not lines:
             logger.info("No significant changes; nothing to alert")
@@ -271,6 +570,13 @@ class PriceAlertService:
             if to_backfill and os.getenv("PRICE_ALERT_TRIGGER_MINUTE_BACKFILL", "1") in ("1","true","True"):
                 threading.Thread(target=self._trigger_minute_backfill, args=(to_backfill,), daemon=True).start()
                 self._save_state()
+        except Exception:
+            pass
+
+        # DB logging (optional via env ALERTS_DB_ENABLE)
+        try:
+            if os.getenv("ALERTS_DB_ENABLE", "1") in ("1","true","True"):
+                self._log_to_db(changes, buy_candidates, sell_watch, msg)
         except Exception:
             pass
 
@@ -455,3 +761,66 @@ class PriceAlertService:
                         continue
             except Exception:
                 pass
+
+    def _log_to_db(self, changes: List[Dict[str, Any]], buy_candidates: Optional[List[Dict[str, Any]]], sell_watch: Optional[List[Dict[str, Any]]], message: str) -> None:
+        try:
+            svc = get_generic_db_service()
+            # Ensure alerts_log table exists
+            schema = {
+                "id": "INTEGER PRIMARY KEY AUTOINCREMENT",
+                "service": "TEXT",
+                "event_time": "INTEGER",
+                "run_id": "TEXT",
+                "netuid": "INTEGER",
+                "category": "TEXT",
+                "price": "REAL",
+                "change_pct": "REAL",
+                "message": "TEXT",
+                "extra": "TEXT"
+            }
+            _ = svc.create_table("alerts_log", schema=schema, primary_key=None, if_not_exists=True)
+            ts = int(time.time())
+            run_id = f"price_{ts}"
+            rows = []
+            bc = {int(r.get("netuid")) for r in (buy_candidates or []) if r.get("netuid") is not None}
+            sc = {int(r.get("netuid")) for r in (sell_watch or []) if r.get("netuid") is not None}
+            for c in changes or []:
+                n = c.get("netuid")
+                if n is None:
+                    continue
+                cat = "info"
+                try:
+                    n_int = int(n)
+                    if n_int in bc:
+                        cat = "buy"
+                    elif n_int in sc:
+                        cat = "sell"
+                except Exception:
+                    pass
+                rows.append({
+                    "service": "price",
+                    "event_time": ts,
+                    "run_id": run_id,
+                    "netuid": int(n),
+                    "category": cat,
+                    "price": c.get("price"),
+                    "change_pct": c.get("change_pct"),
+                    "message": None,
+                    "extra": None,
+                })
+            # Add summary row
+            rows.append({
+                "service": "price",
+                "event_time": ts,
+                "run_id": run_id,
+                "netuid": None,
+                "category": "summary",
+                "price": None,
+                "change_pct": None,
+                "message": message,
+                "extra": None,
+            })
+            if rows:
+                svc.insert_rows("alerts_log", rows)
+        except Exception as e:
+            logger.warning(f"DB log failed: {e}")

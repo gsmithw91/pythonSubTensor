@@ -28,6 +28,9 @@ from langchain_core.callbacks import CallbackManagerForToolRun
 from mcp.client.sse import sse_client
 from mcp import ClientSession
 
+# Import system template loader
+from tools.agent_template_loader import get_system_template
+
 @dataclass
 class MCPToolInfo:
     """Information about an MCP tool"""
@@ -125,14 +128,33 @@ class MCPOllamaAgent:
             print("No tools available. Agent will operate without tool capabilities.")
             return
         
-        # Create ReAct prompt template
+        # Get system template for MCP Ollama agent
+        try:
+            system_template = get_system_template("mcp_ollama_agent")
+        except FileNotFoundError:
+            # Fallback to default template if documentation not found
+            system_template = """You are an MCP-Compatible Ollama Agent that connects to the MCP gateway and can use various unified MCP tools.
+
+## Core Capabilities
+- Connect to MCP gateway at http://127.0.0.1:8010/sse
+- Discover and use available MCP tools dynamically
+- Execute tool operations through LangChain integration
+- Handle asynchronous MCP operations
+
+## Tool Usage Guidelines
+- Format Action Input as valid JSON with proper parameter names
+- Use proper tool discovery and initialization
+- Handle errors gracefully with informative messages
+- Provide clear responses about tool capabilities and results
+
+IMPORTANT: When using tools, format Action Input as valid JSON with proper parameter names."""
+
+        # Create ReAct prompt template with system template
         react_prompt = PromptTemplate.from_template(
-            """You are {agent_name}, an AI assistant with access to various MCP tools.
+            f"""{system_template}
 
 Available tools:
-{tools}
-
-IMPORTANT: When using tools, format Action Input as valid JSON with proper parameter names.
+{{tools}}
 
 Examples:
 - For echo tool: Action Input: {{"s": "Hello world"}}
@@ -144,7 +166,7 @@ Use this format:
 
 Question: the input question you must answer
 Thought: you should always think about what to do
-Action: the action to take, should be one of [{tool_names}]
+Action: the action to take, should be one of [{{tool_names}}]
 Action Input: the input to the action (valid JSON)
 Observation: the result of the action
 ... (this Thought/Action/Action Input/Observation can repeat N times)
@@ -153,8 +175,8 @@ Final Answer: the final answer to the original input question
 
 Begin!
 
-Question: {input}
-{agent_scratchpad}"""
+Question: {{input}}
+{{agent_scratchpad}}"""
         )
         
         # Create agent

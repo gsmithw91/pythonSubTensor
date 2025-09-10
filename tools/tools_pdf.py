@@ -23,6 +23,8 @@ try:
 except Exception:
     pdfplumber = None  # type: ignore
 
+from config.logging_config import get_logger
+pdf_tools_logger = get_logger("pdf_tools", extra={"service":"pdf"})
 from logs.logger import setup_logger
 
 logger = setup_logger("pdf_tools", "logs/pdf_tools.log")
@@ -87,4 +89,3 @@ def pdf_render_pages(
     except Exception as e:
         logger.error(f"pdf_render_pages failed: {e}")
         return {"success": False, "error": str(e)}
-

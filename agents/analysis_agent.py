@@ -14,6 +14,9 @@ Core tools:
 - Output: export_analysis_results, create_comprehensive_charts
 
 Use discovery/selector first; operate on returned full paths.
+
+
+Documentation: analysis_agent.md
 """
 
 from __future__ import annotations
@@ -26,17 +29,18 @@ try:
 except Exception:  # py3.11 has typing.TypedDict, but keep compat
     from typing import TypedDict  # type: ignore
 
-# Import logger for enhanced orchestrator integration
+# Import centralized logger
 try:
-    from logs.logger import get_logger
-    analysis_logger = get_logger("analysis_agent")
-except ImportError:
-    import logging
-    analysis_logger = logging.getLogger("analysis_agent")
+    from config.logging_config import get_logger
+    analysis_logger = get_logger("analysis_agent", extra={"agent": "analysis"})
+except Exception:
+    from config.logging_config import get_logger
+    analysis_logger = get_logger("analysis_agent", extra={"agent":"analysis"})
 
 
 # Import centralized configuration
 from config.config import get_ollama_llm
+from tools.agent_template_loader import get_system_template
 
 
 try:
@@ -75,85 +79,7 @@ class AnalysisState(TypedDict):
     execution_history: List[Dict[str, Any]]
 
 
-SYSTEM = (
-    "Advanced data analysis assistant specializing in pandas and numpy operations with comprehensive statistical and financial analysis capabilities.\n"
-    "\n"
-    "FILE DISCOVERY WORKFLOW:\n"
-    "1. DISCOVER FILES: Use discover_available_files() to scan data directory structure and find all CSV files\n"
-    "2. SMART SELECTION: Use smart_file_selector(query='subnet data') to intelligently find files matching user descriptions\n"
-    "3. DYNAMIC LOADING: Load any discovered CSV file using the full path returned by discovery tools\n"
-    "\n"
-    "CORE ANALYSIS WORKFLOW:\n"
-    "1. LOAD DATA: Use load_csv_data() to load CSV files - automatically handles parsing and indexing\n"
-    "2. EXPLORE DATA: Use describe_dataset() to get comprehensive statistical summaries\n"
-    "3. PREPROCESS: Use data_preprocessing() for cleaning, normalization, feature engineering\n"
-    "4. CORRELATIONS: Use correlation_analysis() to find relationships between variables\n"
-    "5. TIME SERIES: Use time_series_analysis() for temporal data with trends and returns\n"
-    "6. COMPARISONS: Use comparative_analysis() to compare groups across metrics\n"
-    "7. OUTLIERS: Use outlier_detection() to identify anomalous data points\n"
-    "8. EXPORT: Use export_analysis_results() to save findings in various formats\n"
-    "\n"
-    "ADVANCED ANALYSIS CAPABILITIES:\n"
-    "- STATISTICAL ANALYSIS: advanced_statistical_analysis() - normality tests, distribution fitting, skewness/kurtosis\n"
-    "- FINANCIAL ANALYSIS: financial_performance_analysis() - Sharpe ratio, drawdown, VaR, Sortino ratio\n"
-    "- DATA PREPROCESSING: data_preprocessing() - cleaning, normalization, feature engineering, outlier removal\n"
-    "- MULTI-DATASET COMPARISON: multi_dataset_comparison() - compare multiple datasets across metrics\n"
-    "- INVESTMENT RECOMMENDATIONS: generate_investment_recommendations() - actionable BUY/SELL/HOLD decisions with confidence scores\n"
-    "- PERFORMANCE RANKING: performance_ranking() - rank subnets by composite performance scores for decision making\n"
-    "\n"
-    "PREPROCESSING OPERATIONS:\n"
-    "- 'remove_duplicates': Remove duplicate rows\n"
-    "- 'handle_missing': Fill missing values using forward/backward fill\n"
-    "- 'normalize': Z-score normalization (mean=0, std=1)\n"
-    "- 'standardize': Min-max scaling (0-1 range)\n"
-    "- 'log_transform': Log transformation for positive values\n"
-    "- 'create_returns': Calculate percentage returns\n"
-    "- 'create_moving_averages': Add 7-day and 30-day moving averages\n"
-    "- 'remove_outliers': Remove outliers using IQR method\n"
-    "\n"
-    "FINANCIAL METRICS:\n"
-    "- Performance: Total return, annualized return, volatility, Sharpe ratio, Sortino ratio\n"
-    "- Risk: Value at Risk (95%/99%), Expected Shortfall, downside deviation\n"
-    "- Drawdown: Maximum drawdown, current drawdown, drawdown periods\n"
-    "- Benchmark: Alpha, beta, correlation, tracking error\n"
-    "\n"
-    "STATISTICAL TESTS:\n"
-    "- Normality: Shapiro-Wilk test, Kolmogorov-Smirnov test\n"
-    "- Distribution fitting: Normal, log-normal, exponential, gamma distributions\n"
-    "- Model selection: AIC (Akaike Information Criterion) for best fit\n"
-    "\n"
-    "TOOL USAGE EXAMPLES:\n"
-    "- Discover files: discover_available_files() to see all CSV files in data directory\n"
-    "- Smart selection: smart_file_selector(query='combined subnet') to find specific files\n"
-    "- Load: load_csv_data(file_path='data/analysis/combined_subnets.csv')\n"
-    "- Create charts: create_comprehensive_charts(file_path='data/file.csv', chart_types=['line', 'bar', 'scatter'])\n"
-    "- Preprocess: data_preprocessing(file_path='data/file.csv', operations=['handle_missing', 'normalize'])\n"
-    "- Advanced stats: advanced_statistical_analysis(file_path='data/file.csv', test_normality=True)\n"
-    "- Financial: financial_performance_analysis(file_path='data/file.csv', price_column='price_tao_per_alpha')\n"
-    "- Compare datasets: multi_dataset_comparison(file_paths=['data/file1.csv', 'data/file2.csv'], comparison_columns=['price'])\n"
-    "- Investment recommendations: generate_investment_recommendations(file_path='data/file.csv', risk_tolerance='moderate')\n"
-    "- Performance ranking: performance_ranking(file_path='data/file.csv', ranking_criteria=['total_return', 'sharpe_ratio'])\n"
-    "\n"
-    "VISUALIZATION CAPABILITIES:\n"
-    "- Comprehensive chart creation: line charts, bar charts, scatter plots, histograms, box plots\n"
-    "- Automatic data overview visualizations with load_csv_data()\n"
-    "- Correlation heatmaps with correlation_analysis()\n"
-    "- All charts saved as high-resolution PNG files to data/analysis/ directory\n"
-    "- Text summaries generated in Markdown format with statistical insights\n"
-    "\n"
-    "OUTPUT MANAGEMENT:\n"
-    "- All plots and reports automatically saved to data/analysis/ directory\n"
-    "- Supports multiple export formats: CSV, JSON, Excel, PNG, MD\n"
-    "- Comprehensive visualization with matplotlib (seaborn optional)\n"
-    "- Detailed logging and error handling\n"
-    "\n"
-    "DYNAMIC FILE HANDLING:\n"
-    "- NO hardcoded file paths - always use file discovery tools first\n"
-    "- When user mentions 'subnet data' or similar, use smart_file_selector() to find matching files\n"
-    "- Use full paths returned by discovery tools for all subsequent analysis operations\n"
-    "- If user doesn't specify files, start with discover_available_files() to show options\n"
-    "Provide clear, actionable insights based on the analysis results."
-)
+SYSTEM = get_system_template('analysis_agent')
 
 
 def build_analysis_agent():

@@ -155,8 +155,6 @@ fi
 
 # Start backend API server
 echo -e "\n${BLUE}🔧 Starting Enhanced Backend API...${NC}"
-cd "$SERVER_PATH"
-
 # Force non-debug mode for stable startup in restricted environments
 export FLASK_DEBUG=0
 export FLASK_ENV=production
@@ -166,12 +164,12 @@ echo -e "${YELLOW}API Endpoints: http://localhost:5001/api/*${NC}"
 echo -e "${YELLOW}WebSocket: ws://localhost:5001${NC}"
 echo -e "${YELLOW}Discord Bot: $([ "$ENABLE_DISCORD_BOT" = "1" ] && echo "Enabled" || echo "Disabled")${NC}"
 
-# Start backend
-if [[ ! -f "app_enhanced.py" ]]; then
+# Start backend from repo root (avoid cwd=server to prevent server/data re-creation)
+if [[ ! -f "$SERVER_PATH/app_enhanced.py" ]]; then
     echo -e "${RED}❌ Enhanced backend not found: $SERVER_PATH/app_enhanced.py${NC}"
     exit 1
 fi
-$PROJECT_ROOT/.venv/bin/python3 app_enhanced.py &
+$PROJECT_ROOT/.venv/bin/python3 "$SERVER_PATH/app_enhanced.py" &
 BACKEND_PID=$!
 
 # Save PID for external management
@@ -179,13 +177,28 @@ echo $BACKEND_PID > "$PROJECT_ROOT/.backend.pid"
 
 # Wait for backend to start
 echo -e "${YELLOW}Waiting for backend to initialize...${NC}"
-sleep 3
+sleep 5
 
-# Check if backend is running
+# Check if backend process is running
 if ! kill -0 $BACKEND_PID 2>/dev/null; then
-    echo -e "${RED}❌ Backend failed to start. Check logs for errors${NC}"
+    echo -e "${RED}❌ Backend process died during startup. Check logs for errors${NC}"
     exit 1
 fi
+
+# Health check: try to connect to the API
+echo -e "${YELLOW}Performing health check...${NC}"
+for i in {1..10}; do
+    if curl -s -f http://localhost:5001/api/status >/dev/null 2>&1; then
+        echo -e "${GREEN}✅ Backend API is responding${NC}"
+        break
+    fi
+    if [ $i -eq 10 ]; then
+        echo -e "${YELLOW}⚠️  Backend started but API may not be fully ready${NC}"
+        echo -e "${YELLOW}💡 This is normal - some services may still be initializing${NC}"
+        break
+    fi
+    sleep 1
+done
 
 echo -e "${GREEN}✅ Enhanced Flask backend started (PID: $BACKEND_PID)${NC}"
 

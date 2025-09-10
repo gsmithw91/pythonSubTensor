@@ -16,9 +16,11 @@ try:
 except ImportError:
     discord = None
 
-from logs.logger import setup_logger
+from config.logging_config import get_logger
+discord_chat_logger = get_logger("discord_chat_handler", extra={"service":"discord"})
 
-logger = setup_logger("discord_chat", "logs/discord_bot.log")
+from config.logging_config import get_logger as _get_logger
+logger = _get_logger("discord_chat", extra={"service":"discord"})
 
 
 class ChatHandler:

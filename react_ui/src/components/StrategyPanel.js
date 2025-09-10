@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import orchestratorApi from '../services/orchestratorApi';
+import useComponentLogger from '../hooks/useComponentLogger';
 
 const StrategyPanel = ({ onUseInChat = null, onQuickEditInChat = null }) => {
+  const logger = useComponentLogger('StrategyPanel');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [strategies, setStrategies] = useState([]);
@@ -17,13 +19,17 @@ const StrategyPanel = ({ onUseInChat = null, onQuickEditInChat = null }) => {
     try {
       setLoading(true);
       setError('');
+      const t0 = performance.now();
+      logger.apiCall('/api/strategies/list', 'GET');
       const res = await orchestratorApi.listStrategies();
+      logger.apiResponse('/api/strategies/list', !!(res && res.result && res.result.success), res || {}, Math.round(performance.now() - t0));
       if (res && res.result && res.result.success) {
         setStrategies(res.result.strategies || []);
       } else {
         setError(res?.error || 'Failed to load strategies');
       }
     } catch (e) {
+      logger.error('Failed to list strategies', e);
       setError(e.message);
     } finally {
       setLoading(false);
@@ -36,6 +42,7 @@ const StrategyPanel = ({ onUseInChat = null, onQuickEditInChat = null }) => {
     try {
       setGenLoading(true);
       setGenMsg('');
+      logger.userInteraction('click_generate', 'button', { type });
       const res = await orchestratorApi.generateStrategy({ strategy_type: type });
       if (res && res.result && res.result.strategy_file) {
         setGenMsg(`Generated: ${res.result.strategy_file}`);
@@ -46,6 +53,7 @@ const StrategyPanel = ({ onUseInChat = null, onQuickEditInChat = null }) => {
         setGenMsg('Done');
       }
     } catch (e) {
+      logger.error('Generate strategy failed', e);
       setGenMsg('Error: ' + e.message);
     } finally {
       setGenLoading(false);
@@ -59,6 +67,7 @@ const StrategyPanel = ({ onUseInChat = null, onQuickEditInChat = null }) => {
       setPreviewError('');
       setPreviewData(null);
       setPreviewTitle(filePath);
+      logger.userInteraction('open_preview', 'link', { filePath });
       const res = await orchestratorApi.loadStrategy({ file_path: filePath });
       if (res && res.result && res.result.success && res.result.strategy) {
         setPreviewData(res.result.strategy);
@@ -68,6 +77,7 @@ const StrategyPanel = ({ onUseInChat = null, onQuickEditInChat = null }) => {
         setPreviewError('Failed to load strategy');
       }
     } catch (e) {
+      logger.error('Preview load failed', e);
       setPreviewError(e.message);
     } finally {
       setPreviewLoading(false);

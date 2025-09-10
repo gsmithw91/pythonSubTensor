@@ -16,7 +16,60 @@ except Exception:  # pragma: no cover - optional
 
 from . import taoTools as tt
 from logs.logger import log_tool_call
+from config.logging_config import get_logger
+tao_logger = get_logger("tao_tools", extra={"service":"tao"})
 import time as _time
+
+"""
+TAO Tools - TAO-specific data collection and processing toolkit providing TAO price history, OHLC data, market metrics, and price analysis functionality. Complements subnet tools by focusing specifically on TAO token data and market analysis.
+
+Core Functions:
+- fetch_tao_price_history
+- fetch_tao_ohlc
+- get_tao_market_metrics
+- calculate_tao_returns
+- export_tao_data
+
+LangChain Tools:
+- fetch_tao_price_history()
+- fetch_tao_ohlc()
+- get_tao_market_metrics()
+- calculate_tao_returns()
+- export_tao_data()
+
+Type: Core
+Status: Production
+Priority: Medium
+Used by: subnet_data_agent, analysis_agent, strategy_agent
+
+
+Documentation: tools_tao.md
+"""
+# Function Documentation Guidelines:
+# - Clear parameter descriptions with date ranges and timeframe options
+# - Return value specifications with price data structures
+# - Usage examples for market analysis scenarios
+# - Error handling for API failures and data validation
+# - Performance considerations for large historical datasets
+# - Integration patterns with analysis tools
+
+# Function Documentation Guidelines:
+# - Clear parameter descriptions with date ranges and timeframe options
+# - Return value specifications with price data structures
+# - Usage examples for market analysis scenarios
+# - Error handling for API failures and data validation
+# - Performance considerations for large historical datasets
+# - Integration patterns with analysis tools
+
+# Function Documentation Guidelines:
+# - Clear parameter descriptions with date ranges and timeframe options
+# - Return value specifications with price data structures
+# - Usage examples for market analysis scenarios
+# - Error handling for API failures and data validation
+# - Performance considerations for large historical datasets
+# - Integration patterns with analysis tools
+
+
 
 def log_tool_wrapper(tool_name: str):
     """Decorator to log tool calls with error handling."""

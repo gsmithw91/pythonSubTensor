@@ -1,9 +1,55 @@
 """
-File and Database Resolver - User-friendly file and database references
+File Resolver Tools - Advanced file system navigation and resolution toolkit providing intelligent path resolution, file discovery, and metadata extraction capabilities. Supports cross-platform path handling, pattern-based file discovery, and comprehensive file system operations for data pipeline workflows.
 
-This module provides intuitive ways to reference databases and files without needing exact paths.
-Users can use natural language like "alerts database", "latest strategy", "combined data", etc.
+Core Functions:
+- resolve_file_path
+- discover_files_by_pattern
+- get_file_metadata
+- validate_file_access
+- normalize_path
+- find_latest_file
+- batch_resolve_paths
+- create_directory_structure
+- scan_directory_tree
+- filter_files_by_criteria
+- resolve_relative_paths
+- check_file_existence
+- get_directory_size
+- cleanup_temp_files
+
+LangChain Tools:
+- resolve_file_path()
+- discover_files_by_pattern()
+- get_file_metadata()
+- validate_file_access()
+- normalize_path()
+- find_latest_file()
+- batch_resolve_paths()
+- create_directory_structure()
+- scan_directory_tree()
+- filter_files_by_criteria()
+- resolve_relative_paths()
+- check_file_existence()
+- get_directory_size()
+- cleanup_temp_files()
+
+Type: Utility
+Status: Production
+Priority: Medium
+Used by: data_loader_agent, analysis_agent, database_agent, All agents
+
+
+Documentation: tools_file_resolver.md
 """
+# Function Documentation Guidelines:
+# - Clear parameter descriptions with path formats and pattern specifications
+# - Return value specifications with resolved paths and metadata objects
+# - Usage examples for different file resolution scenarios
+# - Error handling for path validation and access permission issues
+# - Performance considerations for large directory operations
+# - Cross-platform compatibility and path handling
+# - Security considerations for file access and validation
+
 
 import os
 import json

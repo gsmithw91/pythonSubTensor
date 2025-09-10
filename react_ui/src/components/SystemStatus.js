@@ -1,7 +1,9 @@
 import React from 'react';
 import { Server, Wifi, WifiOff, AlertTriangle, CheckCircle } from 'lucide-react';
+import useComponentLogger from '../hooks/useComponentLogger';
 
 const SystemStatus = ({ isConnected, systemInfo }) => {
+  const logger = useComponentLogger('SystemStatus');
   const getConnectionStatus = () => {
     if (isConnected) {
       return {
@@ -25,7 +27,7 @@ const SystemStatus = ({ isConnected, systemInfo }) => {
   const status = getConnectionStatus();
 
   return (
-    <div className="bg-white rounded-lg shadow-lg p-4">
+    <div className="bg-white rounded-lg shadow-lg p-4" data-testid="panel-system-status">
       <div className="flex items-center mb-4">
         <Server className="w-5 h-5 text-blue-600 mr-2" />
         <h3 className="text-lg font-semibold text-gray-800">System Status</h3>
@@ -34,7 +36,7 @@ const SystemStatus = ({ isConnected, systemInfo }) => {
       {/* Connection Status */}
       <div className={`flex items-center p-3 rounded-lg border ${status.bgColor} ${status.borderColor} mb-4`}>
         {status.icon}
-        <span className={`ml-2 font-medium ${status.color}`}>
+        <span className={`ml-2 font-medium ${status.color}`} data-testid="connection-text">
           {status.text}
         </span>
       </div>

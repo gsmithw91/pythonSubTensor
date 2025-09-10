@@ -12,8 +12,8 @@ from typing import Dict, List, Any, Optional
 from langchain_core.tools import tool
 
 # Setup logging
-from logs.logger import setup_logger
-data_fast_logger = setup_logger("data_fast_tools", "logs/data_fast.log")
+from config.logging_config import get_logger
+data_fast_logger = get_logger("data_fast_tools", extra={"service":"data"})
 
 # Data folder base path
 DATA_BASE_PATH = Path("data")

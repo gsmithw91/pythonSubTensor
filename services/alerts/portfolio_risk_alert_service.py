@@ -17,9 +17,10 @@ from dataclasses import dataclass, asdict
 from typing import Dict, Any, Optional, Tuple, List
 import os
 
-from logs.logger import setup_logger
+from config.logging_config import get_logger
+risk_alert_logger = get_logger("portfolio_risk_alert", extra={"service":"alerts"})
 
-logger = setup_logger("portfolio_risk_service", "logs/portfolio_risk_service.log")
+logger = get_logger("portfolio_risk_service", extra={"service":"alerts"})
 
 try:
     from tools.tools_alerts_portfolio import evaluate_portfolio_risk_alerts as _eval_risk
@@ -28,12 +29,14 @@ except Exception:
 
 try:
     # Optional discord service will be injected by server
-    from services.discord import DiscordBotService  # noqa: F401
+    from services.discord.discord_bot_service_enhanced import DiscordBotService  # noqa: F401
 except Exception:
     DiscordBotService = None  # type: ignore
 
 try:
-    from services.notify.notifiers import send_telegram_message, send_email_smtp, send_webhook
+    from services.notify.telegram_notifier import send_telegram_message
+    from services.notify.email_notifier import send_email_smtp  
+    from services.notify.webhook_notifier import send_webhook
 except Exception:
     def send_telegram_message(text: str, **kwargs):  # type: ignore
         return False
@@ -56,6 +59,9 @@ class PortfolioRiskConfig:
 
 
 class PortfolioRiskAlertService:
+    # Standardized metadata
+    name: str = "portfolio_risk_alert"
+    version: str = "0.1.0"
     def __init__(self, *,
                  interval_seconds: int = 900,
                  exposure_cap_pct: float = 60.0,
@@ -65,7 +71,8 @@ class PortfolioRiskAlertService:
                  escalate_after: int = 3,
                  channels: Optional[List[str]] = None,
                  alert_channel_id: Optional[int] = None,
-                 discord_service=None):
+                 discord_service=None,
+                 alerts_router=None):
         self.config = PortfolioRiskConfig(
             interval_seconds=interval_seconds,
             exposure_cap_pct=exposure_cap_pct,
@@ -82,6 +89,7 @@ class PortfolioRiskAlertService:
         self._repeat_count: Dict[str, int] = {}
         self._last_var: Optional[float] = None
         self._discord = discord_service
+        self._alerts_router = alerts_router
 
     def start(self) -> bool:
         if self._running:
@@ -107,6 +115,21 @@ class PortfolioRiskAlertService:
             "config": asdict(self.config),
             "last_var": self._last_var,
         }
+
+    # BaseService-compatible helpers
+    def health_check(self) -> Dict[str, Any]:
+        try:
+            st = self.status()
+            return {"status": "ok" if st.get("running") else "degraded", "details": st}
+        except Exception as e:
+            return {"status": "error", "message": str(e)}
+
+    def get_metrics(self) -> Dict[str, Any]:
+        try:
+            val = self._last_var
+            return {"var95_last": float(val) if isinstance(val, (int, float)) else None}
+        except Exception:
+            return {}
 
     def get_config(self) -> Dict[str, Any]:
         return asdict(self.config)
@@ -182,11 +205,28 @@ class PortfolioRiskAlertService:
                     from tools.url_utils import normalize_base, build_url
                     base = normalize_base(os.getenv("BACKEND_BASE_URL"), "http://127.0.0.1:5001")
                     base_ui = normalize_base(os.getenv("FRONTEND_BASE_URL") or base.replace(":5001", ":3000"))
+                    # Build suggestions based on issue type
+                    suggestions: List[str] = []
+                    try:
+                        itype = (issue or {}).get("type")
+                        if itype == "concentration" and n is not None:
+                            suggestions.append(f"/unstake_quote netuid:{int(n)} alpha_amount:0.250000")
+                        elif itype == "max_weight" and n is not None:
+                            suggestions.append(f"/unstake_quote netuid:{int(n)} alpha_amount:0.250000")
+                        else:
+                            # Generic portfolio actions
+                            suggestions.append("/portfolio")
+                    except Exception:
+                        pass
+                    em_fields = [{"name": k, "value": v, "inline": True} for (k, v) in (fields or [])]
+                    if suggestions:
+                        em_fields.append({"name": "Try", "value": "\n".join(suggestions), "inline": False})
                     em = {
-                        "title": title,
-                        "description": description,
+                        "title": (f"🚨 {title}" if level == "urgent" else title),
+                        "description": (description + ("\nImmediate action recommended." if level == "urgent" else "")),
                         "color": color,
-                        "fields": [{"name": k, "value": v, "inline": True} for (k, v) in (fields or [])]
+                        "fields": em_fields,
+                        "critical": True if level == "urgent" else False,
                     }
                     btns = [{"label": "Open Returns", "url": build_url(base, "/returns", {"scope": "all", "mode": "all", "timeframe": "1h", "res_hint": "1m"})}]
                     if n is not None:
@@ -221,6 +261,24 @@ class PortfolioRiskAlertService:
                 send_webhook(url, payload)
             except Exception:
                 pass
+
+        # Route to centralized alerts router (DB + Discord) for auditing and UI
+        try:
+            if self._alerts_router is not None:
+                severity = "critical" if level == "urgent" else ("warning" if level == "elevated" else "info")
+                payload = {
+                    "issue": issue or {},
+                    "fields": dict(fields) if fields else {},
+                }
+                self._alerts_router.emit_alert(
+                    source="portfolio_risk",
+                    severity=severity,
+                    message=description,
+                    payload=payload,
+                    channels=["discord"],
+                )
+        except Exception:
+            pass
 
     def _cycle(self) -> Dict[str, Any]:
         if _eval_risk is None:

@@ -11,12 +11,14 @@ import {
   BarChart3,
   RefreshCw
 } from 'lucide-react';
-import { orchestratorApi } from '../services/orchestratorApi';
 import './PortfolioDashboard.css';
-import { componentLogger as Logger } from '../utils/logger';
+import RebalancePanel from './RebalancePanel';
+import FrontendLogger from '../utils/logger';
 import SubnetIcon from './SubnetIcon';
 import SubnetGrid from './SubnetGrid';
-import { getSubnetDisplayName, getSubnetDescription } from '../utils/subnetAssets';
+import { getSubnetDisplayName, getSubnetDescription, refreshSubnetNameMap } from '../utils/subnetAssets';
+
+const Logger = new FrontendLogger('PortfolioDashboard');
 
 const PortfolioDashboard = ({ orchestratorApi }) => {
   const [portfolioData, setPortfolioData] = useState(null);
@@ -27,68 +29,107 @@ const PortfolioDashboard = ({ orchestratorApi }) => {
   const [selectedSnapshot, setSelectedSnapshot] = useState('latest');
   const [snapshotInfo, setSnapshotInfo] = useState(null);
   const [rebalanceInfo, setRebalanceInfo] = useState(null);
+  const [usingLiveData, setUsingLiveData] = useState(false);
   const [rebalancing, setRebalancing] = useState(false);
+  const [missingAssets, setMissingAssets] = useState([]);
+
+  // Normalize a subnet identifier from various possible payload shapes
+  const getPositionSubnetId = (position, index) => {
+    const cand = position?.subnet_id ?? position?.netuid ?? position?.subnetId ?? (index != null ? index + 1 : undefined);
+    if (cand == null) return undefined;
+    const n = typeof cand === 'string' ? parseInt(cand, 10) : cand;
+    return Number.isFinite(n) ? n : undefined;
+  };
 
   useEffect(() => {
     Logger.componentDidMount('PortfolioDashboard');
+    // Attempt to refresh subnet names from backend registry (best-effort)
+    refreshSubnetNameMap().catch(() => {});
     fetchAvailableSnapshots();
     fetchPortfolioData();
   }, []);
 
   const fetchAvailableSnapshots = async () => {
     try {
-      Logger.apiCall('/api/portfolio/snapshots', 'GET', {
-        timestamp: Date.now()
-      });
-      
-      const response = await fetch('/api/portfolio/snapshots');
-      const data = await response.json();
-      
-      if (data.success) {
-        setAvailableSnapshots(data.snapshots || []);
+      Logger.apiCall('/api/portfolio/snapshots', 'GET', { timestamp: Date.now() });
+      const res = await orchestratorApi.getPortfolioSnapshots();
+      if (res && res.success) {
+        setAvailableSnapshots(res.snapshots || []);
         Logger.apiResponse('/api/portfolio/snapshots', true, {
-          count: data.snapshots?.length || 0,
-          latest: data.latest?.filename
+          count: res.snapshots?.length || 0,
+          latest: res.latest?.filename
         }, 0);
       } else {
-        throw new Error(data.error || 'Failed to fetch snapshots');
+        throw new Error(res?.error || 'Failed to fetch snapshots');
       }
     } catch (err) {
-      Logger.apiResponse('/api/portfolio/snapshots', false, {
-        error: err.message
-      }, 0);
-      console.warn('Could not fetch available snapshots:', err.message);
+      Logger.apiResponse('/api/portfolio/snapshots', false, { error: err.message }, 0);
+      Logger.warn('Could not fetch available snapshots', { error: err.message });
     }
   };
 
   const fetchPortfolioData = async (snapshotFilename = null) => {
     setIsLoading(true);
     setError(null);
+    setUsingLiveData(false);
     
     Logger.userInteraction('portfolio_fetch_started', 'portfolio_dashboard', {
       timestamp: Date.now(),
       snapshot: snapshotFilename || 'latest'
     });
 
-    const endpoint = snapshotFilename && snapshotFilename !== 'latest' 
+    const endpoint = snapshotFilename && snapshotFilename !== 'latest'
       ? `/api/portfolio/snapshot/${snapshotFilename}`
       : '/api/portfolio/snapshot/latest';
 
     try {
+      // First, force-refresh positions via btcli stake list so we have fresh data
+      try {
+        const fresh = await orchestratorApi.getActivePositionsFresh();
+        if (fresh && fresh.success && fresh.data && Array.isArray(fresh.data.positions) && fresh.data.positions.length > 0) {
+          setPortfolioData(fresh.data);
+          setSnapshotInfo({ timestamp: fresh.data?._metadata?.timestamp, wallet_name: fresh.data?._metadata?.wallet_name });
+          setLastUpdated(new Date());
+          setUsingLiveData(true);
+          // We continue to fetch snapshot below; fresh data is already visible
+        }
+      } catch (e) {
+        // Non-fatal: proceed with normal flow
+      }
       
       Logger.apiCall(endpoint, 'GET', {
         snapshot: snapshotFilename || 'latest'
       });
       
-      const response = await fetch(endpoint);
-      const result = await response.json();
+      let result;
+      const t0 = performance.now();
+      if (snapshotFilename && snapshotFilename !== 'latest') {
+        result = await orchestratorApi.getPortfolioSnapshotByFilename(snapshotFilename);
+      } else {
+        result = await orchestratorApi.getLatestPortfolioSnapshot();
+      }
 
-      if (result.success && result.data) {
+      // If no snapshots or empty data, fall back to live status
+      if (!result || result.success === false || !result.data || (Array.isArray(result.data.positions) && result.data.positions.length === 0)) {
+        const liveRes = await orchestratorApi.getLivePortfolioStatus();
+        if (liveRes && liveRes.success && liveRes.data) {
+          setUsingLiveData(true);
+          result = liveRes;
+        } else {
+          // Final fallback: read active positions from DB if available
+          const dbRes = await orchestratorApi.getActivePositions();
+          if (dbRes && dbRes.success && dbRes.data) {
+            result = dbRes;
+          }
+        }
+      }
+
+      if (result && result.success && result.data) {
         Logger.apiResponse(endpoint, true, {
           dataKeys: Object.keys(result.data || {}),
-          snapshotInfo: result.snapshot_info,
+          snapshotInfo: result.snapshot_info || result.live_info || null,
           timestamp: Date.now()
-        }, 0);
+        }, Math.round(performance.now() - t0));
 
         // Prefer standardized frontend payload if present
         const frontend = result.frontend || (result.data && result.data.frontend);
@@ -98,8 +139,28 @@ const PortfolioDashboard = ({ orchestratorApi }) => {
         } else {
           setPortfolioData(result.data);
         }
-        setSnapshotInfo(result.snapshot_info);
+        setSnapshotInfo(result.snapshot_info || result.live_info || null);
         setLastUpdated(new Date());
+
+        // Check assets for current netuids (best-effort)
+        try {
+          const nets = (result.data?.positions || [])
+            .map((p, i) => getPositionSubnetId(p, i))
+            .filter((v) => v !== undefined && v !== null);
+          if (nets.length) {
+            const check = await orchestratorApi.checkSubnetAssets(nets);
+            if (check && check.success && check.assets) {
+              const missing = Object.entries(check.assets)
+                .filter(([, v]) => !v.exists)
+                .map(([k]) => parseInt(k, 10));
+              setMissingAssets(missing);
+            }
+          } else {
+            setMissingAssets([]);
+          }
+        } catch (e) {
+          // ignore
+        }
       } else {
         throw new Error(result.error || 'No portfolio data received');
       }
@@ -131,6 +192,7 @@ const PortfolioDashboard = ({ orchestratorApi }) => {
   };
 
   const handleRefresh = () => {
+    Logger.userInteraction('refresh_clicked', 'refresh-button', { snapshot: selectedSnapshot });
     fetchPortfolioData(selectedSnapshot === 'latest' ? null : selectedSnapshot);
   };
 
@@ -219,11 +281,11 @@ const PortfolioDashboard = ({ orchestratorApi }) => {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="portfolio-dashboard-container mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-6 space-y-6">
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-2xl font-bold text-gray-900">Portfolio Dashboard</h2>
+          <h2 className="text-2xl font-bold text-gray-900" data-testid="title-dashboard">Portfolio Dashboard</h2>
           <div className="flex items-center space-x-4">
             <p className="text-gray-600">Real-time Bittensor investment overview</p>
             {snapshotInfo && (
@@ -243,7 +305,7 @@ const PortfolioDashboard = ({ orchestratorApi }) => {
             <select
               id="snapshot-select"
               value={selectedSnapshot}
-              onChange={handleSnapshotChange}
+              onChange={(e)=>{ Logger.userInteraction('change','snapshot',{value:e.target.value}); handleSnapshotChange(e); }}
               className="px-3 py-1 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
               <option value="latest">Latest</option>
@@ -253,9 +315,13 @@ const PortfolioDashboard = ({ orchestratorApi }) => {
                 </option>
               ))}
             </select>
+            {usingLiveData && (
+              <span className="text-xs px-2 py-1 rounded-full bg-green-100 text-green-700">Live</span>
+            )}
           </div>
           
           <button
+            data-testid="dashboard-refresh"
             onClick={handleRefresh}
             disabled={isLoading}
             className="flex items-center space-x-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50"
@@ -272,7 +338,7 @@ const PortfolioDashboard = ({ orchestratorApi }) => {
           <div className="flex items-center justify-between">
             <div>
               <p className="text-sm font-medium text-gray-600">Total Value</p>
-              <p className="text-2xl font-bold text-gray-900">{portfolio.total_value.toFixed(2)} TAO</p>
+              <p className="text-2xl font-bold text-gray-900">{Number(portfolio.total_value || 0).toFixed(2)} TAO</p>
               <p className={`text-sm ${getPerformanceColor(portfolio.performance?.daily_return)}`}>
                 {portfolio.performance?.daily_return || 'N/A'} today
               </p>
@@ -285,7 +351,7 @@ const PortfolioDashboard = ({ orchestratorApi }) => {
           <div className="flex items-center justify-between">
             <div>
               <p className="text-sm font-medium text-gray-600">Active Stake</p>
-              <p className="text-2xl font-bold text-gray-900">{portfolio.total_stake.toFixed(2)} TAO</p>
+              <p className="text-2xl font-bold text-gray-900">{Number(portfolio.total_stake || 0).toFixed(2)} TAO</p>
               <p className="text-sm text-gray-500">
                 {portfolio.positions?.length || 0} positions
               </p>
@@ -298,7 +364,7 @@ const PortfolioDashboard = ({ orchestratorApi }) => {
           <div className="flex items-center justify-between">
             <div>
               <p className="text-sm font-medium text-gray-600">Available</p>
-              <p className="text-2xl font-bold text-gray-900">{portfolio.available_balance.toFixed(2)} TAO</p>
+              <p className="text-2xl font-bold text-gray-900">{Number(portfolio.available_balance || 0).toFixed(2)} TAO</p>
               <p className="text-sm text-gray-500">Ready to stake</p>
             </div>
             <Zap className="w-8 h-8 text-yellow-600" />
@@ -329,24 +395,32 @@ const PortfolioDashboard = ({ orchestratorApi }) => {
             <h3 className="text-lg font-semibold text-gray-900">Active Positions</h3>
             <PieChart className="w-5 h-5 text-blue-600" />
           </div>
+
+          {missingAssets.length > 0 && (
+            <div className="mb-3 p-3 rounded border border-yellow-300 bg-yellow-50 text-yellow-800 text-sm">
+              Missing images for subnets: {missingAssets.join(', ')}. Add files to <code>/assets/subnets/&lt;id&gt;.png</code>.
+            </div>
+          )}
           
           <div className="space-y-4">
             {portfolio.positions?.length ? (
-              portfolio.positions.slice(0, 5).map((position, index) => (
-                <div key={position.subnet_id || index} className="flex items-center justify-between p-4 bg-gradient-to-r from-gray-50 to-gray-100 rounded-lg border border-gray-200 hover:shadow-sm transition-all duration-200">
+              portfolio.positions.slice(0, 5).map((position, index) => {
+                const netId = getPositionSubnetId(position, index);
+                return (
+                <div key={netId ?? index} className="flex items-center justify-between p-4 bg-gradient-to-r from-gray-50 to-gray-100 rounded-lg border border-gray-200 hover:shadow-sm transition-all duration-200">
                   <div className="flex items-center space-x-4">
                     <div className="relative">
-                      <SubnetIcon netuid={position.subnet_id || index + 1} size={48} />
+                      <SubnetIcon netuid={netId} size={48} />
                       {position.percentage > 20 && (
                         <div className="absolute -top-1 -right-1 w-3 h-3 bg-blue-500 rounded-full border-2 border-white"></div>
                       )}
                     </div>
                     <div>
                       <p className="font-semibold text-gray-900 text-base">
-                        {getSubnetDisplayName(position.subnet_id || index + 1)}
+                        {getSubnetDisplayName(netId)}
                       </p>
                       <p className="text-xs text-gray-500 mb-1">
-                        {getSubnetDescription(position.subnet_id || index + 1)}
+                        {getSubnetDescription(netId)}
                       </p>
                       <div className="flex items-center space-x-3">
                         <p className="text-sm font-medium text-gray-700">
@@ -368,7 +442,8 @@ const PortfolioDashboard = ({ orchestratorApi }) => {
                     </div>
                   </div>
                 </div>
-              ))
+              );
+            })
             ) : (
               <div className="text-center py-8 text-gray-500">
                 <PieChart className="w-8 h-8 mx-auto mb-2 opacity-50" />
@@ -455,6 +530,7 @@ const PortfolioDashboard = ({ orchestratorApi }) => {
               onClick={requestRebalanceSuggestions}
               disabled={rebalancing}
               className={`px-4 py-2 rounded text-white ${rebalancing ? 'bg-gray-400' : 'bg-indigo-600 hover:bg-indigo-700'}`}
+              data-testid="rebalance-suggestions"
             >
               {rebalancing ? 'Computing…' : 'Rebalance Suggestions'}
             </button>
@@ -489,7 +565,7 @@ const PortfolioDashboard = ({ orchestratorApi }) => {
         </div>
         <SubnetGrid 
           onSubnetClick={(subnet) => {
-            console.log('Subnet clicked:', subnet);
+            Logger.userInteraction('subnet_clicked', 'SubnetGrid', { netuid: subnet?.netuid, name: subnet?.name });
             // You can add navigation or modal logic here
           }}
           size={56}
@@ -518,6 +594,11 @@ const PortfolioDashboard = ({ orchestratorApi }) => {
             <span className="text-sm text-yellow-900">Execute Trade</span>
           </button>
         </div>
+      </div>
+
+      {/* Rebalance Panel */}
+      <div className="mt-6">
+        <RebalancePanel />
       </div>
     </div>
   );

@@ -90,7 +90,12 @@ class ConfigManager:
             'MAX_CONCURRENT_OPERATIONS': 'Maximum concurrent staking operations',
             'DEFAULT_TIMEOUT': 'Default timeout for operations in seconds',
             'OLLAMA_MODEL_SIMPLE': 'Ollama model for simple agents (default: llama3.1:latest)',
-            'OLLAMA_MODEL_COMPLEX': 'Ollama model for complex agents (default: gpt-oss:20b)'
+            'OLLAMA_MODEL_COMPLEX': 'Ollama model for complex agents (default: gpt-oss:20b)',
+            # Taostats API configuration
+            'TAOSTATS_API_KEY': 'Taostats API key (preferred env var)',
+            'TAOSTATS_AUTH': 'Taostats API key (legacy env var)',
+            'TAOSTATS_HEADER_NAME': 'HTTP header name for auth (default: Authorization)',
+            'TAOSTATS_API_SCHEME': 'Optional scheme prefix (e.g., Bearer) if token is raw'
         }
         
         for var, description in optional_vars.items():
@@ -150,12 +155,41 @@ def load_env_file():
 # Auto-load environment on import
 config_manager.load_environment()
 
-HEADER = {
-    "accept": "application/json",
-    # Authorization key should be provided via environment in production;
-    # the following value is a placeholder in local dev only.
-    "Authorization": os.getenv("TAOSTATS_AUTH", "tao-2c6b0722-d580-4562-892a-c600a4eff397:48c959c3"),
-}
+"""
+Taostats API auth handling
+
+Supports either:
+- TAOSTATS_API_KEY (preferred) → full value, e.g. "tao-xxxxx" or "Bearer xxxxx"
+- TAOSTATS_AUTH (legacy)       → same as above
+
+Optional helpers:
+- TAOSTATS_HEADER_NAME (default: "Authorization")
+- TAOSTATS_API_SCHEME  (e.g., "Bearer" or "tao-") if you provide raw token
+"""
+
+_taostats_key = os.getenv("TAOSTATS_API_KEY") or os.getenv("TAOSTATS_AUTH") or ""
+_taostats_header_name = os.getenv("TAOSTATS_HEADER_NAME", "Authorization")
+_taostats_scheme = os.getenv("TAOSTATS_API_SCHEME", "").strip()
+
+# Normalize header value: if the key already includes a scheme (e.g., "Bearer " or "tao-")
+# leave as-is; otherwise, optionally prefix with TAOSTATS_API_SCHEME when provided.
+_taostats_value = _taostats_key.strip()
+if _taostats_value and _taostats_scheme and not (
+    _taostats_value.lower().startswith("bearer ") or _taostats_value.lower().startswith("tao-")
+):
+    _taostats_value = f"{_taostats_scheme} {_taostats_value}".strip()
+
+HEADER = {"accept": "application/json"}
+if _taostats_value:
+    HEADER[_taostats_header_name] = _taostats_value
+
+def is_taostats_auth_configured() -> bool:
+    """Return True if Taostats auth is configured (without revealing secrets)."""
+    return bool(_taostats_value)
+
+def get_taostats_header_name() -> str:
+    """Return the header name used for Taostats auth (default: Authorization)."""
+    return _taostats_header_name
 
 TAO_LIVE_URL = "https://api.taostats.io/api/price/latest/v1"
 TAO_HISTORY_URL = "https://api.taostats.io/api/price/history/v1"

@@ -30,7 +30,8 @@ except Exception:
             return wrapper
         return fn
 
-from logs.logger import setup_logger
+from config.logging_config import get_logger
+taostats_logger = get_logger("taostats_tools", extra={"service":"taostats"})
 
 logger = setup_logger("taostats", "logs/taostats.log")
 
@@ -227,4 +228,3 @@ def taostats_write_csv(file_path: str, rows_json: Any) -> Dict[str, Any]:
         return {"success": True, "csv_path": path, "count": len(rows)}
     except Exception as e:
         return {"success": False, "error": str(e)}
-

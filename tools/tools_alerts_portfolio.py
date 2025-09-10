@@ -21,6 +21,8 @@ except Exception:
 from tools.tools_stake_enhanced import get_portfolio_status
 from tools.tools_risk import risk_portfolio_metrics
 from logs.logger import setup_logger
+from config.logging_config import get_logger
+portfolio_alerts_logger = get_logger("portfolio_alerts_tools", extra={"service":"alerts"})
 
 logger = setup_logger("portfolio_alerts", "logs/portfolio_alerts.log")
 
@@ -69,4 +71,3 @@ def evaluate_portfolio_risk_alerts(
     except Exception as e:
         logger.error(f"evaluate_portfolio_risk_alerts failed: {e}")
         return {"success": False, "error": str(e)}
-

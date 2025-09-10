@@ -1,22 +1,61 @@
 """
-Database Management Tools
+Database Tools - Unified CSV and SQLite database operations toolkit providing schema management, querying, import/export, and data persistence capabilities. Supports seamless integration between CSV files and SQLite databases with comprehensive data management features.
 
-LangChain tools for comprehensive database operations including CSV import/export,
-schema management, data analysis, and integration with the trading system agents.
+Core Functions:
+- create_database
+- execute_query
+- import_csv_to_db
+- export_db_to_csv
+- get_table_schema
+- list_database_tables
+- create_table_from_csv
+- update_table_data
+- delete_table_records
+- backup_database
+- restore_database
+- optimize_database
+- validate_data_integrity
+- manage_indexes
 
-These tools provide a unified interface for managing all databases in the system:
-- API rate manager database
-- Alert system database  
-- Market data database
-- Analysis results database
-- Portfolio tracking database
+LangChain Tools:
+- create_database()
+- execute_query()
+- import_csv_to_db()
+- export_db_to_csv()
+- get_table_schema()
+- list_database_tables()
+- create_table_from_csv()
+- update_table_data()
+- delete_table_records()
+- backup_database()
+- restore_database()
+- optimize_database()
+- validate_data_integrity()
+- manage_indexes()
+
+Type: Specialized
+Status: Production
+Priority: High
+Used by: database_agent, data_loader_agent, analysis_agent, orchestrator_agent
+
+
+Documentation: tools_database.md
 """
+# Function Documentation Guidelines:
+# - Clear parameter descriptions with SQL syntax and CSV format specifications
+# - Return value specifications with query results and operation status
+# - Usage examples for different database operations
+# - Error handling for SQL errors and data validation issues
+# - Performance considerations for large dataset operations
+# - Data integrity validation and backup procedures
+# - Security considerations for database access
+
 
 import sqlite3
 import pandas as pd
 import json
 import os
-import logging
+from config.logging_config import get_logger
 import shutil
 from datetime import datetime, timedelta
 from typing import Dict, Any, List, Optional, Union, Tuple
@@ -35,7 +74,7 @@ def log_tool_wrapper(tool_name):
         return wrapper
     return decorator
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__, extra={"service": "db"})
 
 def _sanitize_identifier(name: str) -> str:
     """Sanitize SQL identifiers (table/view/index names) to prevent injection.
@@ -53,6 +92,537 @@ def _sanitize_identifier(name: str) -> str:
         safe = f"_{safe}"
     safe = re.sub(r"_+", "_", safe)
     return safe[:64]
+
+
+def _generic_db_path(default: Optional[str] = None) -> str:
+    """Resolve the generic database path from env or fallback.
+
+    Defaults to data/system.db when not configured.
+    """
+    p = os.getenv("GENERIC_DB_PATH") or default or "data/system.db"
+    Path(os.path.dirname(p)).mkdir(parents=True, exist_ok=True)
+    return p
+
+
+@_lc_tool
+@log_tool_wrapper("init_trading_schema")
+def init_trading_schema(db_path: Optional[str] = None) -> Dict[str, Any]:
+    """Ensure trading tables exist: trade_ledger, profit_targets, wallet_snapshots.
+
+    Args:
+      - db_path: target SQLite file (default GENERIC_DB_PATH)
+    """
+    try:
+        dbp = db_path or _generic_db_path()
+        with sqlite3.connect(dbp) as conn:
+            c = conn.cursor()
+            # Trade ledger of stake add/remove events
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS trade_ledger (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                  wallet_name TEXT,
+                  wallet_hotkey TEXT,
+                  netuid INTEGER,
+                  action TEXT, -- stake_add | stake_remove
+                  tao_amount REAL,
+                  alpha_amount REAL,
+                  price_tao_per_alpha REAL,
+                  tx_id TEXT,
+                  notes TEXT
+                )
+                """
+            )
+            c.execute("CREATE INDEX IF NOT EXISTS idx_ledger_wallet_time ON trade_ledger(wallet_name, timestamp)")
+            c.execute("CREATE INDEX IF NOT EXISTS idx_ledger_netuid_time ON trade_ledger(netuid, timestamp)")
+            # Profit targets per wallet (+optional snapshot)
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS profit_targets (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  wallet_name TEXT NOT NULL,
+                  snapshot_id TEXT,
+                  netuid INTEGER NOT NULL,
+                  take_profit_pct REAL NOT NULL,
+                  reentry_pullback_pct REAL NOT NULL,
+                  alert_enabled INTEGER DEFAULT 1,
+                  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            c.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS uniq_profit_target
+                ON profit_targets(wallet_name, COALESCE(snapshot_id, ''), netuid)
+                """
+            )
+            # Optional: wallet snapshots metadata
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS wallet_snapshots (
+                  id TEXT PRIMARY KEY,
+                  wallet_name TEXT NOT NULL,
+                  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                  note TEXT,
+                  meta TEXT
+                )
+                """
+            )
+            # Settings bucket for alert config (e.g., active snapshot id)
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS alert_settings (
+                  key TEXT PRIMARY KEY,
+                  value TEXT,
+                  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            # Rebalance targets per wallet/subnet (target allocation percent)
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS rebalance_targets (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  wallet_name TEXT NOT NULL,
+                  snapshot_id TEXT,
+                  netuid INTEGER NOT NULL,
+                  target_pct REAL NOT NULL,
+                  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                  UNIQUE(wallet_name, snapshot_id, netuid)
+                )
+                """
+            )
+            # Rebalance rules
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS rebalance_rules (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  wallet_name TEXT NOT NULL,
+                  snapshot_id TEXT,
+                  drift_threshold_pct REAL DEFAULT 5.0,
+                  min_trade_tao REAL DEFAULT 0.05,
+                  execute_auto INTEGER DEFAULT 0,
+                  dry_run INTEGER DEFAULT 1,
+                  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                  UNIQUE(wallet_name, snapshot_id)
+                )
+                """
+            )
+            conn.commit()
+        return {"success": True, "database": dbp, "tables": ["trade_ledger", "profit_targets", "wallet_snapshots", "alert_settings", "rebalance_targets", "rebalance_rules"]}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@log_tool_wrapper("record_trade_ledger_entry")
+def record_trade_ledger_entry(
+    wallet_name: str,
+    wallet_hotkey: Optional[str],
+    netuid: int,
+    action: str,
+    tao_amount: Optional[float] = None,
+    alpha_amount: Optional[float] = None,
+    price_tao_per_alpha: Optional[float] = None,
+    tx_id: Optional[str] = None,
+    notes: Optional[str] = None,
+    db_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Insert a trade ledger row (stake add/remove)."""
+    try:
+        dbp = db_path or _generic_db_path()
+        try:
+            init_trading_schema.invoke({"db_path": dbp}) if hasattr(init_trading_schema, 'invoke') else init_trading_schema(db_path=dbp)
+        except Exception:
+            pass
+        with sqlite3.connect(dbp) as conn:
+            # ensure table exists in case schema init skipped
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS rebalance_rules (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  wallet_name TEXT NOT NULL,
+                  snapshot_id TEXT,
+                  drift_threshold_pct REAL DEFAULT 5.0,
+                  min_trade_tao REAL DEFAULT 0.05,
+                  execute_auto INTEGER DEFAULT 0,
+                  dry_run INTEGER DEFAULT 1,
+                  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                  UNIQUE(wallet_name, snapshot_id)
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO trade_ledger (wallet_name, wallet_hotkey, netuid, action, tao_amount, alpha_amount, price_tao_per_alpha, tx_id, notes)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    wallet_name,
+                    wallet_hotkey,
+                    int(netuid),
+                    str(action),
+                    None if tao_amount is None else float(tao_amount),
+                    None if alpha_amount is None else float(alpha_amount),
+                    None if price_tao_per_alpha is None else float(price_tao_per_alpha),
+                    tx_id,
+                    notes,
+                ),
+            )
+            conn.commit()
+        return {"success": True}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@log_tool_wrapper("upsert_profit_target")
+def upsert_profit_target(
+    wallet_name: str,
+    netuid: int,
+    take_profit_pct: float,
+    reentry_pullback_pct: float,
+    alert_enabled: bool = True,
+    snapshot_id: Optional[str] = None,
+    db_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Create or update a profit target for a wallet/subnet (optionally snapshot-scoped)."""
+    try:
+        dbp = db_path or _generic_db_path()
+        try:
+            init_trading_schema.invoke({"db_path": dbp}) if hasattr(init_trading_schema, 'invoke') else init_trading_schema(db_path=dbp)
+        except Exception:
+            pass
+        with sqlite3.connect(dbp) as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS rebalance_targets (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  wallet_name TEXT NOT NULL,
+                  snapshot_id TEXT,
+                  netuid INTEGER NOT NULL,
+                  target_pct REAL NOT NULL,
+                  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                  UNIQUE(wallet_name, snapshot_id, netuid)
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO profit_targets (wallet_name, snapshot_id, netuid, take_profit_pct, reentry_pullback_pct, alert_enabled, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                ON CONFLICT(wallet_name, COALESCE(snapshot_id, ''), netuid)
+                DO UPDATE SET take_profit_pct=excluded.take_profit_pct,
+                              reentry_pullback_pct=excluded.reentry_pullback_pct,
+                              alert_enabled=excluded.alert_enabled,
+                              updated_at=CURRENT_TIMESTAMP
+                """,
+                (
+                    wallet_name,
+                    snapshot_id,
+                    int(netuid),
+                    float(take_profit_pct),
+                    float(reentry_pullback_pct),
+                    1 if alert_enabled else 0,
+                ),
+            )
+            conn.commit()
+        return {"success": True}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@log_tool_wrapper("list_profit_targets")
+def list_profit_targets(
+    wallet_name: Optional[str] = None,
+    snapshot_id: Optional[str] = None,
+    db_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """List profit targets; optionally filter by wallet and snapshot."""
+    try:
+        dbp = db_path or _generic_db_path()
+        try:
+            init_trading_schema.invoke({"db_path": dbp}) if hasattr(init_trading_schema, 'invoke') else init_trading_schema(db_path=dbp)
+        except Exception:
+            pass
+        with sqlite3.connect(dbp) as conn:
+            q = "SELECT wallet_name, snapshot_id, netuid, take_profit_pct, reentry_pullback_pct, alert_enabled FROM profit_targets"
+            params: List[Any] = []
+            clauses: List[str] = []
+            if wallet_name:
+                clauses.append("wallet_name = ?")
+                params.append(wallet_name)
+            if snapshot_id is not None:
+                clauses.append("COALESCE(snapshot_id, '') = COALESCE(?, '')")
+                params.append(snapshot_id)
+            if clauses:
+                q += " WHERE " + " AND ".join(clauses)
+            q += " ORDER BY wallet_name, netuid"
+            rows = conn.execute(q, params).fetchall()
+            items = [
+                {
+                    "wallet_name": r[0],
+                    "snapshot_id": r[1],
+                    "netuid": r[2],
+                    "take_profit_pct": float(r[3]),
+                    "reentry_pullback_pct": float(r[4]),
+                    "alert_enabled": bool(r[5]),
+                }
+                for r in rows
+            ]
+        return {"success": True, "targets": items, "count": len(items)}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@log_tool_wrapper("upsert_wallet_snapshot")
+def upsert_wallet_snapshot(
+    snapshot_id: str,
+    wallet_name: str,
+    note: Optional[str] = None,
+    meta: Optional[Dict[str, Any]] = None,
+    db_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Insert or update a wallet snapshot metadata record."""
+    try:
+        if not snapshot_id:
+            return {"success": False, "error": "snapshot_id required"}
+        dbp = db_path or _generic_db_path()
+        try:
+            init_trading_schema.invoke({"db_path": dbp}) if hasattr(init_trading_schema, 'invoke') else init_trading_schema(db_path=dbp)
+        except Exception:
+            pass
+        with sqlite3.connect(dbp) as conn:
+            conn.execute(
+                """
+                INSERT INTO wallet_snapshots (id, wallet_name, note, meta)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET wallet_name=excluded.wallet_name, note=excluded.note, meta=excluded.meta
+                """,
+                (snapshot_id, wallet_name, note, json.dumps(meta or {})),
+            )
+            conn.commit()
+        return {"success": True}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@log_tool_wrapper("set_alert_setting")
+def set_alert_setting(key: str, value: str, db_path: Optional[str] = None) -> Dict[str, Any]:
+    """Set a key/value in alert_settings table."""
+    try:
+        if not key:
+            return {"success": False, "error": "key required"}
+        dbp = db_path or _generic_db_path()
+        try:
+            init_trading_schema.invoke({"db_path": dbp}) if hasattr(init_trading_schema, 'invoke') else init_trading_schema(db_path=dbp)
+        except Exception:
+            pass
+        with sqlite3.connect(dbp) as conn:
+            # Ensure table exists
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS alert_settings (
+                  key TEXT PRIMARY KEY,
+                  value TEXT,
+                  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO alert_settings (key, value, updated_at)
+                VALUES (?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP
+                """,
+                (key, value),
+            )
+            conn.commit()
+        return {"success": True}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@log_tool_wrapper("get_alert_settings")
+def get_alert_settings(keys: Optional[List[str]] = None, db_path: Optional[str] = None) -> Dict[str, Any]:
+    """Get alert settings; if keys is None, returns all."""
+    try:
+        dbp = db_path or _generic_db_path()
+        try:
+            init_trading_schema.invoke({"db_path": dbp}) if hasattr(init_trading_schema, 'invoke') else init_trading_schema(db_path=dbp)
+        except Exception:
+            pass
+        with sqlite3.connect(dbp) as conn:
+            if keys:
+                placeholders = ",".join(["?"] * len(keys))
+                rows = conn.execute(f"SELECT key, value FROM alert_settings WHERE key IN ({placeholders})", keys).fetchall()
+            else:
+                rows = conn.execute("SELECT key, value FROM alert_settings").fetchall()
+            return {"success": True, "settings": {k: v for (k, v) in rows}}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@log_tool_wrapper("upsert_rebalance_target")
+def upsert_rebalance_target(wallet_name: str, netuid: int, target_pct: float, snapshot_id: Optional[str] = None, db_path: Optional[str] = None) -> Dict[str, Any]:
+    """Create/update a target allocation percentage for a subnet."""
+    try:
+        dbp = db_path or _generic_db_path()
+        try:
+            init_trading_schema.invoke({"db_path": dbp}) if hasattr(init_trading_schema, 'invoke') else init_trading_schema(db_path=dbp)
+        except Exception:
+            pass
+        if snapshot_id is None:
+            snapshot_id = ''
+        with sqlite3.connect(dbp) as conn:
+            # ensure table exists
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS rebalance_targets (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  wallet_name TEXT NOT NULL,
+                  snapshot_id TEXT,
+                  netuid INTEGER NOT NULL,
+                  target_pct REAL NOT NULL,
+                  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                  UNIQUE(wallet_name, snapshot_id, netuid)
+                )
+                """
+            )
+            cur = conn.execute(
+                "UPDATE rebalance_targets SET target_pct=?, updated_at=CURRENT_TIMESTAMP WHERE wallet_name=? AND snapshot_id=? AND netuid=?",
+                (float(target_pct), wallet_name, snapshot_id, int(netuid))
+            )
+            if cur.rowcount == 0:
+                conn.execute(
+                    "INSERT INTO rebalance_targets (wallet_name, snapshot_id, netuid, target_pct, created_at, updated_at) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                    (wallet_name, snapshot_id, int(netuid), float(target_pct))
+                )
+            conn.commit()
+        return {"success": True}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@log_tool_wrapper("list_rebalance_targets")
+def list_rebalance_targets(wallet_name: Optional[str] = None, snapshot_id: Optional[str] = None, db_path: Optional[str] = None) -> Dict[str, Any]:
+    """List target allocation percentages; filter by wallet/snapshot if provided."""
+    try:
+        dbp = db_path or _generic_db_path()
+        try:
+            init_trading_schema.invoke({"db_path": dbp}) if hasattr(init_trading_schema, 'invoke') else init_trading_schema(db_path=dbp)
+        except Exception:
+            pass
+        if snapshot_id is None:
+            snapshot_id = ''
+        with sqlite3.connect(dbp) as conn:
+            q = "SELECT wallet_name, snapshot_id, netuid, target_pct FROM rebalance_targets"
+            params: List[Any] = []
+            clauses: List[str] = []
+            if wallet_name:
+                clauses.append("wallet_name = ?"); params.append(wallet_name)
+            if snapshot_id is not None:
+                clauses.append("COALESCE(snapshot_id, '') = COALESCE(?, '')"); params.append(snapshot_id)
+            if clauses:
+                q += " WHERE " + " AND ".join(clauses)
+            q += " ORDER BY wallet_name, netuid"
+            rows = conn.execute(q, params).fetchall()
+            items = [{"wallet_name": r[0], "snapshot_id": r[1], "netuid": r[2], "target_pct": float(r[3])} for r in rows]
+        return {"success": True, "targets": items, "count": len(items)}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@log_tool_wrapper("upsert_rebalance_rule")
+def upsert_rebalance_rule(wallet_name: str, drift_threshold_pct: float = 5.0, min_trade_tao: float = 0.05, execute_auto: bool = False, dry_run: bool = True, snapshot_id: Optional[str] = None, db_path: Optional[str] = None) -> Dict[str, Any]:
+    """Create/update a wallet-level rebalancing rule."""
+    try:
+        dbp = db_path or _generic_db_path()
+        try:
+            init_trading_schema.invoke({"db_path": dbp}) if hasattr(init_trading_schema, 'invoke') else init_trading_schema(db_path=dbp)
+        except Exception:
+            pass
+        if snapshot_id is None:
+            snapshot_id = ''
+        with sqlite3.connect(dbp) as conn:
+            # ensure table exists
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS rebalance_rules (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  wallet_name TEXT NOT NULL,
+                  snapshot_id TEXT,
+                  drift_threshold_pct REAL DEFAULT 5.0,
+                  min_trade_tao REAL DEFAULT 0.05,
+                  execute_auto INTEGER DEFAULT 0,
+                  dry_run INTEGER DEFAULT 1,
+                  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                  UNIQUE(wallet_name, snapshot_id)
+                )
+                """
+            )
+            cur = conn.execute(
+                "UPDATE rebalance_rules SET drift_threshold_pct=?, min_trade_tao=?, execute_auto=?, dry_run=?, updated_at=CURRENT_TIMESTAMP WHERE wallet_name=? AND snapshot_id=?",
+                (float(drift_threshold_pct), float(min_trade_tao), 1 if execute_auto else 0, 1 if dry_run else 0, wallet_name, snapshot_id)
+            )
+            if cur.rowcount == 0:
+                conn.execute(
+                    "INSERT INTO rebalance_rules (wallet_name, snapshot_id, drift_threshold_pct, min_trade_tao, execute_auto, dry_run, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                    (wallet_name, snapshot_id, float(drift_threshold_pct), float(min_trade_tao), 1 if execute_auto else 0, 1 if dry_run else 0)
+                )
+            conn.commit()
+        return {"success": True}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@log_tool_wrapper("list_rebalance_rules")
+def list_rebalance_rules(wallet_name: Optional[str] = None, snapshot_id: Optional[str] = None, db_path: Optional[str] = None) -> Dict[str, Any]:
+    """List rebalancing rules; optionally filter by wallet and snapshot."""
+    try:
+        dbp = db_path or _generic_db_path()
+        try:
+            init_trading_schema.invoke({"db_path": dbp}) if hasattr(init_trading_schema, 'invoke') else init_trading_schema(db_path=dbp)
+        except Exception:
+            pass
+        with sqlite3.connect(dbp) as conn:
+            q = "SELECT wallet_name, snapshot_id, drift_threshold_pct, min_trade_tao, execute_auto, dry_run FROM rebalance_rules"
+            params: List[Any] = []
+            clauses: List[str] = []
+            if wallet_name:
+                clauses.append("wallet_name = ?"); params.append(wallet_name)
+            if snapshot_id is not None:
+                clauses.append("snapshot_id = ?"); params.append(snapshot_id)
+            if clauses:
+                q += " WHERE " + " AND ".join(clauses)
+            rows = conn.execute(q, params).fetchall()
+            rules = [{
+                "wallet_name": r[0],
+                "snapshot_id": r[1],
+                "drift_threshold_pct": float(r[2]),
+                "min_trade_tao": float(r[3]),
+                "execute_auto": bool(r[4]),
+                "dry_run": bool(r[5]),
+            } for r in rows]
+        return {"success": True, "rules": rules}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 @_lc_tool

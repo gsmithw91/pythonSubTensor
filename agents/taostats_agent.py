@@ -21,8 +21,10 @@ except ImportError:
     def add_messages(x):  # type: ignore
         return x
 
-from logs.logger import setup_logger
+from config.logging_config import get_logger
+agent_logger = get_logger("taostats_agent", extra={"agent": "taostats"})
 from config.config import get_ollama_llm
+from tools.agent_template_loader import get_system_template
 
 from tools.tools_taostats import (
     taostats_discover_subnets,
@@ -41,11 +43,7 @@ class TaoStatsState(TypedDict):
     results: Dict[str, Any]
 
 
-SYSTEM = (
-    "You are TaoStats Agent, specialized in scraping https://taostats.io.\n"
-    "You can: discover subnet IDs, scrape sidebar metrics, and save CSVs.\n"
-    "Use tools when the user asks to scrape or export. Keep outputs concise.\n"
-)
+SYSTEM = get_system_template('taostats_agent')
 
 
 def build_taostats_agent():
@@ -101,4 +99,3 @@ def run_taostats_agent():
 
 if __name__ == "__main__":
     run_taostats_agent()
-

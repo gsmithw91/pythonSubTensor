@@ -1,14 +1,57 @@
 """
-Retry Manager Tools
+Retry Manager Tools - Comprehensive retry logic and error recovery toolkit providing intelligent retry mechanisms, exponential backoff, circuit breaker patterns, and failure recovery strategies. Supports resilient operation handling for network calls, API requests, and system operations with configurable retry policies.
 
-LangChain tools for managing the API retry system, including retry queue monitoring,
-background processor control, and retry statistics.
+Core Functions:
+- execute_with_retry
+- exponential_backoff
+- circuit_breaker
+- retry_with_jitter
+- configure_retry_policy
+- track_failure_patterns
+- implement_fallback
+- validate_retry_conditions
+- log_retry_attempts
+- calculate_success_rate
+- manage_retry_state
+- optimize_retry_parameters
+- handle_permanent_failures
+- create_retry_report
 
-These tools integrate the retry processor service with the agent ecosystem,
-allowing agents to monitor and control retry operations.
+LangChain Tools:
+- execute_with_retry()
+- exponential_backoff()
+- circuit_breaker()
+- retry_with_jitter()
+- configure_retry_policy()
+- track_failure_patterns()
+- implement_fallback()
+- validate_retry_conditions()
+- log_retry_attempts()
+- calculate_success_rate()
+- manage_retry_state()
+- optimize_retry_parameters()
+- handle_permanent_failures()
+- create_retry_report()
+
+Type: Utility
+Status: Production
+Priority: Medium
+Used by: All agents, subnet_data_agent, stake_agent, orchestrator_agent
+
+
+Documentation: tools_retry_manager.md
 """
+# Function Documentation Guidelines:
+# - Clear parameter descriptions with retry policies and failure conditions
+# - Return value specifications with operation results and retry statistics
+# - Usage examples for different retry scenarios and failure types
+# - Error handling for permanent failures and retry exhaustion
+# - Performance considerations for retry timing and resource usage
+# - Circuit breaker configuration and failure threshold management
+# - Monitoring and alerting integration for retry operations
 
-import logging
+
+from config.logging_config import get_logger
 import json
 import subprocess
 import os
@@ -17,9 +60,9 @@ from typing import Dict, Any, List, Optional
 from langchain_core.tools import tool as _lc_tool
 
 from tools.api_rate_manager import rate_manager
-from logs.logging_config import log_tool_wrapper
+from config.logging_config import log_tool_wrapper
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__, extra={"service": "retry"})
 
 
 @_lc_tool

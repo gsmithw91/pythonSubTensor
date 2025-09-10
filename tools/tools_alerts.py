@@ -1,14 +1,57 @@
 """
-Alert Management Tools
+Alert Tools - Comprehensive alert processing, routing, and notification management toolkit providing multi-channel alerting, threshold monitoring, and automated response capabilities. Supports Discord integration, alert aggregation, and intelligent routing based on alert severity and type.
 
-LangChain tools for managing the real-time alerting system, including alert rule
-configuration, service control, and notification management.
+Core Functions:
+- process_alert_payload
+- route_alert_to_agents
+- format_discord_embed
+- generate_quick_summary
+- manage_alert_thresholds
+- aggregate_similar_alerts
+- escalate_critical_alerts
+- log_alert_activity
+- validate_alert_data
+- send_notification
+- create_alert_report
+- configure_alert_channels
+- track_alert_resolution
+- analyze_alert_patterns
 
-These tools integrate the alert service with the agent ecosystem, allowing agents
-to create, modify, and monitor alert rules for market intelligence.
+LangChain Tools:
+- process_alert_payload()
+- route_alert_to_agents()
+- format_discord_embed()
+- generate_quick_summary()
+- manage_alert_thresholds()
+- aggregate_similar_alerts()
+- escalate_critical_alerts()
+- log_alert_activity()
+- validate_alert_data()
+- send_notification()
+- create_alert_report()
+- configure_alert_channels()
+- track_alert_resolution()
+- analyze_alert_patterns()
+
+Type: Specialized
+Status: Production
+Priority: High
+Used by: alert_agent, orchestrator_agent, analysis_agent, decision_agent
+
+
+Documentation: tools_alerts.md
 """
+# Function Documentation Guidelines:
+# - Clear parameter descriptions with alert payload structure and routing rules
+# - Return value specifications with notification status and routing results
+# - Usage examples for different alert types and severity levels
+# - Error handling for notification failures and routing issues
+# - Performance considerations for high-volume alert processing
+# - Security considerations for alert data and notification channels
+# - Integration patterns with external monitoring systems
 
-import logging
+
+from config.logging_config import get_logger
 import json
 import sqlite3
 import subprocess
@@ -19,9 +62,9 @@ from datetime import datetime, timedelta
 from typing import Dict, Any, List, Optional
 from langchain_core.tools import tool as _lc_tool
 
-from logs.logging_config import log_tool_wrapper
+from config.logging_config import log_tool_wrapper
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__, extra={"service": "alerts"})
 
 
 class AlertManager:

@@ -1,42 +1,49 @@
 # Repository Guidelines
 
 ## Project Structure & Module Organization
-- `agents/`: Multi‑agent logic (staking, strategies, data, orchestrator).
-- `tools/`: Bittensor helpers, analytics, rate limiting utilities.
-- `server/`: Flask API (entry: `server/app_enhanced.py`).
-- `react_ui/`: CRA dashboard and orchestration UI.
-- `config/`: Centralized env/config (`config/config.py`).
-- `tests/`: Unit/integration tests; supports repo‑root `test_*.py`.
-- `data/`, `logs/`: Inputs/outputs and runtime logs (`logs/orchestrator.log`).
+- `server/` Flask backend API (REST + WebSocket); entry served via `./start_backend.sh`.
+- `services/` Modular agents and services (alerts, data, stake, strategy, discord). Prefer small, pure modules.
+- `scripts/` CLI entry points for agents/workflows (e.g., `run_*_agent.py`).
+- `config/` Centralized config, schema, logging, and environment YAMLs.
+- `react_ui/` Optional React frontend; dev server via `./start_frontend.sh`.
+- `tests/` Pytest suite (`test_*.py`).
+- `docs/` Reference docs (env, Docker, workflows).
+- `assets/`, `data/`, `logs/` Runtime files; do not commit secrets or large data.
 
 ## Build, Test, and Development Commands
-- `./start_backend.sh`: Sets up venv, installs deps, runs Flask on `:5001`.
-- `./start_frontend.sh`: Installs npm deps, runs UI on `:3000`.
-- `python -m unittest -v`: Run all tests.
-- `python -m unittest tests/test_config_manager.py`: Run a single test file.
-- `python -m venv .venv && source .venv/bin/activate && pip install -e .`: Editable install for local dev.
+- Create env + install deps: `python -m venv .venv && source .venv/bin/activate && uv sync` (or `pip install -e .`).
+- Run backend: `./start_backend.sh` (reads `.env`, serves on `:5001`).
+- Run frontend: `./start_frontend.sh` (dev on `:3000`).
+- Run tests: `APP_ENV=testing pytest -q` (or simply `pytest -q`).
+- Docker: see `docs/DOCKER.md` and `docker-compose.yml` for local stacks.
 
 ## Coding Style & Naming Conventions
-- Python PEP 8, 4‑space indent; prefer type hints where practical.
-- Names: files/modules `lower_snake`; classes `CamelCase`; funcs/vars `snake_case`; constants `UPPER_SNAKE`.
-- Logging only: module‑level loggers; no prints. Write structured logs to `logs/`.
-- Keep changes minimal and focused; mirror existing patterns.
+- Python 3.10+, PEP 8, 4‑space indentation; keep files small and focused.
+- Names: modules/files `snake_case.py`; classes `CamelCase`; functions/vars `snake_case`.
+- Prefer pure functions under `services/*`; keep I/O at edges (server/scripts).
+- Use `logging` (avoid `print`); see `config/logging_config.py` for setup.
+- Add type hints for new/edited code; docstrings for public functions.
 
 ## Testing Guidelines
-- Framework: Python `unittest`; deterministic tests with mocked I/O, wallets, and network.
-- Naming: `tests/test_<module>.py`, classes `Test<Class>`, methods `test_*`.
-- Run: `python -m unittest -v` (or target files as above).
-- Scope: cover orchestrator flows, config loading, and API endpoints; avoid external side effects.
+- Framework: `pytest`; tests live in `tests/`, named `test_*.py`.
+- Keep tests isolated; use fixtures; set `APP_ENV=testing` when needed.
+- Aim to cover critical branches (success/failure paths, edge cases).
+- Quick run: `pytest -q`; single file: `pytest -q tests/test_service_health_metrics_basic.py`.
 
 ## Commit & Pull Request Guidelines
-- Commits: imperative subject with optional scope, e.g., `agents: improve stake error handling`.
-- PRs: include description, rationale, testing notes; link issues; screenshots/GIFs for UI changes.
-- Requirements: tests pass; update docs when APIs or flows change; never commit secrets.
+- Commits: short, imperative subject (e.g., "Add stake health checks"); group related changes; reference issues (e.g., `#123`).
+- PRs: include clear description, rationale, affected modules (`server/*`, `services/*`, `scripts/*`), and any config changes.
+- Evidence: paste `pytest` output; for UI changes, include before/after screenshots.
+- Keep PRs small and focused; update docs when behavior/config changes.
 
 ## Security & Configuration Tips
-- Configure via `.env` loaded by `config/config.py`.
-- Required keys: `BTCLI_PASSWORD`, `COLDKEY_WALLET_NAME`, `HOTKEY_WALLET_NAME`, `OLLAMA_MODEL`.
-- Discord controls: `DISCORD_ADMIN_USER_IDS`, `DISCORD_STAKE_WRITE_ADMIN_USER_IDS` (CSV).
-- Troubleshooting: ensure `logs/logging_config.py` exists; inspect `logs/orchestrator.log`.
-- Rate limits: `tools/api_rate_manager.py` handles backoff; avoid rapid polling.
+- Never commit real credentials or wallets; use `.env` and sample files (`.env.example`).
+- Prefer `config/environments/*.yaml` for environment‑specific settings; avoid hard‑coding.
+- Store large artifacts in `data/` or external storage; keep Git clean.
+- Review logs for sensitive data before sharing; sanitize as needed.
+
+## Agent & Workflow Notes
+- Place reusable logic in `services/*`; wire agents via `scripts/run_*_agent.py`.
+- Keep configuration in YAML and pass via environment variables; avoid inline constants.
+- Log actionable events and errors; ensure agents degrade safely on failures.
 

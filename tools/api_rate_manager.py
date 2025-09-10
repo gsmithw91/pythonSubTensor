@@ -18,11 +18,8 @@ from typing import Dict, List, Any, Optional, Callable
 from functools import wraps
 from pathlib import Path
 import random
-import logging
-
-# Set up logging
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
+from config.logging_config import get_logger
+logger = get_logger(__name__, extra={"service": "api_rate"})
 
 
 def retry(max_retries: int = 3, base_delay: float = 0.5, max_delay: float = 5.0):
@@ -54,7 +51,11 @@ def retry(max_retries: int = 3, base_delay: float = 0.5, max_delay: float = 5.0)
 
 
 class APIRateManager:
-    def __init__(self, db_path: str = "data/api_rate_manager.db"):
+    def __init__(self, db_path: str = None):
+        # Prefer explicit arg, then env var, then default under repo data/
+        if db_path is None:
+            import os
+            db_path = os.getenv("API_RATE_DB_PATH", "data/api_rate_manager.db")
         self.db_path = db_path
         self.init_database()
         

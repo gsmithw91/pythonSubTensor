@@ -15,12 +15,86 @@ except Exception:  # pragma: no cover - optional
         return fn
 
 from . import subnetTools as st
-from logs.logger import log_tool_call, logger
+from logs.logger import log_tool_call
+from config.logging_config import get_logger
+logger = get_logger(__name__, extra={"service":"subnet"})
 from utils import get_api_metrics, set_api_rate_limits
 import time as _time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from tools.api_rate_manager import retry
+
+"""
+Subnet Tools - Comprehensive subnet data collection and management toolkit providing live subnet data fetching, historical data retrieval, OHLC candlestick data, TAO price information, and CSV export capabilities. Integrates with TAO stats API for real-time market data and supports multi-subnet operations with rate limiting and concurrent processing.
+
+Core Functions:
+- fetch_subnets_live
+- fetch_subnet_pool_history
+- fetch_subnet_pool_history_paged
+- fetch_tao_price_history
+- fetch_subnet_ohlc
+- fetch_tao_ohlc
+- get_stake_unstake_quotes
+- save_subnets_live_snapshot
+- save_subnet_pool_history_csv
+- save_subnet_ohlc_csv
+- save_tao_history_csv
+- save_tao_ohlc_csv
+- get_api_configuration
+- get_api_performance_metrics
+
+LangChain Tools:
+- fetch_subnets_live()
+- fetch_subnet_pool_history()
+- fetch_subnet_pool_history_paged()
+- fetch_tao_price_history()
+- fetch_subnet_ohlc()
+- fetch_tao_ohlc()
+- get_stake_unstake_quotes()
+- save_subnets_live_snapshot()
+- save_subnet_pool_history_csv()
+- save_subnet_ohlc_csv()
+- save_tao_history_csv()
+- save_tao_ohlc_csv()
+- get_api_configuration()
+- get_api_performance_metrics()
+
+Type: Core
+Status: Production
+Priority: High
+Used by: subnet_data_agent, analysis_agent, strategy_agent, orchestrator_agent
+
+
+Documentation: tools_subnet.md
+"""
+# Function Documentation Guidelines:
+# - Clear parameter descriptions with subnet ID formats and date ranges
+# - Return value specifications with data structure schemas
+# - Usage examples for common data collection scenarios
+# - Error handling for API failures and network issues
+# - Rate limiting considerations and retry logic
+# - CSV export format specifications
+# - Performance optimization for large data requests
+
+# Function Documentation Guidelines:
+# - Clear parameter descriptions with subnet ID formats and date ranges
+# - Return value specifications with data structure schemas
+# - Usage examples for common data collection scenarios
+# - Error handling for API failures and network issues
+# - Rate limiting considerations and retry logic
+# - CSV export format specifications
+# - Performance optimization for large data requests
+
+# Function Documentation Guidelines:
+# - Clear parameter descriptions with subnet ID formats and date ranges
+# - Return value specifications with data structure schemas
+# - Usage examples for common data collection scenarios
+# - Error handling for API failures and network issues
+# - Rate limiting considerations and retry logic
+# - CSV export format specifications
+# - Performance optimization for large data requests
+
+
 
 def log_tool_wrapper(tool_name: str):
     """Decorator to log tool calls with error handling."""

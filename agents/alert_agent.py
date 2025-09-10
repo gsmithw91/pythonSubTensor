@@ -1,6 +1,9 @@
 """
 Alert Agent – consumes alert payloads, routes through analysis/decision agents,
 and formats concise summaries suitable for Discord embeds.
+
+
+Documentation: alert_agent.md
 """
 
 from __future__ import annotations
@@ -36,13 +39,9 @@ class AlertState(dict):
     messages: Annotated[List[BaseMessage], add_messages]
 
 
-SYSTEM = (
-    "Alert Agent: Convert alert signals into concise summaries and route to other agents as needed.\n"
-    "Rules:\n"
-    "1) Prefer direct tools for quick summaries (quick_returns_summary).\n"
-    "2) When deeper analysis is requested, delegate via execute_agent_command to analysis/decision agents.\n"
-    "3) Keep responses short; include key metrics and recommended next steps.\n"
-)
+from tools.agent_template_loader import get_system_template
+
+SYSTEM = get_system_template('alert_agent')
 
 
 @_lc_tool

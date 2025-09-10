@@ -1,0 +1,106 @@
+from __future__ import annotations
+
+from typing import Tuple, List
+
+import os
+from flask import Flask
+from flask_cors import CORS
+from flask_socketio import SocketIO
+
+from config.logging_config import get_logger
+
+
+def create_app() -> Flask:
+    """Minimal app factory scaffold.
+
+    Step 1: only registers the admin logging blueprint so we can control
+    verbosity at runtime without moving other routes yet.
+    Later steps will migrate the rest of the routes here.
+    """
+    app = Flask(__name__, static_folder='../react_ui/build', static_url_path='')
+    # Basic CORS setup with env override
+    cors_env = os.getenv("SOCKETIO_CORS_ORIGINS")
+    origins: List[str] = [o.strip() for o in (cors_env.split(',') if cors_env else []) if o.strip()]
+    if not origins:
+        origins = ["http://localhost:3000", "http://localhost:5001"]
+    CORS(app, origins=origins)
+
+    # Register logging admin blueprint
+    try:
+        from server.routes.admin_logging import bp_admin_logging
+        app.register_blueprint(bp_admin_logging)
+    except Exception as e:
+        get_logger("server").error(f"Failed to register admin logging blueprint: {e}")
+
+    # Core route blueprints (if available)
+    try:
+        from server.routes.health import bp_health
+        app.register_blueprint(bp_health)
+    except Exception:
+        pass
+    try:
+        from server.routes.alerts import bp_alerts
+        app.register_blueprint(bp_alerts)
+    except Exception:
+        pass
+    try:
+        from server.routes.trading_advisor import bp_trading
+        app.register_blueprint(bp_trading)
+    except Exception:
+        pass
+    try:
+        from server.routes.orchestrator import bp_orch
+        app.register_blueprint(bp_orch)
+    except Exception:
+        pass
+    try:
+        from server.routes.knowledge import bp_knowledge
+        app.register_blueprint(bp_knowledge)
+    except Exception:
+        pass
+    try:
+        from server.routes.portfolio import bp_portfolio
+        app.register_blueprint(bp_portfolio)
+    except Exception:
+        pass
+    try:
+        from server.routes.risk import bp_risk
+        app.register_blueprint(bp_risk)
+    except Exception:
+        pass
+
+    # Services status/actions blueprint (consolidated service endpoints)
+    try:
+        from server.routes.services import bp_services
+        app.register_blueprint(bp_services)
+    except Exception:
+        pass
+
+    return app
+
+
+def create_socketio(app: Flask) -> SocketIO:
+    """Provide a SocketIO instance with defaults and register handlers."""
+    cors_env = os.getenv("SOCKETIO_CORS_ORIGINS")
+    origins: List[str] = [o.strip() for o in (cors_env.split(',') if cors_env else []) if o.strip()]
+    if not origins:
+        origins = ["http://localhost:3000", "http://localhost:5001"]
+    transports_env = os.getenv("SOCKETIO_TRANSPORTS")
+    transports: List[str] = [t.strip() for t in (transports_env.split(',') if transports_env else ['websocket','polling']) if t.strip()]
+    ping_timeout_ms = int((os.getenv("SOCKETIO_PING_TIMEOUT_MS") or "20000").split()[0])
+    ping_interval_ms = int((os.getenv("SOCKETIO_PING_INTERVAL_MS") or "25000").split()[0])
+    engineio_opts = {
+        "cors_allowed_origins": origins,
+        "transports": transports,
+        "ping_timeout": max(5, ping_timeout_ms // 1000),
+        "ping_interval": max(5, ping_interval_ms // 1000),
+        "allow_upgrades": True,
+    }
+    sio = SocketIO(app, async_mode='threading', **engineio_opts)
+    try:
+        from server.sockets.events import register_socketio_handlers
+        register_socketio_handlers(sio)
+        get_logger("server").info("Socket.IO handlers registered (factory)")
+    except Exception as e:
+        get_logger("server").error(f"Failed to register Socket.IO handlers (factory): {e}")
+    return sio  # type: ignore[no-any-return]

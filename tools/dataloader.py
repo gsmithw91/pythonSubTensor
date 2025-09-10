@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
 from typing import Iterable, Sequence
 import time
 
 import pandas as pd
-from logs.logger import data_loader_logger, log_file_discovery, log_data_combination
+from logs.logger import log_file_discovery, log_data_combination
+from config.logging_config import get_logger
+data_loader_logger = get_logger("data_loader", extra={"service":"data"})
 
 
 # -----------------------------
@@ -142,11 +145,43 @@ def get_subnet_ohlc_df(
     base_dir: str | Path = "data",
     subdir: str = "subnetOHLC",
     filename: str | None = None,
+    *,
+    prefer_db: bool = True,
+    interval: str = "1m",
+    start_unix: int | None = None,
+    end_unix: int | None = None,
 ) -> pd.DataFrame:
     """
     Load OHLC candles for a single subnet.
-    Default filename pattern produced by your fetcher: 'subnet{subnet}_ohlc.csv'
+
+    Prefers structured OHLC database when available (tables: ohlc_1m/5m/15m/1h/1d).
+    Falls back to CSV: default filename pattern 'subnet{subnet}_ohlc.csv' under data/subnetOHLC.
     """
+    if prefer_db:
+        try:
+            from tools.tools_ohlc_db import ohlc_query
+            # Choose DB path: shared generic if set, else market_data default
+            db_path = (os.getenv("GENERIC_DB_PATH") or "data/market_data.db")
+            res = ohlc_query.invoke({
+                "db_path": db_path,
+                "interval": interval,
+                "netuids": [int(subnet)],
+                "start_unix": start_unix,
+                "end_unix": end_unix,
+                "limit": 100000,
+            }) if hasattr(ohlc_query, 'invoke') else ohlc_query(db_path, interval, [int(subnet)], start_unix, end_unix, 100000)
+            if res.get("success"):
+                rows = [r for r in (res.get("rows") or []) if int(r.get("netuid", -1)) == int(subnet)]
+                if rows:
+                    df = pd.DataFrame(rows)
+                    # Normalize to timestamp_iso index for compatibility
+                    if "timestamp_unix" in df.columns:
+                        df["timestamp_iso"] = pd.to_datetime(df["timestamp_unix"], unit="s", utc=True)
+                        df.set_index("timestamp_iso", inplace=True)
+                    return df
+        except Exception:
+            pass
+
     file = filename or f"subnet{subnet}_ohlc.csv"
     path = Path(base_dir) / subdir / file
     return load_csv(path, parse_date_cols=["timestamp_iso"], index_col="timestamp_iso")
@@ -156,14 +191,21 @@ def get_all_subnet_ohlc(
     subnets: Sequence[int],
     base_dir: str | Path = "data",
     subdir: str = "subnetOHLC",
+    *,
+    prefer_db: bool = True,
+    interval: str = "1m",
+    start_unix: int | None = None,
+    end_unix: int | None = None,
 ) -> pd.DataFrame:
     """
     Load and concat OHLC for multiple subnets.
-    Adds a 'subnet_id' column for clarity.
+    Adds a 'subnet_id' column for clarity. Prefers structured DB.
     """
     dfs: list[pd.DataFrame] = []
     for s in subnets:
-        df = get_subnet_ohlc_df(s, base_dir=base_dir, subdir=subdir).copy()
+        df = get_subnet_ohlc_df(s, base_dir=base_dir, subdir=subdir, prefer_db=prefer_db, interval=interval, start_unix=start_unix, end_unix=end_unix).copy()
+        if df.empty:
+            continue
         df["subnet_id"] = s
         dfs.append(df)
     if not dfs:

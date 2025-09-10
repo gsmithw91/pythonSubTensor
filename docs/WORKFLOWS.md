@@ -1,5 +1,7 @@
 # Workflows Guide
 
+Repo-wide commands, style, and testing: `docs/SINGLE_SOURCE_OF_TRUTH.md`.
+
 This repo includes an enhanced orchestrator with reusable, parameterized workflows that coordinate multiple agents and tools. This guide explains how to discover, run, and monitor them via the backend API, the React UI, and Discord.
 
 ## Discovering Workflows
@@ -36,3 +38,7 @@ Note: The UI builds links and API calls using `REACT_APP_BACKEND_BASE_URL` via `
 - Streaming: Enable workflow streaming to see `workflow_progress` events in the UI.
 - Permissions: Wallet writes are gated by env (`DISCORD_STAKE_WRITE_ADMIN_USER_IDS` etc.). UI will prompt for confirmation on risky inputs; backend enforces.
 - Troubleshooting: Check `logs/server.log` and `logs/orchestrator.log`. For alerts, see `logs/all_subnet_alert.log`.
+
+---
+Last reviewed: 2025-09-08
+

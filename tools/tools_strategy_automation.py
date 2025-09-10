@@ -16,7 +16,10 @@ from typing import Dict, List, Optional, Any
 from functools import wraps
 
 from langchain_core.tools import tool as _lc_tool
-from logs.logger import log_tool_call, setup_logger
+from logs.logger import log_tool_call
+from config.logging_config import get_logger
+from logs.logger import setup_logger
+strategy_auto_logger = get_logger("strategy_automation_tools", extra={"service":"strategy"})
 
 # Setup logging
 automation_logger = setup_logger("strategy_automation", "logs/strategy_automation.log")
@@ -222,7 +225,8 @@ def execute_strategy_now(execution_id: str) -> Dict[str, Any]:
     """
     try:
         from tools.tools_decision import convert_strategy_to_staking_actions, validate_execution_feasibility
-        from tools.tools_stake import batch_stake_operations
+        # Corrected import to enhanced staking tools
+        from tools.tools_stake_enhanced import batch_stake_operations
         
         # Load execution configuration
         config_file = AUTOMATION_DIR / f"execution_{execution_id}.json"
@@ -250,7 +254,8 @@ def execute_strategy_now(execution_id: str) -> Dict[str, Any]:
             _save_execution_config(execution_config)
             return {"success": False, "error": "Failed to convert strategy to actions"}
         
-        execution_plan = conversion_result["execution_plan"]
+        # Support payload key 'staking_actions' (tools_decision)
+        execution_plan = conversion_result.get("execution_plan") or conversion_result.get("staking_actions") or {}
         
         # Validate execution feasibility
         validation_result = validate_execution_feasibility.invoke({
@@ -268,20 +273,49 @@ def execute_strategy_now(execution_id: str) -> Dict[str, Any]:
         execution_config.executed_at = datetime.now().isoformat()
         _save_execution_config(execution_config)
         
-        stake_operations = []
+        stake_add_ops = []
+        stake_remove_ops = []
         for action in execution_plan.get("actions", []):
-            if action.get("action") == "stake_add":
-                stake_operations.append({
-                    "netuid": action["netuid"],
-                    "amount": action["amount"],
-                    "action": "add"
-                })
-        
-        if stake_operations:
+            at = (action.get("action_type") or action.get("action") or "").lower()
+            if at in {"stake_add", "buy", "add"}:
+                # Accept both TAO and generic amount fields
+                amt = float(action.get("amount_tao") or action.get("amount") or 0)
+                n = int(action.get("subnet_id") or action.get("netuid") or 0)
+                if n and amt > 0:
+                    stake_add_ops.append({"netuid": n, "amount": amt, "action": "add"})
+            elif at in {"stake_remove", "sell", "remove", "unstake"}:
+                # For removals we expect alpha amount if provided; fall back to amount
+                alpha = action.get("alpha_amount") or action.get("amount")
+                try:
+                    alpha_f = float(alpha) if alpha is not None else 0.0
+                except Exception:
+                    alpha_f = 0.0
+                n = int(action.get("subnet_id") or action.get("netuid") or 0)
+                if n and alpha_f > 0:
+                    stake_remove_ops.append({"netuid": n, "alpha": alpha_f, "action": "remove"})
+
+        batch_result = {"success": True, "message": "No operations"}
+        if stake_add_ops:
             batch_result = batch_stake_operations.invoke({
-                "operations": stake_operations,
+                "operations": stake_add_ops,
                 "wallet_name": "default"
             })
+        # Optional: handle removals if any (best-effort)
+        if stake_remove_ops:
+            try:
+                from tools.tools_stake_enhanced import batch_stake_remove
+                rem_res = batch_stake_remove.invoke({
+                    "operations": stake_remove_ops,
+                    "wallet_name": "default"
+                })
+                # Merge messages
+                batch_result = {
+                    "success": bool(batch_result.get("success", True)) and bool(rem_res.get("success", True)),
+                    "add": batch_result,
+                    "remove": rem_res,
+                }
+            except Exception:
+                pass
             
             execution_config.status = "completed" if batch_result.get("success") else "failed"
             execution_config.execution_results = batch_result

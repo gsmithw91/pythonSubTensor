@@ -13,7 +13,8 @@ from functools import wraps
 
 from langchain_core.tools import tool as _lc_tool
 
-from logs.logger import decision_logger
+from config.logging_config import get_logger
+decision_logger = get_logger("stake_decisions_tools", extra={"service":"decision"})
 
 
 def stake_decision_logger_wrapper(func_name: str):

@@ -16,7 +16,9 @@ from utils import (
     _API_PAGE_CAP,
     _get_with_backoff,
 )
-from logs.logger import data_export_logger, log_data_export, log_api_call
+from logs.logger import log_data_export, log_api_call
+from config.logging_config import get_logger
+data_export_logger = get_logger("data_export", extra={"service":"data_export"})
 
 # ---------------------------
 # Low-level fetchers (keep)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Optional, Dict, Any, List
+import os
 from functools import wraps
 
 # Optional LangChain tool decorator support; fall back to plain functions.
@@ -16,9 +17,23 @@ except Exception:  # pragma: no cover - optional
 
 from . import stakeTools as st
 from logs.logger import log_tool_call, log_stake_operation
+from config.logging_config import get_logger
+btcli_logger = get_logger("btcli_tools", extra={"service":"btcli"})
 
 def log_tool_wrapper(tool_name: str):
-    """Decorator to log tool calls with error handling."""
+    """Decorator to log tool calls with error handling.
+
+Documentation: tools_btcli.md
+"""
+# Function Documentation Guidelines:
+# - Clear parameter descriptions with btcli command syntax and options
+# - Return value specifications with parsed output and status codes
+# - Usage examples for different btcli operations and scenarios
+# - Error handling for command failures and network issues
+# - Security considerations for credential and password handling
+# - Performance optimization for batch operations
+# - Network connectivity and timeout management
+
     def decorator(func):
         @wraps(func)
         def wrapper(*args, **kwargs):
@@ -44,6 +59,20 @@ def log_tool_wrapper(tool_name: str):
     return decorator
 
 
+def _mock_enabled() -> bool:
+    try:
+        return os.getenv("MOCK_STAKE_EXEC", "0") in ("1", "true", "True")
+    except Exception:
+        return False
+
+def _mock_result(op: str, **kwargs) -> Dict[str, Any]:
+    return {
+        "returncode": 0,
+        "stdout": f"MOCK {op} executed with {kwargs}",
+        "stderr": "",
+    }
+
+
 @_lc_tool
 @log_tool_wrapper("btcli_wallet_balance")
 def btcli_wallet_balance(wallet_name: Optional[str] = None) -> Dict[str, Any]:
@@ -59,7 +88,16 @@ def btcli_wallet_balance(wallet_name: Optional[str] = None) -> Dict[str, Any]:
 @log_tool_wrapper("btcli_subnet_list")
 def btcli_subnet_list() -> Dict[str, Any]:
     """List subnets/currency reserves parsed into dicts."""
-    return st.subnet_list_json()
+    data = st.subnet_list_json()
+    # Persist to subnet_registry for app-wide use (best-effort)
+    try:
+        from tools.tools_subnet_registry_db import upsert_subnet_rows
+        rows = data.get('rows') if isinstance(data, dict) else None
+        if rows:
+            upsert_subnet_rows(rows)
+    except Exception:
+        pass
+    return data
 
 
 @_lc_tool
@@ -92,6 +130,31 @@ def btcli_stake_list(wallet_name: Optional[str] = None) -> Dict[str, Any]:
                 stake['alpha_amount'] = stake.get('stake_value', 0)
                 stake['removal_note'] = f"To remove from subnet {stake.get('netuid')}, use alpha amount: {stake.get('stake_value', 0)}"
     
+    # Persist active positions to shared DB (best-effort)
+    try:
+        positions: List[Dict[str, Any]] = []
+        total_tao = 0.0
+        if isinstance(stake_data, dict) and 'stake_info' in stake_data:
+            for hotkey_addr, stakes in (stake_data.get('stake_info') or {}).items():
+                for stake in stakes or []:
+                    tao_value = float(stake.get('tao_value', stake.get('value', 0)) or 0)
+                    alpha_amount = float(stake.get('alpha_amount', stake.get('stake_value', 0)) or 0)
+                    positions.append({
+                        'netuid': int(stake.get('netuid') or 0),
+                        'hotkey': hotkey_addr or '',
+                        'tao_value': tao_value,
+                        'alpha_amount': alpha_amount,
+                    })
+                    total_tao += tao_value
+        if total_tao > 0:
+            for p in positions:
+                p['percentage'] = (float(p.get('tao_value') or 0.0) / total_tao) * 100.0
+        if positions:
+            from tools.tools_portfolio_db import save_active_positions
+            save_active_positions(wallet_name or '', positions)
+    except Exception:
+        pass
+
     return stake_data
 
 
@@ -111,7 +174,10 @@ def btcli_stake_transfer(
     extra_args: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Non-interactive stake transfer. Args: wallet_name, dest_wallet_or_coldkey, netuid, amount ('all' allowed)."""
-    return st.stake_transfer_exec(
+    if _mock_enabled():
+        result = _mock_result("stake_transfer", wallet_name=wallet_name, dest=dest_wallet_or_coldkey, netuid=netuid, amount=amount)
+    else:
+        result = st.stake_transfer_exec(
         wallet_name=wallet_name,
         wallet_hotkey=wallet_hotkey,
         dest_wallet_or_coldkey=dest_wallet_or_coldkey,
@@ -122,6 +188,23 @@ def btcli_stake_transfer(
         auto_confirm=auto_confirm,
         extra_args=extra_args,
     )
+    # Log trade (best-effort)
+    try:
+        from tools.tools_portfolio_db import log_trade
+        status = 'success' if (result or {}).get('returncode', 1) == 0 else 'failed'
+        log_trade(
+            wallet_name=wallet_name,
+            action='stake_transfer',
+            status=status,
+            netuid_from=netuid,
+            amount=str(amount),
+            unit='TAO',
+            stdout=(result or {}).get('stdout'),
+            stderr=(result or {}).get('stderr'),
+        )
+    except Exception:
+        pass
+    return result
 
 
 @_lc_tool
@@ -140,7 +223,10 @@ def btcli_stake_move(
     extra_args: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Non-interactive stake move between validators/subnets. Args: wallet_name, origin_netuid, dest_netuid, amount."""
-    return st.stake_move_exec(
+    if _mock_enabled():
+        result = _mock_result("stake_move", wallet_name=wallet_name, origin_netuid=origin_netuid, dest_netuid=dest_netuid, amount=amount)
+    else:
+        result = st.stake_move_exec(
         wallet_name=wallet_name,
         wallet_hotkey=wallet_hotkey,
         origin_netuid=origin_netuid,
@@ -153,6 +239,23 @@ def btcli_stake_move(
         auto_confirm=auto_confirm,
         extra_args=extra_args,
     )
+    try:
+        from tools.tools_portfolio_db import log_trade
+        status = 'success' if (result or {}).get('returncode', 1) == 0 else 'failed'
+        log_trade(
+            wallet_name=wallet_name,
+            action='stake_move',
+            status=status,
+            netuid_from=origin_netuid,
+            netuid_to=dest_netuid,
+            amount=str(amount),
+            unit='TAO',
+            stdout=(result or {}).get('stdout'),
+            stderr=(result or {}).get('stderr'),
+        )
+    except Exception:
+        pass
+    return result
 
 
 @_lc_tool
@@ -182,7 +285,10 @@ def btcli_stake_add(
     else:
         combined_extra_args = default_extra_args
     
-    return st.stake_add_exec(
+    if _mock_enabled():
+        result = _mock_result("stake_add", wallet_name=wallet_name, netuid=netuid, amount=amount)
+    else:
+        result = st.stake_add_exec(
         wallet_name=wallet_name,
         wallet_hotkey=wallet_hotkey,
         netuid=netuid,
@@ -191,6 +297,22 @@ def btcli_stake_add(
         auto_confirm=auto_confirm,
         extra_args=combined_extra_args,
     )
+    try:
+        from tools.tools_portfolio_db import log_trade
+        status = 'success' if (result or {}).get('returncode', 1) == 0 else 'failed'
+        log_trade(
+            wallet_name=wallet_name,
+            action='stake_add',
+            status=status,
+            netuid_to=netuid,
+            amount=str(amount),
+            unit='TAO',
+            stdout=(result or {}).get('stdout'),
+            stderr=(result or {}).get('stderr'),
+        )
+    except Exception:
+        pass
+    return result
 
 
 @_lc_tool
@@ -222,7 +344,10 @@ def btcli_stake_remove(
     else:
         combined_extra_args = default_extra_args
     
-    return st.stake_remove_exec(
+    if _mock_enabled():
+        result = _mock_result("stake_remove", wallet_name=wallet_name, netuid=netuid, amount=amount)
+    else:
+        result = st.stake_remove_exec(
         wallet_name=wallet_name,
         wallet_hotkey=wallet_hotkey,
         netuid=netuid,
@@ -232,5 +357,19 @@ def btcli_stake_remove(
         extra_args=combined_extra_args,
         get_stake_info_first=get_stake_info_first,
     )
-
-
+    try:
+        from tools.tools_portfolio_db import log_trade
+        status = 'success' if (result or {}).get('returncode', 1) == 0 else 'failed'
+        log_trade(
+            wallet_name=wallet_name,
+            action='stake_remove',
+            status=status,
+            netuid_from=netuid,
+            amount=str(amount),
+            unit='ALPHA',
+            stdout=(result or {}).get('stdout'),
+            stderr=(result or {}).get('stderr'),
+        )
+    except Exception:
+        pass
+    return result

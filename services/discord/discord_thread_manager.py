@@ -16,9 +16,10 @@ try:
 except ImportError:
     discord = None
 
-from logs.logger import setup_logger
+from config.logging_config import get_logger
+discord_thread_logger = get_logger("discord_thread_manager", extra={"service":"discord"})
 
-logger = setup_logger("discord_thread", "logs/discord_bot.log")
+logger = get_logger("discord_thread", extra={"service":"discord"})
 
 
 class ThreadSessionManager:

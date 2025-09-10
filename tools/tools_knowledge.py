@@ -22,6 +22,8 @@ except Exception:
             return wrapper
         return fn
 
+from config.logging_config import get_logger
+knowledge_tools_logger = get_logger("knowledge_tools", extra={"service":"knowledge"})
 from logs.logger import setup_logger
 from tools.tools_pdf import pdf_render_pages
 try:
@@ -343,6 +345,16 @@ def knowledge_list_documents(base_dir: str = "docs/knowledgebase") -> Dict[str, 
     """
     try:
         out: Dict[str, Any] = {"base_dir": base_dir}
+        if not os.path.exists(base_dir):
+            os.makedirs(base_dir, exist_ok=True)
+            out.update({
+                "pdfs": [],
+                "images": [],
+                "index_exists": False,
+                "index_path": os.path.join(base_dir, "knowledge_index.json"),
+                "documents": [],
+            })
+            return {"success": True, **out}
         pdfs = []
         imgs = []
         index_path = os.path.join(base_dir, "knowledge_index.json")

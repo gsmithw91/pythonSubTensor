@@ -199,14 +199,58 @@ const ChatMessage = ({ message, onExecuteCommand, onCopyCommand }) => {
           {icon}
           <span className="ml-1">{title}</span>
         </h4>
-        <ul className="space-y-1">
-          {items.map((item, index) => (
-            <li key={index} className="text-sm text-gray-600 flex items-start">
-              <span className="w-1.5 h-1.5 bg-blue-400 rounded-full mt-2 mr-2 flex-shrink-0"></span>
-              <span>{typeof item === 'string' ? item : JSON.stringify(item)}</span>
-            </li>
-          ))}
-        </ul>
+        {title === 'Commands' ? (
+          <div className="space-y-2">
+            {items.map((item, index) => {
+              const text = typeof item === 'string' ? item : (item?.text || JSON.stringify(item));
+              const id = `cmd_${index}_${(message?.id || Date.now())}`;
+              return (
+                <div key={id} className="bg-gray-900 rounded-lg p-3 font-mono text-sm">
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="flex items-center space-x-2">
+                      <Terminal className="w-4 h-4 text-green-400" />
+                      <span className="text-green-400 font-semibold">Suggested Command</span>
+                    </div>
+                    <div className="flex items-center space-x-2">
+                      <button
+                        onClick={() => copyToClipboard(text, id)}
+                        className="flex items-center space-x-1 px-2 py-1 bg-gray-700 hover:bg-gray-600 rounded text-gray-300 hover:text-white transition-colors"
+                        title="Copy command"
+                      >
+                        {copiedCommand === id ? (
+                          <CheckCircle className="w-3 h-3 text-green-400" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span className="text-xs">Copy</span>
+                      </button>
+                      <button
+                        onClick={() => executeCommand(text)}
+                        className="flex items-center space-x-1 px-2 py-1 bg-blue-600 hover:bg-blue-500 rounded text-white transition-colors"
+                        title="Execute command"
+                      >
+                        <Play className="w-3 h-3" />
+                        <span className="text-xs">Run</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div className="text-gray-100 bg-black rounded p-2 overflow-x-auto">
+                    <code>{text}</code>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <ul className="space-y-1">
+            {items.map((item, index) => (
+              <li key={index} className="text-sm text-gray-600 flex items-start">
+                <span className="w-1.5 h-1.5 bg-blue-400 rounded-full mt-2 mr-2 flex-shrink-0"></span>
+                <span>{typeof item === 'string' ? item : JSON.stringify(item)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     );
   };

@@ -15,7 +15,8 @@ from typing import Dict, List, Any, Optional, Callable
 import sqlite3
 from dataclasses import dataclass, asdict
 
-from logs.logger import setup_logger
+from config.logging_config import get_logger
+multi_tf_alerts_logger = get_logger("multi_timeframe_alert_manager", extra={"service":"alerts"})
 
 logger = setup_logger("multi_timeframe_alert_manager", "logs/multi_timeframe_alert_manager.log")
 
@@ -55,6 +56,10 @@ class MultiTimeframeCondition:
 class MultiTimeframeAlertManager:
     """Manages alerts across multiple timeframes with coordinated execution."""
     
+    # Standardized metadata
+    name: str = "multi_timeframe_alert_manager"
+    version: str = "0.1.0"
+
     def __init__(self, 
                  alert_db_path: str = "data/alerts/alerts.db",
                  timeframe_data_dir: str = "data/timeframe_alerts",
@@ -579,6 +584,31 @@ class MultiTimeframeAlertManager:
             "active_conditions": len([c for c in self._multi_conditions.values() if c.status == "monitoring"]),
             "check_interval": self.check_interval
         }
+
+    # BaseService-compatible helpers
+    def status(self) -> Dict[str, Any]:
+        try:
+            return self.get_status()
+        except Exception:
+            return {"running": False}
+
+    def health_check(self) -> Dict[str, Any]:
+        try:
+            st = self.status()
+            return {"status": "ok" if st.get("running") else "degraded", "details": st}
+        except Exception as e:
+            return {"status": "error", "message": str(e)}
+
+    def get_metrics(self) -> Dict[str, Any]:
+        try:
+            st = self.status()
+            return {
+                "timeframe_alerts_count": int(st.get("timeframe_alerts_count", 0)),
+                "multi_conditions_count": int(st.get("multi_conditions_count", 0)),
+                "active_conditions": int(st.get("active_conditions", 0)),
+            }
+        except Exception:
+            return {}
     
     def add_execution_callback(self, callback: Callable):
         """Add callback for strategy execution events."""

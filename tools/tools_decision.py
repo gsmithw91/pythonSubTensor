@@ -1,7 +1,55 @@
 """
-Decision-making tools for converting investment strategies into executable staking actions.
-Bridges Strategy Agent outputs with Stake Agent execution.
+Decision Tools - Strategy execution planning and portfolio rebalancing toolkit providing conversion from investment strategies to executable staking actions. Supports ML-powered timing optimization, advanced risk assessment, and real-time portfolio validation with comprehensive execution planning capabilities.
+
+Core Functions:
+- load_strategy_for_execution
+- convert_strategy_to_staking_actions
+- get_current_portfolio_status
+- calculate_rebalancing_needs
+- save_execution_plan
+- list_available_strategies
+- validate_execution_feasibility
+- real_time_portfolio_validation
+- dynamic_position_sizing
+- ml_execution_timing_optimizer
+- advanced_risk_assessment
+- portfolio_optimization
+- track_execution_performance
+- generate_execution_report
+
+LangChain Tools:
+- load_strategy_for_execution()
+- convert_strategy_to_staking_actions()
+- get_current_portfolio_status()
+- calculate_rebalancing_needs()
+- save_execution_plan()
+- list_available_strategies()
+- validate_execution_feasibility()
+- real_time_portfolio_validation()
+- dynamic_position_sizing()
+- ml_execution_timing_optimizer()
+- advanced_risk_assessment()
+- portfolio_optimization()
+- track_execution_performance()
+- generate_execution_report()
+
+Type: Specialized
+Status: Production
+Priority: High
+Used by: decision_agent, strategy_agent, stake_agent, orchestrator_agent
+
+
+Documentation: tools_decision.md
 """
+# Function Documentation Guidelines:
+# - Clear parameter descriptions with strategy formats and execution parameters
+# - Return value specifications with execution plans and validation results
+# - Usage examples for different execution scenarios and risk levels
+# - Error handling for validation failures and execution issues
+# - Performance considerations for ML optimization algorithms
+# - Risk management integration and validation procedures
+# - Execution timing and market condition considerations
+
 
 import json
 import os
@@ -15,7 +63,9 @@ import pandas as pd
 import numpy as np
 from langchain_core.tools import tool as _lc_tool
 
-from logs.logger import log_tool_call, decision_logger
+from logs.logger import log_tool_call
+from config.logging_config import get_logger
+decision_logger = get_logger("decision_tools", extra={"service":"decision"})
 from tools.response_formatter import ResponseFormatter
 
 # Decision storage directory
@@ -123,6 +173,21 @@ def convert_strategy_to_staking_actions(
         Dictionary containing executable staking actions
     """
     try:
+        # Auto-detect free balance if not provided
+        if current_wallet_balance is None:
+            try:
+                from tools.tools_stake_enhanced import get_portfolio_status as _get_portfolio_status
+                args = {"include_performance": False, "include_risk_metrics": False}
+                port = _get_portfolio_status.invoke(args) if hasattr(_get_portfolio_status, 'invoke') else _get_portfolio_status(**args)  # type: ignore
+                if isinstance(port, dict):
+                    data = port.get("data") or {}
+                    portfolio = data.get("portfolio") or {}
+                    summary = portfolio.get("portfolio_summary") or {}
+                    current_wallet_balance = float(summary.get("available_balance", 0.0) or 0.0)
+                    decision_logger.info(f"Detected available_balance={current_wallet_balance} for decision sizing")
+            except Exception:
+                pass
+
         staking_actions = {
             "decision_id": f"decision_{int(time.time())}",
             "strategy_id": strategy.get("strategy_id", "unknown"),
@@ -226,12 +291,82 @@ def convert_strategy_to_staking_actions(
                     "status": "pending"
                 }
                 staking_actions["actions"].append(cash_action)
+            
+            elif action_type == "SELL":
+                # Convert SELL (TAO) into alpha removals using current stake list
+                try:
+                    from tools.tools_btcli import btcli_stake_list
+                    wallet_name = None
+                    # best-effort stake list
+                    stake_data = btcli_stake_list.invoke({"wallet_name": wallet_name}) if hasattr(btcli_stake_list, 'invoke') else btcli_stake_list(wallet_name)
+                    positions = []
+                    if isinstance(stake_data, dict) and 'stake_info' in stake_data:
+                        for hotkey, stakes in (stake_data.get('stake_info') or {}).items():
+                            for s in stakes or []:
+                                positions.append({
+                                    'netuid': int(s.get('netuid', 0)),
+                                    'tao_value': float(s.get('value', 0) or 0),
+                                    'alpha_amount': float(s.get('stake_value', 0) or 0)
+                                })
+                    # Build mapping for quick lookup
+                    pos_map = {p['netuid']: p for p in positions}
+                    targets = rec.get("target_subnets") or available_subnets
+                    # per-subnet TAO to sell
+                    per_map = rec.get("per_subnet_amounts") or {}
+                    for sn in targets or []:
+                        try:
+                            sn_i = int(sn)
+                        except Exception:
+                            continue
+                        tao_to_sell = None
+                        if per_map and str(sn_i) in per_map:
+                            try:
+                                tao_to_sell = float(per_map[str(sn_i)])
+                            except Exception:
+                                tao_to_sell = None
+                        if tao_to_sell is None and amount and targets and len(targets) > 0:
+                            tao_to_sell = float(amount) / float(len(targets))
+                        if not tao_to_sell or tao_to_sell <= 0:
+                            continue
+                        pos = pos_map.get(sn_i)
+                        if not pos or pos.get('tao_value', 0) <= 0 or pos.get('alpha_amount', 0) <= 0:
+                            continue
+                        ratio = float(tao_to_sell) / float(pos['tao_value'])
+                        alpha_remove = max(0.0, float(pos['alpha_amount']) * ratio)
+                        if alpha_remove <= 0:
+                            continue
+                        staking_actions["actions"].append({
+                            "action_type": "STAKE_REMOVE",
+                            "tool": "btcli_stake_remove",
+                            "subnet_id": str(sn_i),
+                            "alpha_amount": f"{alpha_remove:.6f}",
+                            "reasoning": rec.get("reasoning", "SELL allocation"),
+                            "execution_time": "immediate",
+                            "status": "pending"
+                        })
+                        staking_actions["execution_summary"]["immediate_actions"] += 1
+                except Exception:
+                    # If stake list not available, skip SELL conversion
+                    pass
         
-        # Validate against wallet balance if provided
+        # Validate against wallet balance if provided; scale down if needed
         if current_wallet_balance is not None:
-            total_required = staking_actions["execution_summary"]["total_tao_to_stake"]
-            if total_required > current_wallet_balance:
-                staking_actions["validation_warning"] = f"Strategy requires {total_required} TAO but wallet has {current_wallet_balance} TAO"
+            total_required = float(staking_actions["execution_summary"].get("total_tao_to_stake", 0) or 0)
+            if total_required > float(current_wallet_balance):
+                decision_logger.info(f"Scaling down actions: need {total_required} TAO, have {current_wallet_balance} TAO")
+                scale = float(current_wallet_balance) / total_required if total_required > 0 else 0.0
+                new_total = 0.0
+                for act in staking_actions["actions"]:
+                    if act.get("action_type") in ("STAKE_ADD", "STAKE_ADD_SCHEDULED") and act.get("amount_tao") is not None:
+                        try:
+                            amt = float(act["amount_tao"])
+                            new_amt = round(amt * scale, 6)
+                            act["amount_tao"] = f"{new_amt:.6f}"
+                            new_total += new_amt
+                        except Exception:
+                            continue
+                staking_actions["execution_summary"]["total_tao_to_stake"] = round(new_total, 6)
+                staking_actions["validation_warning"] = f"Scaled to available balance {current_wallet_balance} TAO"
         
         decision_logger.info(f"Converted strategy to {len(staking_actions['actions'])} staking actions")
         payload = {"success": True, "staking_actions": staking_actions}

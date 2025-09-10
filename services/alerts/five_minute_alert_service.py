@@ -13,12 +13,17 @@ import threading
 import time
 from typing import Dict, Any, List, Optional
 
+from config.logging_config import get_logger
+five_min_alerts_logger = get_logger("five_minute_alert_service", extra={"service":"alerts"})
 from logs.logger import setup_logger
 
 logger = setup_logger("five_minute_alert", "logs/five_minute_alert.log")
 
 
 class FiveMinuteAlertService:
+    # Standardized metadata
+    name: str = "five_minute_alert"
+    version: str = "0.1.0"
     def __init__(self,
                  interval_seconds: int = 300,
                  alert_channel_id: Optional[int] = None,
@@ -56,6 +61,22 @@ class FiveMinuteAlertService:
             "alert_channel_id": self.alert_channel_id,
             "last_seen_count": len((self._state or {}).get("last", {})),
         }
+
+    # BaseService-compatible helpers
+    def health_check(self) -> Dict[str, Any]:
+        try:
+            st = self.status()
+            return {"status": "ok" if st.get("running") else "degraded", "details": st}
+        except Exception as e:
+            return {"status": "error", "message": str(e)}
+
+    def get_metrics(self) -> Dict[str, Any]:
+        try:
+            return {
+                "tracked_assets": int(len((self._state or {}).get("last", {}))),
+            }
+        except Exception:
+            return {}
 
     def run_cycle_now(self) -> Dict[str, Any]:
         try:
@@ -112,7 +133,17 @@ class FiveMinuteAlertService:
         buys: List[Dict[str, Any]] = []
         sells: List[Dict[str, Any]] = []
         now_seen: Dict[str, Any] = dict(last)
-        thr = float(os.getenv("ALERT_ENTRY_5M_RET_PCT", 3.0))
+        # Robust parsing for threshold envs (tolerate inline comments)
+        def _pf(name: str, default_val: float) -> float:
+            val = os.getenv(name)
+            if val is None:
+                return default_val
+            try:
+                token = str(val).strip().split()[0]
+                return float(token)
+            except Exception:
+                return default_val
+        thr = _pf("FIVE_MINUTE_ALERT_SIGNAL_PCT", _pf("ALERT_ENTRY_5M_RET_PCT", 3.0))
         for n in netuids:
             cur = prices.get(n)
             if cur is None:
@@ -149,20 +180,54 @@ class FiveMinuteAlertService:
         elif buys:
             color = 0x16a34a
 
+        # Add execute hints (slash commands) and critical emphasis
+        try:
+            suggestions: List[str] = []
+            for r in sorted(buys, key=lambda x: x.get("change_pct", 0), reverse=True)[:3]:
+                suggestions.append(f"/stake_quote netuid:{int(r['netuid'])} tao_amount:0.5")
+            for r in sorted(sells, key=lambda x: abs(x.get("change_pct", 0)), reverse=True)[:3]:
+                suggestions.append(f"/unstake_quote netuid:{int(r['netuid'])} alpha_amount:0.250000")
+            if suggestions:
+                fields.append({"name": "Try", "value": "\n".join(suggestions), "inline": False})
+            # Critical styling if any abs(Δ%) >= threshold
+            crit_thr = float(os.getenv("FIVE_MINUTE_CRITICAL_PCT", 7.0))
+            has_critical = any(abs(float(r.get("change_pct", 0.0) or 0.0)) >= crit_thr for r in (buys + sells))
+            title = "5-Minute Price Update (watchlist)"
+            if has_critical:
+                title = f"🚨 CRITICAL 5m Signals"
+                color = 0xdc2626
+                desc = desc + "\nAct now: consider executing the suggested trades."
+        except Exception:
+            title = "5-Minute Price Update (watchlist)"
+
         # Buttons to Returns/Stake
         try:
             from tools.url_utils import build_url, normalize_base
             base = normalize_base(os.getenv("BACKEND_BASE_URL"), "http://127.0.0.1:5001")
             tf = os.getenv("PRICE_ALERT_ANALYSIS_TIMEFRAME", "1h"); res = os.getenv("PRICE_ALERT_ANALYSIS_RES", "1m")
             buttons = [{"label": "Open Returns", "url": build_url(base, "/returns", {"scope": "all", "timeframe": tf, "res_hint": res, "mode": "all", "top_n": 10})}]
+            # Add Stake UI prefill for top candidate
+            try:
+                preferred = None
+                if buys:
+                    preferred = int(sorted(buys, key=lambda x: x.get("change_pct", 0), reverse=True)[0]["netuid"])
+                elif sells:
+                    preferred = int(sorted(sells, key=lambda x: abs(x.get("change_pct", 0)), reverse=True)[0]["netuid"])
+                if preferred is not None:
+                    base_ui = normalize_base(os.getenv("FRONTEND_BASE_URL") or base.replace(":5001", ":3000"))
+                    buttons.append({"label": "Stake UI", "url": f"{base_ui}?netuid={preferred}&prefill=stake&tao=0.5"})
+            except Exception:
+                pass
         except Exception:
             buttons = []
 
-        embed = {"title": "5-Minute Price Update (watchlist)", "description": desc, "color": color, "fields": fields, "buttons": buttons}
+        embed = {"title": title, "description": desc, "color": color, "fields": fields, "buttons": buttons}
         try:
+            # mark embed as critical for mentions when configured
+            if title.startswith("🚨"):
+                embed["critical"] = True
             self._discord.notify_embed(embed, channel_id=self.alert_channel_id)
         except Exception:
             self._discord.notify_message(desc, channel_id=self.alert_channel_id)
         logger.info("5m alert sent for %d netuids", len(lines))
         return {"success": True, "notified": len(lines)}
-

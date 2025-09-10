@@ -23,7 +23,8 @@ def _run_interactive(cmd: List[str]) -> int:
         cmd = [BTCLI_PATH] + cmd[1:]
     
     # Enhanced logging for interactive commands
-    from logs.logger import logger
+    from config.logging_config import get_logger as _get_logger
+    logger = _get_logger("stake_tools", extra={"service":"stake"})
     import os
     
     logger.info(f"Executing interactive command: {' '.join(cmd)}")
@@ -56,7 +57,8 @@ def _run_capture(cmd: List[str]) -> Tuple[int, str, str]:
     start_time = time.time()
     
     # Enhanced logging before execution
-    from logs.logger import logger
+    from config.logging_config import get_logger as _get_logger
+    logger = _get_logger("stake_tools", extra={"service":"stake"})
     logger.info(f"Executing command: {' '.join(cmd)}")
     
     # Check if this is an operation that needs password or interactive input
@@ -291,26 +293,91 @@ def _split_row(line: str) -> List[str]:
 
 def _parse_table(text: str) -> Dict[str, Any]:
     """
-    Very simple unicode-table parser. Returns {'headers': [..], 'rows': [[..], ..]}.
-    Skips rule lines and blank lines.
+    Unicode table parser resilient to:
+    - multi-line headers
+    - side-by-side duplicated tables (wide layout)
+    - bidi/control characters
+    Returns {'headers': [..], 'rows': [[..], ..], 'row_cells': [[..], ..]}.
     """
+    # Remove bidi/control chars which can confuse header detection
+    import re as _re
+    text = _re.sub(r"[\u200E\u200F\u202A-\u202E\u2066-\u2069]", "", text)
+
     lines = [l.rstrip() for l in text.splitlines()]
     headers: List[str] = []
     rows: List[List[str]] = []
+    row_cells: List[List[str]] = []
+
+    def _is_rule_line(s: str) -> bool:
+        return set(s) <= {"─", "━", "┼", "┯", "┷", "╇", "╈", "╋", "-", "=", "┳", "┻", "┏", "┓", "┗", "┛", "╋"}
+
+    # First pass: find the most plausible header row containing Netuid/Name tokens
+    candidate_headers: List[List[str]] = []
     for ln in lines:
-        if not ln.strip():
-            continue
-        if set(ln.strip()) <= {"─", "━", "┼", "┯", "┷", "╇", "╈", "╋", "-", "="}:
+        s = ln.strip()
+        if not s or _is_rule_line(s):
             continue
         cells = _split_row(ln)
-        # Identify header line by presence of non-numeric labels like Netuid/UID/Name etc.
-        if not headers and any(h.lower() in {"netuid", "uid", "name", "stake", "price", "asset", "hotkey"} for h in cells):
-            headers = cells
+        if len(cells) < 2:
             continue
+        low = [c.lower() for c in cells]
+        if any("netuid" in c for c in low) and any("name" in c for c in low):
+            candidate_headers.append(cells)
+    if candidate_headers:
+        headers = candidate_headers[-1]  # take the most specific/latest header
+
+    # If headers include a duplicate 'netuid' (side-by-side layout), keep only the left half
+    if headers:
+        low = [c.lower() for c in headers]
+        try:
+            first = low.index(next(c for c in low if "netuid" in c))
+            second = low.index(next(c for c in low[first + 1 :] if "netuid" in c)) + first + 1
+            headers = headers[:second]
+        except Exception:
+            pass
+
+    # If we still don't have headers, fall back to first non-rule line as headers
+    if not headers:
+        for ln in lines:
+            s = ln.strip()
+            if not s or _is_rule_line(s):
+                continue
+            cells = _split_row(ln)
+            if len(cells) >= 2:
+                headers = cells
+                break
+
+    # Second pass: collect rows; split side-by-side rows when present
+    for ln in lines:
+        s = ln.strip()
+        if not s or _is_rule_line(s):
+            continue
+        cells = _split_row(ln)
+        if len(cells) < 2:
+            continue
+        # Skip lines that are identical to headers (header repeats)
+        if headers and all(i < len(cells) and cells[i] == headers[i] for i in range(min(len(headers), len(cells)))):
+            continue
+        # Side-by-side duplication: if we detect a second occurrence of 'Netuid' inside cells,
+        # split the row into left and right logical rows of equal header length.
+        if headers and len(cells) >= len(headers) * 2:
+            left = cells[: len(headers)]
+            right = cells[len(headers) : len(headers) * 2]
+            rows.append(left)
+            row_cells.append(left)
+            # Only append right if it looks like real data (first cell non-empty)
+            if any(right):
+                rows.append(right)
+                row_cells.append(right)
+            continue
+        # Normal append
         if headers and len(cells) >= len(headers):
-            # Take only as many cells as headers to keep width
             rows.append(cells[: len(headers)])
-    return {"headers": headers, "rows": rows}
+            row_cells.append(cells[: len(headers)])
+        else:
+            row_cells.append(cells)
+
+    return {"headers": headers, "rows": rows, "row_cells": row_cells}
 
 
 def _to_float(s: str) -> Optional[float]:
@@ -355,6 +422,18 @@ def wallet_balance_json(wallet_name: Optional[str] = None) -> Dict[str, Any]:
     """
     Return parsed balance info as a dict using JSON output from btcli.
     """
+    # Mock path for tests/safe runs
+    if os.getenv("MOCK_STAKE_EXEC", "0") in ("1", "true", "True"):
+        rows = [{
+            "wallet": wallet_name or os.getenv("COLDKEY_WALLET_NAME", "TestWallet"),
+            "coldkey": os.getenv("COLDKEY_WALLET_NAME", "TestWallet"),
+            "free_tao": 10.0,
+            "staked_tao": 0.0,
+            "total_tao": 10.0,
+        }]
+        totals = {"free_tao": 10.0, "staked_tao": 0.0, "total_tao": 10.0}
+        return {"rows": rows, "totals": totals}
+
     cmd = ["btcli", "wallet", "balance", "--json-output"]
     if wallet_name:
         cmd += ["--wallet.name", wallet_name]
@@ -409,22 +488,83 @@ def subnet_list() -> int:
 
 def subnet_list_json() -> Dict[str, Any]:
     """Return list of subnets with reserves/prices parsed into dicts."""
+    # Mock path for tests/safe runs
+    if os.getenv("MOCK_STAKE_EXEC", "0") in ("1", "true", "True"):
+        return {"headers": ["Netuid", "Price"], "rows": [["18", "0.5"], ["82", "1.0"]], "row_cells": []}
     code, out, err = _run_capture(["btcli", "subnet", "list"])
     if code != 0:
         raise RuntimeError(err or out or f"subnet list failed: {code}")
     tbl = _parse_table(out)
-    rows = _map_table_to_dicts(tbl)
+    rows = _map_table_to_dicts({"headers": tbl.get("headers", []), "rows": tbl.get("rows", [])})
 
     # Basic numeric normalization for known fields when present
     for r in rows:
+        # Normalize netuid
         if "Netuid" in r:
             r["Netuid"] = int(_to_float(r["Netuid"]) or 0)
+        # Normalize price header variants
         if "Price (τ_in/α_in)" in r:
             r["price_tau_per_alpha"] = _to_float(r.pop("Price (τ_in/α_in)"))
+        elif "Price" in r:
+            r["price_tau_per_alpha"] = _to_float(r.pop("Price"))
+        # Normalize emission header variants
         if "Emission (τ)" in r:
             r["emission_tau"] = _to_float(r.pop("Emission (τ)"))
+        elif "Emission τ" in r:
+            r["emission_tau"] = _to_float(r.pop("Emission τ"))
+        elif "Emission" in r:
+            r["emission_tau"] = _to_float(r.pop("Emission"))
+        # Normalize market cap header variants
         if "Market Cap (α * Price)" in r:
             r["market_cap_tau"] = _to_float(r.pop("Market Cap (α * Price)"))
+        elif "Market Cap" in r:
+            r["market_cap_tau"] = _to_float(r.pop("Market Cap"))
+    # Fallback: if we failed to identify expected keys, try to heuristically map from row_cells
+    def _row_has_expected_keys(r: Dict[str, Any]) -> bool:
+        return ("Netuid" in r and ("Name" in r or "name" in r))
+
+    if not rows or not any(_row_has_expected_keys(r) for r in rows):
+        fixed_rows: List[Dict[str, Any]] = []
+        for cells in tbl.get("row_cells", []) or []:
+            if not cells:
+                continue
+            # Heuristic: first integer-like token is netuid; next texty token is name; next numeric is price; next numeric is emission (optional)
+            netuid_val: Optional[int] = None
+            name_val: Optional[str] = None
+            price_val: Optional[float] = None
+            emission_val: Optional[float] = None
+            # scan
+            for i, c in enumerate(cells):
+                if netuid_val is None:
+                    f = _to_float(c)
+                    if f is not None and float(int(f)) == float(f) and 0 <= int(f) < 10000:
+                        netuid_val = int(f)
+                        continue
+                if netuid_val is not None and name_val is None:
+                    # choose a token that has letters and is not laden with tau/alpha symbols
+                    sc = c.strip()
+                    if _re.search(r"[A-Za-z]", sc) and not _re.search(r"[\u03B1\u03C4\u03C4\u03C4\u03C4\u03C4\u03C4\u03C4\u03BC\u03C4\u03B4\u03C4]|[\u03C4\u03B1\u03BC\u03B4]", sc):
+                        name_val = sc
+                        continue
+                if netuid_val is not None and price_val is None:
+                    price_val = _to_float(c)
+                    if price_val is not None and price_val > 0:
+                        continue
+                if netuid_val is not None and price_val is not None and emission_val is None:
+                    ev = _to_float(c)
+                    if ev is not None:
+                        emission_val = ev
+                        break
+            if netuid_val is not None and name_val:
+                fixed_rows.append({
+                    "Netuid": netuid_val,
+                    "Name": name_val,
+                    "price_tau_per_alpha": price_val,
+                    "emission_tau": emission_val,
+                })
+        if fixed_rows:
+            rows = fixed_rows
+
     return {"rows": rows, "headers": tbl.get("headers", [])}
 
 
@@ -484,6 +624,12 @@ def stake_list_json(
         base += ["--wallet.hotkey", wallet_hotkey]
     if extra_args:
         base += list(extra_args)
+
+    # Mock path for tests/safe runs
+    if os.getenv("MOCK_STAKE_EXEC", "0") in ("1", "true", "True"):
+        # Provide a minimal, consistent structure for tests
+        mock = {"stake_info": {"hk": [{"netuid": 7, "value": 1.0, "stake_value": 1.5}]}}
+        return mock
 
     code, out, err = _run_capture(base)
     if code != 0:
@@ -647,7 +793,8 @@ def stake_remove_exec(
 
     # Get current stake information first if requested
     if get_stake_info_first and netuid is not None:
-        from logs.logger import logger
+        from config.logging_config import get_logger as _get_logger
+        logger = _get_logger("stake_tools", extra={"service":"stake"})
         logger.info(f"Getting current stake info for netuid {netuid} before removal")
         
         stake_info = stake_list_json(wallet_name=wallet_name)

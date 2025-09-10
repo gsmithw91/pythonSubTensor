@@ -22,8 +22,11 @@ except ImportError:
     def add_messages(x):  # type: ignore
         return x
 
-from logs.logger import setup_logger, log_agent_interaction
+from config.logging_config import get_logger
+from logs.logger import log_agent_interaction
+knowledge_logger = get_logger("knowledge_agent", extra={"agent":"knowledge"})
 from config.config import get_ollama_llm
+from tools.agent_template_loader import get_system_template
 
 # Tools
 from tools.tools_knowledge import (
@@ -42,11 +45,7 @@ class KnowledgeState(TypedDict):
     knowledge_results: Dict[str, Any]
 
 
-SYSTEM = (
-    "Central knowledge service for PDF-backed domain content.\n"
-    "Capabilities: build_index, search, context, list_documents, render_images.\n"
-    "Always prefer returning compact, directly quotable snippets with page spans.\n"
-)
+SYSTEM = get_system_template('knowledge_agent')
 
 logger = setup_logger("knowledge_agent", "logs/knowledge_agent.log")
 
@@ -111,4 +110,3 @@ def run_knowledge_agent():
 
 if __name__ == "__main__":
     run_knowledge_agent()
-

@@ -19,7 +19,7 @@ Usage:
 """
 
 import asyncio
-import logging
+from config.logging_config import get_logger
 import sqlite3
 import json
 import time
@@ -51,15 +51,7 @@ except ImportError:
 from tools.api_rate_manager import rate_manager
 
 # Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.FileHandler('logs/alert_service.log'),
-        logging.StreamHandler()
-    ]
-)
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__, extra={"service": "alerts"})
 
 
 @dataclass

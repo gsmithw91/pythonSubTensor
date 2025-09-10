@@ -15,7 +15,9 @@ from pathlib import Path
 import sys
 sys.path.append('.')
 
+from config.logging_config import get_logger
 from logs.logger import setup_logger
+workflow_test_logger = get_logger("workflow_test_script", extra={"service":"tests"})
 
 logger = setup_logger("automated_trading_test", "logs/automated_trading_test.log")
 

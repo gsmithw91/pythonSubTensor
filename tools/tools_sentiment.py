@@ -24,7 +24,8 @@ except Exception:
             return wrapper
         return fn
 
-from logs.logger import setup_logger
+from config.logging_config import get_logger
+sentiment_logger = get_logger("sentiment_tools", extra={"service":"sentiment"})
 
 logger = setup_logger("sentiment_tools", "logs/sentiment_tools.log")
 
@@ -129,4 +130,3 @@ def get_sentiment_scores(
     except Exception as e:
         logger.error(f"get_sentiment_scores failed: {e}")
         return {"success": False, "error": str(e)}
-

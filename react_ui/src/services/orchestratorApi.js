@@ -6,6 +6,60 @@
 import { io } from 'socket.io-client';
 import { getBackendBase } from '../utils/backendBase';
 
+const DISABLE_API = String(process.env.REACT_APP_DISABLE_API || '').toLowerCase() === '1' || String(process.env.REACT_APP_DISABLE_API || '').toLowerCase() === 'true';
+
+function mockResponse(endpoint) {
+  // Normalize endpoint (strip query)
+  const path = endpoint.split('?')[0];
+  if (path === '/api/status') {
+    return { success: true, orchestrator: { status: 'offline', version: 'mock' } };
+  }
+  if (path === '/api/metrics/price-snapshot') {
+    return { success: true, snapshot: { rows: 0, sample: [], confidence: 0, source: 'mock', timestamp: new Date().toISOString() } };
+  }
+  if (path === '/api/returns/summary') {
+    return { success: true, result: { sections: { top_gainers: [], top_decliners: [], most_volatile: [] }, rows: [] } };
+  }
+  if (path === '/api/health/checklist') {
+    return { success: true, health: { ok: true, summary: 'mock', checks: [], env: {} } };
+  }
+  if (path === '/api/risk/profiles') {
+    return { success: true, profiles: { default: { max_position_size_pct: 20, max_total_exposure_pct: 80, min_cash_reserve_pct: 20, rebalance_threshold_pct: 5, stop_loss_pct: 15, max_daily_trades: 10 } }, active_profile: 'default' };
+  }
+  if (path === '/api/risk/profiles/activate') {
+    return { success: true };
+  }
+  if (path === '/api/risk/profiles/save') {
+    return { success: true };
+  }
+  if (path.startsWith('/api/alerts')) {
+    return { success: true, rows: [] };
+  }
+  if (path.startsWith('/api/leaderboard')) {
+    return { success: true, leaderboard: [] };
+  }
+  if (path === '/api/subnets/registry') {
+    return { success: true, rows: [] };
+  }
+  if (path.startsWith('/api/backtests')) {
+    if (path.includes('/jobs/')) {
+      return { success: true, job: { status: 'queued' } };
+    }
+    return { success: true, rows: [] };
+  }
+  if (path === '/api/validators/recent') {
+    return { success: true, rows: [] };
+  }
+  if (path === '/api/services/registry') {
+    return { success: true, services: {} };
+  }
+  if (path.includes('/api/services/') && (path.includes('/start') || path.includes('/stop') || path.includes('/restart'))) {
+    return { success: true, message: 'Service action completed' };
+  }
+  // Generic OK
+  return { success: true };
+}
+
 class OrchestratorAPI {
   constructor(baseUrl = getBackendBase()) {
     this.baseUrl = baseUrl;
@@ -57,6 +111,11 @@ class OrchestratorAPI {
       },
       ...options
     };
+
+    if (DISABLE_API) {
+      // Return a fast mock without network for tests/e2e
+      return mockResponse(endpoint);
+    }
 
     console.log(`[OrchestratorAPI] [${requestId}] Starting request:`, {
       endpoint,
@@ -124,6 +183,19 @@ class OrchestratorAPI {
     return result;
   }
 
+  // Health and Metrics (frontend can show per-service status/metrics)
+  async getHealth() {
+    return this.request('/api/health');
+  }
+
+  async getMetrics() {
+    return this.request('/api/metrics');
+  }
+
+  async getServicesStatus() {
+    return this.request('/api/services/status');
+  }
+
   // List available workflow templates
   async getWorkflowTemplates() {
     return this.request('/api/orchestrator/templates');
@@ -178,6 +250,82 @@ class OrchestratorAPI {
     return this.request('/api/services/alerts/tiers/snapshot');
   }
 
+  // Leaderboard & Price Snapshots
+  async getLeaderboard({ sort_by = 'sharpe_ratio', top_n = 10 } = {}) {
+    const params = new URLSearchParams({ sort_by, top_n: String(top_n) }).toString();
+    return this.request(`/api/leaderboard/latest?${params}`);
+  }
+
+  async getPriceSnapshot() {
+    return this.request('/api/metrics/price-snapshot');
+  }
+
+  // Subnet Docs
+  async getRecentSubnetDocs(limit = 50) {
+    const qs = limit ? `?limit=${encodeURIComponent(limit)}` : '';
+    return this.request(`/api/subnets/docs/recent${qs}`);
+  }
+  async getSubnetDoc(netuid) {
+    return this.request(`/api/subnets/docs/${encodeURIComponent(netuid)}`);
+  }
+  async refreshSubnetDoc(netuid, source_url) {
+    return this.request('/api/subnets/docs/refresh', {
+      method: 'POST',
+      body: JSON.stringify({ netuid, source_url }),
+    });
+  }
+  async discoverSubnetDoc(netuid) {
+    return this.request('/api/subnets/docs/discover', {
+      method: 'POST',
+      body: JSON.stringify({ netuid }),
+    });
+  }
+
+  // Portfolio snapshot endpoints
+  async getPortfolioSnapshots() {
+    return this.request('/api/portfolio/snapshots');
+  }
+
+  async getLatestPortfolioSnapshot() {
+    return this.request('/api/portfolio/snapshot/latest');
+  }
+
+  async getPortfolioSnapshotByFilename(filename) {
+    return this.request(`/api/portfolio/snapshot/${encodeURIComponent(filename)}`);
+  }
+
+  async getLivePortfolioStatus() {
+    return this.request('/api/portfolio/live-status');
+  }
+
+  // DB-backed portfolio helpers
+  async getActivePositions({ wallet_name } = {}) {
+    const qs = wallet_name ? `?wallet_name=${encodeURIComponent(wallet_name)}` : '';
+    return this.request(`/api/portfolio/positions/active${qs}`);
+  }
+
+  async getRecentTrades({ wallet_name, limit } = {}) {
+    const params = new URLSearchParams();
+    if (wallet_name) params.set('wallet_name', wallet_name);
+    if (limit) params.set('limit', String(limit));
+    const qs = params.toString();
+    return this.request(`/api/portfolio/trades/recent${qs ? `?${qs}` : ''}`);
+  }
+
+  async getActivePositionsFresh({ wallet_name } = {}) {
+    const qs = wallet_name ? `?wallet_name=${encodeURIComponent(wallet_name)}` : '';
+    return this.request(`/api/portfolio/positions/refresh${qs}`);
+  }
+
+  async checkSubnetAssets(netuids = []) {
+    const params = new URLSearchParams();
+    if (Array.isArray(netuids) && netuids.length) {
+      params.set('netuids', netuids.join(','));
+    }
+    const qs = params.toString();
+    return this.request(`/api/assets/subnets/check${qs ? `?${qs}` : ''}`);
+  }
+
   async promoteAlertTier({ netuid, tier }) {
     return this.request('/api/services/alerts/tiers/promote', {
       method: 'POST',
@@ -210,6 +358,102 @@ class OrchestratorAPI {
     });
   }
 
+  async getAlertsRouterConfig() {
+    return this.request('/api/alerts/router/config');
+  }
+
+  async updateAlertsRouterConfig(update) {
+    return this.request('/api/alerts/router/config', {
+      method: 'POST',
+      body: JSON.stringify(update)
+    });
+  }
+
+  // Alerts Router APIs
+  async getRecentAlerts({ limit = 20, source, severity } = {}) {
+    const params = new URLSearchParams();
+    if (limit) params.set('limit', String(limit));
+    if (source) params.set('source', String(source));
+    if (severity) params.set('severity', String(severity));
+    const qs = params.toString();
+    return this.request(`/api/alerts/router/recent${qs ? `?${qs}` : ''}`);
+  }
+
+  // Health checklist
+  async getHealthChecklist() {
+    return this.request('/api/health/checklist');
+  }
+
+  // Risk config helpers
+  async getRiskConfig() {
+    return this.request('/api/risk/config');
+  }
+
+  async updateRiskConfig(update) {
+    return this.request('/api/risk/config', {
+      method: 'POST',
+      body: JSON.stringify(update || {}),
+    });
+  }
+
+  // Alerts CSV export URL helper
+  getAlertsExportUrl({ hours = 24, source, severity } = {}) {
+    const params = new URLSearchParams();
+    if (hours) params.set('hours', String(hours));
+    if (source) params.set('source', String(source));
+    if (severity) params.set('severity', String(severity));
+    const qs = params.toString();
+    return `${this.baseUrl}/api/alerts/log/export${qs ? `?${qs}` : ''}`;
+  }
+
+  async emitAlert({ source, severity = 'info', message, payload, channels }) {
+    return this.request('/api/alerts/emit', {
+      method: 'POST',
+      body: JSON.stringify({ source, severity, message, payload, channels })
+    });
+  }
+
+  // -----------------------------
+  // Rebalance API methods (REST)
+  // -----------------------------
+  async getRebalanceStatus() {
+    return this.request('/api/rebalance/status');
+  }
+
+  async runRebalanceNow({ dry_run = true, snapshot_id = null } = {}) {
+    const body = { dry_run };
+    if (snapshot_id != null) body.snapshot_id = snapshot_id;
+    return this.request('/api/rebalance/run-now', {
+      method: 'POST',
+      body: JSON.stringify(body)
+    });
+  }
+
+  async getRebalanceRules() {
+    return this.request('/api/rebalance/rules');
+    }
+
+  async setRebalanceRules({ wallet_name, snapshot_id = '', drift_threshold_pct = 5.0, min_trade_tao = 0.05, execute_auto = false, dry_run = true }) {
+    return this.request('/api/rebalance/rules', {
+      method: 'POST',
+      body: JSON.stringify({ wallet_name, snapshot_id, drift_threshold_pct, min_trade_tao, execute_auto, dry_run })
+    });
+  }
+
+  async getRebalanceTargets({ wallet_name, snapshot_id = '' }) {
+    const params = new URLSearchParams();
+    if (wallet_name) params.set('wallet_name', wallet_name);
+    if (snapshot_id != null) params.set('snapshot_id', snapshot_id);
+    return this.request(`/api/rebalance/targets?${params.toString()}`);
+  }
+
+  async setRebalanceTargets({ wallet_name, snapshot_id = '', targets }) {
+    return this.request('/api/rebalance/targets', {
+      method: 'POST',
+      body: JSON.stringify({ wallet_name, snapshot_id, targets })
+    });
+  }
+
   // Minute Spike Collector
   async getMinuteSpikeStatus() {
     return this.request('/api/services/minute-spike/status');
@@ -217,6 +461,16 @@ class OrchestratorAPI {
 
   async runMinuteSpikeNow() {
     return this.request('/api/services/minute-spike/run-now', { method: 'POST' });
+  }
+
+  // Anomalies
+  async getRecentAnomalies({ limit = 20 } = {}) {
+    const qs = `?limit=${encodeURIComponent(String(limit))}`;
+    return this.request(`/api/anomalies/recent${qs}`);
+  }
+
+  async runAnomalyNow() {
+    return this.request('/api/services/anomaly/run-now', { method: 'POST' });
   }
 
   // Stop a running workflow
@@ -392,6 +646,29 @@ class OrchestratorAPI {
       command: 'get_portfolio_status',
       parameters: { wallet_name }
     });
+  }
+
+  // Risk profiles API
+  async getRiskProfiles() {
+    return this.request('/api/risk/profiles');
+  }
+
+  async activateRiskProfile(name) {
+    return this.request('/api/risk/profiles/activate', {
+      method: 'POST',
+      body: JSON.stringify({ name })
+    });
+  }
+
+  async saveRiskProfile({ name, config, make_active = false }) {
+    return this.request('/api/risk/profiles/save', {
+      method: 'POST',
+      body: JSON.stringify({ name, config, make_active })
+    });
+  }
+
+  async deleteRiskProfile(name) {
+    return this.request(`/api/risk/profiles/${encodeURIComponent(name)}`, { method: 'DELETE' });
   }
 
   // Execute investment strategy

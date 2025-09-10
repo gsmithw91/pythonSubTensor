@@ -1,0 +1,15 @@
+services:
+  price_alert:
+    enabled: 1
+  portfolio_risk_alert:
+    enabled: 0
+  all_subnet_alert:
+    enabled: 1
+  ohlc:
+    ingest: 1
+    interval_seconds: 3600
+    res: 1m
+    max_subnet_id: 128
+    snapshot_dir: data/servicesnapshots
+    align_to_hour: 1
+    state_path: data/servicesnapshots/ohlc_minute_state.json

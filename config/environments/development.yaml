@@ -1,0 +1,136 @@
+server:
+  host: 127.0.0.1
+  debug: 0
+  socketio:
+    cors_origins:
+      - http://localhost:3000
+      - http://localhost:5001
+    transports:
+      - websocket
+      - polling
+    ping_timeout_ms: 20000
+    ping_interval_ms: 25000
+
+logging:
+  level: INFO
+  format: console
+  file: logs/app.json
+  module_levels: server=INFO,tools=WARNING,httpx=WARNING
+  sqla_echo: 0
+
+orchestrator:
+  log_level: INFO
+  chat_timeout_seconds: 1200
+  always_return_workflow_id: 1
+  context_budget_chars: 1000000
+  state_dir: ./data/workflows
+
+guards:
+  min_free_tao: 0.0
+  drawdown_warn_pct: 10.0
+
+auto_rebalance:
+  enable: 1
+  delay_seconds: 300
+  min_delta_pct: 2.0
+  execute: 1
+
+data:
+  host_dir: ./data
+  loader_default_analysis_ready: 1
+
+logs:
+  host_dir: logs/
+
+email:
+  smtp_host: ""
+  smtp_port: ""
+  smtp_user: ""
+  smtp_pass: ""
+
+discord:
+  enable_bot: 1
+  client_id: 1370886993621422140
+  admin_user_ids:
+    - 711687371325964288
+    - 208658382272462849
+  stake_write_admin_user_ids:
+    - 711687371325964288
+
+services:
+  enable_price_alert: 1
+  enable_portfolio_risk_alert: 0
+  enable_all_subnet_alert: 1
+  ohlc:
+    ingest: 1
+    interval_seconds: 3600
+    res: 1m
+    max_subnet_id: 128
+    snapshot_dir: data/servicesnapshots
+    align_to_hour: 1
+    state_path: data/servicesnapshots/ohlc_minute_state.json
+
+alerts:
+  price:
+    min_change_pct: 0
+    enrich_with_analysis: 1
+    analysis_timeframe: 1h
+    analysis_res: 1m
+    use_alert_agent: 1
+    trade_alerts: 1
+    severe_pct: 3.5
+    severe_backfill_cooldown_s: 1800
+    severe_backfill_hours: 2
+    buy_signal_pct: 3.0
+    sell_signal_pct: 3.0
+    trigger_minute_backfill: 1
+    minute_spike_hours_from_end: 2
+  entry_thresholds:
+    ret_15m_pct: 1.0
+    ret_5m_pct: 3.0
+    ret_1m_pct: 10.5
+  limits:
+    max_15m_watch: 60
+    max_5m_watch: 20
+    max_1m_watch: 5
+  behavior:
+    demote_idle_windows: 4
+    min_alert_interval_seconds: 300
+    top_alerts_per_cycle: 3
+    action_default_budget_tao: 0.5
+  all_subnet:
+    top_n: 10
+
+portfolio_risk:
+  interval_seconds: 900
+  exposure_cap_pct: 60
+  var_cap_tao: 0.5
+  max_weight_cap: 0.5
+  cooldown_seconds: 3600
+  escalate_after: 3
+  channels:
+    - discord
+    - telegram
+    - email
+
+discovery:
+  enabled: 1
+  interval_seconds: 3600
+  batch: 5
+  throttle_seconds: 2
+
+anomaly:
+  interval_seconds: 900
+  z_threshold: 2.5
+
+backtest:
+  max_concurrency: 2
+
+stake_exec:
+  log_file: logs/stake_exec.log
+  log_level: DEBUG
+  mock: 0
+
+strategy:
+  profit_take_pct: 10.0
+  reentry_pullback_pct: 5.0

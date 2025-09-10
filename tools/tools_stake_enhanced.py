@@ -1,13 +1,60 @@
 """
-Enhanced staking tools with batch operations, risk management, and portfolio monitoring.
-Provides advanced capabilities for the stake agent.
+Enhanced Staking Tools - Advanced staking operations toolkit with batch processing, risk management, portfolio monitoring, and automated rebalancing capabilities. Provides sophisticated portfolio management features for the stake_agent with comprehensive risk controls and execution tracking.
+
+Core Functions:
+- get_portfolio_status
+- batch_stake_operations
+- validate_batch_risk_limits
+- get_risk_config
+- update_risk_config
+- auto_rebalance_portfolio
+- calculate_position_sizes
+- monitor_portfolio_performance
+- execute_stop_loss_orders
+- generate_portfolio_report
+- validate_stake_operation
+- record_execution_history
+- calculate_rebalance_targets
+
+LangChain Tools:
+- get_portfolio_status()
+- batch_stake_operations()
+- validate_batch_risk_limits()
+- get_risk_config()
+- update_risk_config()
+- auto_rebalance_portfolio()
+- calculate_position_sizes()
+- monitor_portfolio_performance()
+- execute_stop_loss_orders()
+- generate_portfolio_report()
+- validate_stake_operation()
+- record_execution_history()
+- calculate_rebalance_targets()
+
+Type: Core
+Status: Production
+Priority: High
+Used by: stake_agent, decision_agent, risk_agent, orchestrator_agent
+
+
+Documentation: tools_stake_enhanced.md
 """
+# Function Documentation Guidelines:
+# - Comprehensive parameter validation with risk checks
+# - Return value specifications with portfolio metrics
+# - Usage examples for batch operations and risk management
+# - Error handling for btcli failures and validation errors
+# - Risk management considerations and safety checks
+# - Portfolio performance tracking and reporting
+# - Execution history and audit trail maintenance
+
 
 import json
 import os
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+import os
 from typing import Dict, List, Any, Optional, Union
 from functools import wraps
 import pandas as pd
@@ -21,15 +68,20 @@ except ImportError:
 
 from . import stakeTools as st
 from .tools_btcli import btcli_stake_list, btcli_wallet_balance, btcli_stake_add, btcli_stake_remove
-from logs.logger import log_tool_call, log_stake_operation, stake_logger
+from logs.logger import log_tool_call, log_stake_operation
+from config.logging_config import get_logger
+stake_logger = get_logger("stake_tools_enhanced", extra={"service":"stake"})
+# Dedicated execution tracer (goes to STAKE_EXEC_LOG_FILE if configured)
+stake_exec_logger = get_logger("stake_exec", extra={"service":"stake"})
 from tools.response_formatter import ResponseFormatter
+from tools.tools_database import record_trade_ledger_entry as _db_record_ledger
 
 # Portfolio monitoring storage
 PORTFOLIO_DIR = Path("data/portfolio")
 PORTFOLIO_DIR.mkdir(exist_ok=True)
 
-# Risk management configuration
-RISK_CONFIG = {
+# Risk management configuration (defaults)
+DEFAULT_RISK_CONFIG: Dict[str, Union[float, int]] = {
     "max_position_size_pct": 20.0,  # Max 20% of portfolio in single subnet
     "max_total_exposure_pct": 80.0,  # Max 80% of wallet staked
     "min_cash_reserve_pct": 20.0,   # Keep 20% cash reserve
@@ -37,6 +89,58 @@ RISK_CONFIG = {
     "stop_loss_pct": 15.0,          # Stop loss at 15% drawdown
     "max_daily_trades": 10,         # Limit daily trading activity
 }
+
+# Backing store for risk profiles
+RISK_PROFILES_PATH = PORTFOLIO_DIR / "risk_config_profiles.json"
+ACTIVE_PROFILE_PATH = PORTFOLIO_DIR / "risk_active_profile.txt"
+
+def _load_risk_profiles() -> Dict[str, Dict[str, Union[float, int]]]:
+    try:
+        if RISK_PROFILES_PATH.exists():
+            with open(RISK_PROFILES_PATH, 'r') as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data  # name -> config
+    except Exception:
+        pass
+    # Seed with a default profile if none exist
+    return {"default": dict(DEFAULT_RISK_CONFIG)}
+
+def _save_risk_profiles(profiles: Dict[str, Dict[str, Union[float, int]]]) -> None:
+    try:
+        with open(RISK_PROFILES_PATH, 'w') as f:
+            json.dump(profiles, f, indent=2)
+    except Exception:
+        # Avoid hard failure for file I/O issues
+        pass
+
+def _get_active_profile_name() -> str:
+    # Env override takes precedence
+    env_profile = os.getenv("RISK_PROFILE")
+    if env_profile:
+        return env_profile
+    try:
+        if ACTIVE_PROFILE_PATH.exists():
+            return ACTIVE_PROFILE_PATH.read_text().strip() or "default"
+    except Exception:
+        pass
+    return "default"
+
+def _set_active_profile_name(name: str) -> None:
+    try:
+        ACTIVE_PROFILE_PATH.write_text(name)
+    except Exception:
+        pass
+
+# Initialize profiles and active config at import-time
+_RISK_PROFILES: Dict[str, Dict[str, Union[float, int]]] = _load_risk_profiles()
+_ACTIVE_PROFILE: str = _get_active_profile_name()
+if _ACTIVE_PROFILE not in _RISK_PROFILES:
+    _RISK_PROFILES[_ACTIVE_PROFILE] = dict(DEFAULT_RISK_CONFIG)
+    _save_risk_profiles(_RISK_PROFILES)
+
+# This is the live config used by tools (kept for backward compatibility)
+RISK_CONFIG: Dict[str, Union[float, int]] = dict(_RISK_PROFILES.get(_ACTIVE_PROFILE, DEFAULT_RISK_CONFIG))
 
 def stake_logger_wrapper(func_name: str):
     """Decorator for logging enhanced stake operations"""
@@ -80,14 +184,76 @@ def batch_stake_operations(
     try:
         if not stake_operations:
             return {"success": False, "error": "No stake operations provided"}
+
+        # Defensive filter: ensure we only process TAO-based add operations here.
+        # If an operation contains 'alpha' or 'alpha_amount', it is likely intended
+        # for an unstake flow and should not be treated as a TAO amount.
+        try:
+            taobased_ops: List[Dict[str, Any]] = []
+            skipped_alpha_ops: List[Dict[str, Any]] = []
+            for op in stake_operations:
+                if any(k in op for k in ("alpha", "alpha_amount")):
+                    skipped_alpha_ops.append(op)
+                    continue
+                taobased_ops.append(op)
+            if skipped_alpha_ops:
+                stake_exec_logger.warning(
+                    f"Skipping {len(skipped_alpha_ops)} alpha-based operation(s) in batch_stake_operations; "
+                    f"expected TAO amounts for adds. Netuids={ [op.get('netuid') for op in skipped_alpha_ops] }"
+                )
+            stake_operations = taobased_ops
+            if not stake_operations:
+                return {"success": False, "error": "No TAO-based add operations to execute"}
+        except Exception:
+            # In case filtering fails for unexpected shapes, proceed with original list
+            pass
         
-        # Validate batch size
-        if len(stake_operations) > max_concurrent:
-            return {
-                "success": False, 
-                "error": f"Batch size {len(stake_operations)} exceeds maximum {max_concurrent}"
-            }
+        # Resolve max_concurrent from env if provided
+        try:
+            _mc_env = int(os.getenv("MAX_CONCURRENT_STAKE_OPS", str(max_concurrent)))
+            if _mc_env > 0:
+                max_concurrent = _mc_env
+        except Exception:
+            pass
         
+        stake_exec_logger.info(f"batch_stake_operations: received {len(stake_operations)} ops; validate={validate_before_execution}; max_concurrent={max_concurrent}")
+
+        # Funds safeguard: ensure total requested amount does not exceed available free balance
+        try:
+            # Determine wallet name from operations or defaults
+            wallet_name = None
+            for op in stake_operations:
+                if op.get("wallet_name"):
+                    wallet_name = op.get("wallet_name")
+                    break
+            if wallet_name is None:
+                from config.config import get_default_wallet_name
+                wallet_name = get_default_wallet_name()
+            # Fetch free balance
+            bal = btcli_wallet_balance.invoke({"wallet_name": wallet_name}) if hasattr(btcli_wallet_balance, 'invoke') else btcli_wallet_balance(wallet_name)
+            free = 0.0
+            if isinstance(bal, dict):
+                totals = bal.get("totals") or {}
+                free = float(totals.get("free_tao", 0.0) or 0.0)
+            # Sum requested
+            total_req = 0.0
+            for op in stake_operations:
+                try:
+                    total_req += float(op.get("amount", 0) or 0)
+                except Exception:
+                    pass
+            if total_req > free and total_req > 0:
+                scale = free / total_req if total_req > 0 else 0.0
+                stake_exec_logger.info(f"Scaling batch stake amounts by {scale:.6f} to fit free balance {free} (requested {total_req})")
+                for op in stake_operations:
+                    try:
+                        amt = float(op.get("amount", 0) or 0)
+                        op["amount"] = round(amt * scale, 6)
+                    except Exception:
+                        continue
+        except Exception as e:
+            stake_exec_logger.warning(f"Funds safeguard check skipped due to error: {e}")
+
         results = {
             "batch_id": f"batch_{datetime.now().strftime('%Y%m%d_%H%M%S')}",
             "total_operations": len(stake_operations),
@@ -100,10 +266,20 @@ def batch_stake_operations(
         
         # Pre-execution validation
         if validate_before_execution:
-            risk_check = validate_batch_risk_limits(stake_operations)
+            try:
+                inv = getattr(validate_batch_risk_limits, 'invoke', None)
+                if callable(inv):
+                    risk_check = inv({"stake_operations": stake_operations})
+                else:
+                    risk_check = validate_batch_risk_limits(stake_operations=stake_operations)  # type: ignore[misc]
+            except Exception as e:
+                stake_logger.error(f"Risk validation invocation failed: {e}")
+                risk_check = {"passed": False, "issues": [str(e)]}
             results["risk_checks"] = risk_check
+            stake_exec_logger.info(f"risk_validation: passed={risk_check.get('passed')} issues={len(risk_check.get('issues', [])) if isinstance(risk_check, dict) else 'n/a'}")
             
             if not risk_check["passed"]:
+                stake_exec_logger.warning(f"batch aborted: risk validation failed | issues={risk_check.get('issues')}")
                 return {
                     "success": False,
                     "error": "Batch failed risk validation",
@@ -111,52 +287,140 @@ def batch_stake_operations(
                     "results": results
                 }
         
-        # Execute operations sequentially for safety
-        for i, operation in enumerate(stake_operations):
-            op_result = {
-                "operation_index": i,
-                "netuid": operation.get("netuid"),
-                "amount": operation.get("amount"),
-                "timestamp": datetime.now().isoformat(),
-                "success": False,
-                "error": None,
-                "execution_result": None
-            }
-            
-            try:
-                # Execute single stake operation using LangChain invoke
-                exec_result = btcli_stake_add.invoke({
-                    "netuid": operation["netuid"],
-                    "amount": operation["amount"],
-                    "wallet_name": operation.get("wallet_name"),
-                    "wallet_hotkey": operation.get("wallet_hotkey"),
-                    "auto_confirm": True
-                })
-                op_result["execution_result"] = exec_result
-                op_result["success"] = exec_result.get("returncode") == 0
+        # Execute operations in chunks of size max_concurrent for safety
+        def _chunks(lst, n):
+            for i in range(0, len(lst), n):
+                yield lst[i:i+n]
+
+        op_index = 0
+        for chunk in _chunks(stake_operations, max_concurrent):
+            # execute this chunk sequentially (or could parallelize in future)
+            for operation in chunk:
+                i = op_index
+                op_result = {
+                    "operation_index": i,
+                    "netuid": operation.get("netuid"),
+                    "amount": operation.get("amount"),
+                    "timestamp": datetime.now().isoformat(),
+                    "success": False,
+                    "error": None,
+                    "execution_result": None
+                }
                 
-                if op_result["success"]:
-                    results["successful"] += 1
-                    results["total_amount"] += float(operation["amount"])
-                else:
+                try:
+                    stake_exec_logger.info(f"execute op idx={i} netuid={operation.get('netuid')} amount={operation.get('amount')} wallet={operation.get('wallet_name')}")
+                    # Execute single stake operation using LangChain invoke
+                    exec_result = btcli_stake_add.invoke({
+                        "netuid": operation["netuid"],
+                        "amount": str(operation["amount"]),
+                        "wallet_name": operation.get("wallet_name"),
+                        "wallet_hotkey": operation.get("wallet_hotkey"),
+                        "auto_confirm": True
+                    })
+                    op_result["execution_result"] = exec_result
+                    op_result["success"] = exec_result.get("returncode") == 0
+                    
+                    if op_result["success"]:
+                        results["successful"] += 1
+                        results["total_amount"] += float(operation["amount"])
+                        # Record ledger entry (best-effort) with current price snapshot
+                        try:
+                            price = None
+                            try:
+                                from tools.tools_subnet import fetch_subnets_live
+                                rows = fetch_subnets_live.invoke({}) if hasattr(fetch_subnets_live, 'invoke') else fetch_subnets_live()
+                                for r in rows:
+                                    if int(r.get('netuid')) == int(operation["netuid"]):
+                                        price = float(r.get('price_tao_per_alpha', 0.0) or 0.0)
+                                        break
+                            except Exception:
+                                price = None
+                            from config.config import get_default_wallet_config
+                            cfg = get_default_wallet_config()
+                            _ = _db_record_ledger.invoke({
+                                "wallet_name": operation.get("wallet_name") or cfg.get("default_wallet_name"),
+                                "wallet_hotkey": operation.get("wallet_hotkey") or cfg.get("default_wallet_hotkey"),
+                                "netuid": int(operation["netuid"]),
+                                "action": "stake_add",
+                                "tao_amount": float(operation.get("amount", 0.0) or 0.0),
+                                "alpha_amount": None,
+                                "price_tao_per_alpha": price,
+                                "tx_id": (exec_result.get("tx_id") if isinstance(exec_result, dict) else None),
+                                "notes": "batch_stake_operations",
+                            }) if hasattr(_db_record_ledger, 'invoke') else _db_record_ledger(
+                                wallet_name=operation.get("wallet_name") or cfg.get("default_wallet_name"),
+                                wallet_hotkey=operation.get("wallet_hotkey") or cfg.get("default_wallet_hotkey"),
+                                netuid=int(operation["netuid"]),
+                                action="stake_add",
+                                tao_amount=float(operation.get("amount", 0.0) or 0.0),
+                                alpha_amount=None,
+                                price_tao_per_alpha=price,
+                                tx_id=(exec_result.get("tx_id") if isinstance(exec_result, dict) else None),
+                                notes="batch_stake_operations",
+                            )
+                        except Exception:
+                            pass
+                    else:
+                        results["failed"] += 1
+                        op_result["error"] = exec_result.get("stderr", "Unknown error")
+                        stake_exec_logger.error(f"op failed idx={i} netuid={operation.get('netuid')} err={op_result['error']}")
+                    
+                except Exception as e:
+                    op_result["error"] = str(e)
                     results["failed"] += 1
-                    op_result["error"] = exec_result.get("stderr", "Unknown error")
+                    stake_exec_logger.exception(f"exception executing op idx={i} netuid={operation.get('netuid')}: {e}")
                 
-            except Exception as e:
-                op_result["error"] = str(e)
-                results["failed"] += 1
-            
-            results["operations"].append(op_result)
-            
-            # Brief delay between operations for safety
-            if i < len(stake_operations) - 1:
-                time.sleep(1)
+                results["operations"].append(op_result)
+                op_index += 1
+
+            # Brief delay between chunks for safety
+            time.sleep(1)
         
         # Update portfolio tracking
         update_portfolio_tracking(results)
         
         stake_logger.info(f"Batch operation completed: {results['successful']}/{results['total_operations']} successful")
+        stake_exec_logger.info(f"batch completed: {results['successful']}/{results['total_operations']} success; total_amount={results['total_amount']:.6f} TAO")
+        # Explicit unit summary for readability in live logs
+        try:
+            stake_exec_logger.info(f"staking_total: {results['total_amount']:.6f} TAO")
+        except Exception:
+            pass
         
+        # Prepare compact operation results for response (limit size)
+        op_summaries = []
+        for op in results["operations"][:50]:
+            op_summaries.append({
+                "index": op.get("operation_index"),
+                "netuid": op.get("netuid"),
+                "amount": op.get("amount"),
+                "success": op.get("success"),
+                "error": (op.get("error") or None),
+            })
+
+        # UI-friendly execution summary (aggregated by netuid)
+        per_subnet: Dict[int, Dict[str, Any]] = {}
+        for op in results["operations"]:
+            n = int(op.get("netuid", -1)) if op.get("netuid") is not None else -1
+            if n < 0:
+                continue
+            per_subnet.setdefault(n, {"netuid": n, "amount_tao": 0.0, "success_count": 0, "failure_count": 0})
+            try:
+                per_subnet[n]["amount_tao"] += float(op.get("amount") or 0.0)
+            except Exception:
+                pass
+            if op.get("success"):
+                per_subnet[n]["success_count"] += 1
+            else:
+                per_subnet[n]["failure_count"] += 1
+        ui_execution_summary = {
+            "total_staked_tao": round(results["total_amount"], 6),
+            "operation_count": results["total_operations"],
+            "successful": results["successful"],
+            "failed": results["failed"],
+            "per_subnet": list(per_subnet.values())
+        }
+
         return ResponseFormatter.format_stake_response(
             operation="batch_stake",
             success=True,
@@ -167,15 +431,133 @@ def batch_stake_operations(
                     "successful_operations": results["successful"],
                     "failed_operations": results["failed"],
                     "total_amount": results["total_amount"]
-                }
+                },
+                "operations": op_summaries
+                ,
+                "ui_execution_summary": ui_execution_summary
             },
-            message=f"Batch completed: {results['successful']}/{results['total_operations']} operations successful",
+            message=f"Batch completed: {results['successful']}/{results['total_operations']} operations successful; staking {results['total_amount']:.6f} TAO",
             workflow_id=workflow_id,
             orchestrator_context=orchestrator_context
         ).to_dict()
-        
+
     except Exception as e:
         stake_logger.error(f"Batch stake operation failed: {str(e)}")
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@stake_logger_wrapper("batch_stake_remove")
+def batch_stake_remove(
+    operations: List[Dict[str, Any]],
+    wallet_name: Optional[str] = None,
+    validate_risk: bool = False,
+    workflow_id: Optional[str] = None,
+    orchestrator_context: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+    """
+    Remove/unstake from multiple subnets in batch using ALPHA amounts.
+
+    Args:
+        operations: List of dicts with 'netuid' and 'alpha' (or 'alpha_amount')
+        wallet_name: Optional wallet name
+        validate_risk: Placeholder (not enforced for removals)
+    """
+    try:
+        if not operations:
+            return {"success": False, "error": "No operations provided"}
+        from config.config import get_default_wallet_config
+        cfg = get_default_wallet_config()
+        if not wallet_name:
+            wallet_name = cfg.get("default_wallet_name")
+
+        results = {
+            "batch_id": f"batch_rm_{datetime.now().strftime('%Y%m%d_%H%M%S')}",
+            "total_operations": len(operations),
+            "successful": 0,
+            "failed": 0,
+            "operations": [],
+            "total_alpha": 0.0,
+        }
+        for i, op in enumerate(operations):
+            netuid = int(op.get("netuid", 0))
+            alpha = op.get("alpha") or op.get("alpha_amount") or op.get("amount")
+            try:
+                alpha_f = float(alpha)
+            except Exception:
+                alpha_f = 0.0
+            rec = {"operation_index": i, "netuid": netuid, "alpha": alpha_f, "success": False}
+            try:
+                exec_res = btcli_stake_remove.invoke({
+                    "netuid": netuid,
+                    "amount": str(alpha_f),
+                    "wallet_name": wallet_name,
+                    "wallet_hotkey": cfg.get("default_wallet_hotkey"),
+                    "auto_confirm": True,
+                    "get_stake_info_first": False,
+                })
+                rec["execution_result"] = exec_res
+                ok = bool((exec_res or {}).get("returncode", 1) == 0)
+                rec["success"] = ok
+                results["successful"] += 1 if ok else 0
+                results["failed"] += 0 if ok else 1
+                if ok:
+                    results["total_alpha"] += alpha_f
+                    # Ledger entry for removal
+                    try:
+                        _ = _db_record_ledger.invoke({
+                            "wallet_name": wallet_name,
+                            "wallet_hotkey": cfg.get("default_wallet_hotkey"),
+                            "netuid": int(netuid),
+                            "action": "stake_remove",
+                            "tao_amount": None,
+                            "alpha_amount": float(alpha_f),
+                            "price_tao_per_alpha": None,
+                            "tx_id": (exec_res.get("tx_id") if isinstance(exec_res, dict) else None),
+                            "notes": "batch_stake_remove",
+                        }) if hasattr(_db_record_ledger, 'invoke') else _db_record_ledger(
+                            wallet_name=wallet_name,
+                            wallet_hotkey=cfg.get("default_wallet_hotkey"),
+                            netuid=int(netuid),
+                            action="stake_remove",
+                            tao_amount=None,
+                            alpha_amount=float(alpha_f),
+                            price_tao_per_alpha=None,
+                            tx_id=(exec_res.get("tx_id") if isinstance(exec_res, dict) else None),
+                            notes="batch_stake_remove",
+                        )
+                    except Exception:
+                        pass
+            except Exception as e:
+                rec["error"] = str(e)
+                results["failed"] += 1
+            results["operations"].append(rec)
+            if i < len(operations) - 1:
+                time.sleep(1)
+
+        # Explicit unit summary for readability in live logs
+        try:
+            stake_exec_logger.info(f"removing_total: {results['total_alpha']:.6f} α")
+        except Exception:
+            pass
+
+        return ResponseFormatter.format_stake_response(
+            operation="batch_stake_remove",
+            success=True,
+            data={
+                "batch_id": results["batch_id"],
+                "summary": {
+                    "total_operations": results["total_operations"],
+                    "successful_operations": results["successful"],
+                    "failed_operations": results["failed"],
+                    "total_alpha": results["total_alpha"],
+                }
+            },
+            message=f"Batch remove completed: {results['successful']}/{results['total_operations']} succeeded; removing {results['total_alpha']:.6f} α",
+            workflow_id=workflow_id,
+            orchestrator_context=orchestrator_context
+        ).to_dict()
+    except Exception as e:
         return {"success": False, "error": str(e)}
 
 
@@ -460,11 +842,19 @@ def auto_rebalance_portfolio(
     """
     try:
         # Get current portfolio
-        portfolio_result = get_portfolio_status.invoke({"wallet_name": wallet_name})
-        if not portfolio_result["success"]:
+        portfolio_wrapped = get_portfolio_status.invoke({"wallet_name": wallet_name})
+        if not portfolio_wrapped or (isinstance(portfolio_wrapped, dict) and not portfolio_wrapped.get("success", True)):
             return {"success": False, "error": "Failed to get portfolio status"}
-        
-        portfolio = portfolio_result["portfolio"]
+        # Unwrap formatted response
+        portfolio = None
+        try:
+            if isinstance(portfolio_wrapped, dict):
+                data_block = portfolio_wrapped.get("data") or {}
+                portfolio = data_block.get("portfolio")
+        except Exception:
+            portfolio = None
+        if not isinstance(portfolio, dict):
+            return {"success": False, "error": "Portfolio payload missing"}
         
         rebalance_plan = {
             "timestamp": datetime.now().isoformat(),
@@ -526,7 +916,6 @@ def auto_rebalance_portfolio(
         # Execute rebalancing if not dry run
         if not dry_run and rebalance_plan["needs_rebalancing"]:
             execution_results = []
-            
             for action in rebalance_plan["actions"]:
                 try:
                     if action["type"] == "add_stake":
@@ -536,6 +925,44 @@ def auto_rebalance_portfolio(
                             "wallet_name": wallet_name,
                             "auto_confirm": True
                         })
+                        # Ledger entry
+                        try:
+                            price = None
+                            try:
+                                from tools.tools_subnet import fetch_subnets_live
+                                rows = fetch_subnets_live.invoke({}) if hasattr(fetch_subnets_live, 'invoke') else fetch_subnets_live()
+                                for r in rows:
+                                    if int(r.get('netuid')) == int(action["netuid"]):
+                                        price = float(r.get('price_tao_per_alpha', 0.0) or 0.0)
+                                        break
+                            except Exception:
+                                price = None
+                            from config.config import get_default_wallet_config
+                            cfg = get_default_wallet_config()
+                            amt = float(action.get("amount", 0.0) or 0.0)
+                            _ = _db_record_ledger.invoke({
+                                "wallet_name": wallet_name or cfg.get("default_wallet_name"),
+                                "wallet_hotkey": cfg.get("default_wallet_hotkey"),
+                                "netuid": int(action["netuid"]),
+                                "action": "stake_add",
+                                "tao_amount": amt,
+                                "alpha_amount": None,
+                                "price_tao_per_alpha": price,
+                                "tx_id": (result.get("tx_id") if isinstance(result, dict) else None),
+                                "notes": "auto_rebalance_portfolio",
+                            }) if hasattr(_db_record_ledger, 'invoke') else _db_record_ledger(
+                                wallet_name=wallet_name or cfg.get("default_wallet_name"),
+                                wallet_hotkey=cfg.get("default_wallet_hotkey"),
+                                netuid=int(action["netuid"]),
+                                action="stake_add",
+                                tao_amount=amt,
+                                alpha_amount=None,
+                                price_tao_per_alpha=price,
+                                tx_id=(result.get("tx_id") if isinstance(result, dict) else None),
+                                notes="auto_rebalance_portfolio",
+                            )
+                        except Exception:
+                            pass
                     else:  # remove_stake
                         result = btcli_stake_remove.invoke({
                             "netuid": action["netuid"],
@@ -543,20 +970,44 @@ def auto_rebalance_portfolio(
                             "wallet_name": wallet_name,
                             "auto_confirm": True
                         })
-                    
+                        # Ledger entry for removal (alpha-based)
+                        try:
+                            from config.config import get_default_wallet_config
+                            cfg = get_default_wallet_config()
+                            _ = _db_record_ledger.invoke({
+                                "wallet_name": wallet_name or cfg.get("default_wallet_name"),
+                                "wallet_hotkey": cfg.get("default_wallet_hotkey"),
+                                "netuid": int(action["netuid"]),
+                                "action": "stake_remove",
+                                "tao_amount": None,
+                                "alpha_amount": float(action.get("amount", 0.0) or 0.0),
+                                "price_tao_per_alpha": None,
+                                "tx_id": (result.get("tx_id") if isinstance(result, dict) else None),
+                                "notes": "auto_rebalance_portfolio",
+                            }) if hasattr(_db_record_ledger, 'invoke') else _db_record_ledger(
+                                wallet_name=wallet_name or cfg.get("default_wallet_name"),
+                                wallet_hotkey=cfg.get("default_wallet_hotkey"),
+                                netuid=int(action["netuid"]),
+                                action="stake_remove",
+                                tao_amount=None,
+                                alpha_amount=float(action.get("amount", 0.0) or 0.0),
+                                price_tao_per_alpha=None,
+                                tx_id=(result.get("tx_id") if isinstance(result, dict) else None),
+                                notes="auto_rebalance_portfolio",
+                            )
+                        except Exception:
+                            pass
                     execution_results.append({
                         "action": action,
                         "success": result.get("returncode") == 0,
                         "result": result
                     })
-                    
                 except Exception as e:
                     execution_results.append({
                         "action": action,
                         "success": False,
                         "error": str(e)
                     })
-            
             rebalance_plan["execution_results"] = execution_results
         
         return ResponseFormatter.format_stake_response(
@@ -716,7 +1167,38 @@ def save_portfolio_snapshot(portfolio: Dict[str, Any]) -> None:
         
         with open(snapshot_file, 'w') as f:
             json.dump(portfolio, f, indent=2)
-            
+        
+        # Optional: also write snapshot to shared DB if enabled
+        try:
+            if os.getenv("PORTFOLIO_DB_ENABLE", "1") in ("1","true","True"):
+                from services.core.generic_db_service import get_generic_db_service
+                db = get_generic_db_service()
+                # Ensure table exists
+                db.create_table(
+                    table="portfolio_snapshots",
+                    schema={
+                        "ts": "TEXT",
+                        "wallet_name": "TEXT",
+                        "staked_amount": "REAL",
+                        "free_balance": "REAL",
+                        "total_balance": "REAL",
+                        "positions_json": "TEXT"
+                    },
+                    primary_key=["ts","wallet_name"],
+                    if_not_exists=True,
+                )
+                row = {
+                    "ts": portfolio.get("timestamp"),
+                    "wallet_name": portfolio.get("wallet_name", "default"),
+                    "staked_amount": float(portfolio.get("staked_amount", 0.0)),
+                    "free_balance": float(portfolio.get("free_balance", 0.0)),
+                    "total_balance": float(portfolio.get("total_balance", 0.0)),
+                    "positions_json": json.dumps(portfolio.get("positions", [])),
+                }
+                db.upsert_rows("portfolio_snapshots", [row], key_columns=["ts","wallet_name"])
+        except Exception as e:
+            stake_logger.warning(f"Portfolio DB write failed (non-fatal): {e}")
+
         # Cleanup old snapshots (keep last 100)
         snapshots = sorted(PORTFOLIO_DIR.glob("portfolio_snapshot_*.json"))
         if len(snapshots) > 100:
@@ -748,7 +1230,15 @@ def get_daily_trade_count() -> int:
 @stake_logger_wrapper("get_risk_config")
 def get_risk_config() -> Dict[str, Any]:
     """Get current risk management configuration"""
-    return {"success": True, "risk_config": RISK_CONFIG}
+    try:
+        return {
+            "success": True,
+            "risk_config": RISK_CONFIG,
+            "active_profile": _ACTIVE_PROFILE,
+            "available_profiles": list(_RISK_PROFILES.keys()),
+        }
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 @_lc_tool
@@ -756,16 +1246,96 @@ def get_risk_config() -> Dict[str, Any]:
 def update_risk_config(new_config: Dict[str, float]) -> Dict[str, Any]:
     """Update risk management configuration"""
     try:
-        global RISK_CONFIG
+        global RISK_CONFIG, _RISK_PROFILES
+        # Update live config
         RISK_CONFIG.update(new_config)
+        # Persist into the active profile
+        _RISK_PROFILES[_ACTIVE_PROFILE] = dict(RISK_CONFIG)
+        _save_risk_profiles(_RISK_PROFILES)
+        return {
+            "success": True,
+            "updated_config": RISK_CONFIG,
+            "active_profile": _ACTIVE_PROFILE,
+        }
         
-        # Save to file for persistence
-        config_file = PORTFOLIO_DIR / "risk_config.json"
-        with open(config_file, 'w') as f:
-            json.dump(RISK_CONFIG, f, indent=2)
-        
-        return {"success": True, "updated_config": RISK_CONFIG}
-        
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@stake_logger_wrapper("list_risk_profiles")
+def list_risk_profiles() -> Dict[str, Any]:
+    """List available risk profiles and the active one"""
+    try:
+        return {
+            "success": True,
+            "active_profile": _ACTIVE_PROFILE,
+            "profiles": {name: cfg for name, cfg in _RISK_PROFILES.items()}
+        }
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@stake_logger_wrapper("save_risk_profile")
+def save_risk_profile(name: str, config: Optional[Dict[str, Union[float, int]]] = None, make_active: bool = False) -> Dict[str, Any]:
+    """Create or update a named risk profile. Optionally activate it."""
+    try:
+        global _RISK_PROFILES, _ACTIVE_PROFILE, RISK_CONFIG
+        if not name or not isinstance(name, str):
+            return {"success": False, "error": "Profile name is required"}
+        base = dict(DEFAULT_RISK_CONFIG)
+        if isinstance(config, dict):
+            base.update({k: v for k, v in config.items() if k in DEFAULT_RISK_CONFIG})
+        _RISK_PROFILES[name] = base
+        _save_risk_profiles(_RISK_PROFILES)
+        if make_active:
+            _ACTIVE_PROFILE = name
+            _set_active_profile_name(name)
+            RISK_CONFIG = dict(_RISK_PROFILES[name])
+        return {
+            "success": True,
+            "profile": name,
+            "active_profile": _ACTIVE_PROFILE,
+            "config": _RISK_PROFILES[name]
+        }
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@stake_logger_wrapper("activate_risk_profile")
+def activate_risk_profile(name: str) -> Dict[str, Any]:
+    """Activate an existing risk profile by name."""
+    try:
+        global _RISK_PROFILES, _ACTIVE_PROFILE, RISK_CONFIG
+        if name not in _RISK_PROFILES:
+            return {"success": False, "error": f"Profile '{name}' not found"}
+        _ACTIVE_PROFILE = name
+        _set_active_profile_name(name)
+        RISK_CONFIG = dict(_RISK_PROFILES[name])
+        return {
+            "success": True,
+            "active_profile": _ACTIVE_PROFILE,
+            "risk_config": RISK_CONFIG
+        }
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@stake_logger_wrapper("delete_risk_profile")
+def delete_risk_profile(name: str) -> Dict[str, Any]:
+    """Delete a non-active risk profile."""
+    try:
+        global _RISK_PROFILES, _ACTIVE_PROFILE
+        if name == _ACTIVE_PROFILE:
+            return {"success": False, "error": "Cannot delete the active profile"}
+        if name not in _RISK_PROFILES:
+            return {"success": False, "error": f"Profile '{name}' not found"}
+        del _RISK_PROFILES[name]
+        _save_risk_profiles(_RISK_PROFILES)
+        return {"success": True, "deleted": name}
     except Exception as e:
         return {"success": False, "error": str(e)}
 
@@ -803,8 +1373,25 @@ def batch_stake_add(
                 op["wallet_name"] = wallet_name
             if "wallet_hotkey" not in op:
                 op["wallet_hotkey"] = "TestHotKey"  # Default hotkey
+
+        try:
+            stake_exec_logger.info(f"batch_stake_add: prepared {len(operations)} ops -> sample={operations[:3]}")
+        except Exception:
+            pass
         
-        # Use the existing batch_stake_operations function
+        # Use the existing batch_stake_operations tool (invoke when available)
+        try:
+            inv = getattr(batch_stake_operations, 'invoke', None)
+            if callable(inv):
+                return inv({
+                    "stake_operations": operations,
+                    "validate_before_execution": validate_risk,
+                    "workflow_id": workflow_id,
+                    "orchestrator_context": orchestrator_context,
+                })
+        except Exception:
+            pass
+        # Fallback to direct call if not a LangChain tool
         return batch_stake_operations(
             stake_operations=operations,
             validate_before_execution=validate_risk,

@@ -23,6 +23,8 @@ except Exception:  # pragma: no cover - optional dependency
             return wrapper
         return fn
 
+from config.logging_config import get_logger
+risk_tools_logger = get_logger("risk_tools", extra={"service":"risk"})
 from logs.logger import setup_logger
 from tools.tools_returns_quick import quick_returns_summary as _quick_returns
 
@@ -56,6 +58,13 @@ def _pct_returns(series: np.ndarray) -> np.ndarray:
     with np.errstate(divide='ignore', invalid='ignore'):
         pct = np.where(prev != 0, (curr - prev) / np.where(prev == 0, 1, prev), 0.0)
     return pct
+
+
+def _invoke_tool(func, params: Dict[str, Any]):
+    inv = getattr(func, 'invoke', None)
+    if callable(inv):
+        return inv(params)
+    return func(**params)
 
 
 @_lc_tool
@@ -133,8 +142,8 @@ def risk_dynamic_position_sizing(
     Caps per-subnet weight and returns TAO amounts per netuid.
     """
     try:
-        stats_res = risk_compute_stats(netuids, timeframe, res_hint)
-        corr_res = risk_correlation_matrix(netuids, timeframe, res_hint)
+        stats_res = _invoke_tool(risk_compute_stats, {"netuids": netuids, "timeframe": timeframe, "res_hint": res_hint})
+        corr_res = _invoke_tool(risk_correlation_matrix, {"netuids": netuids, "timeframe": timeframe, "res_hint": res_hint})
         if not stats_res.get("success"):
             return {"success": False, "error": stats_res.get("error", "stats failed")}
         if not corr_res.get("success"):
@@ -188,8 +197,8 @@ def risk_portfolio_metrics(
             return {"success": False, "error": "empty allocation map"}
         if netuids is None:
             netuids = [int(k) for k in allocation_map.keys()]
-        stats_res = risk_compute_stats(netuids, timeframe, res_hint)
-        corr_res = risk_correlation_matrix(netuids, timeframe, res_hint)
+        stats_res = _invoke_tool(risk_compute_stats, {"netuids": netuids, "timeframe": timeframe, "res_hint": res_hint})
+        corr_res = _invoke_tool(risk_correlation_matrix, {"netuids": netuids, "timeframe": timeframe, "res_hint": res_hint})
         if not stats_res.get("success") or not corr_res.get("success"):
             return {"success": False, "error": "failed to compute risk inputs"}
         order = corr_res["order"]
@@ -235,7 +244,7 @@ def risk_stop_loss_levels(
     Propose stop-loss levels per subnet as k * volatility percent (on normalized series basis). Returns percent.
     """
     try:
-        stats_res = risk_compute_stats(netuids, timeframe, res_hint)
+        stats_res = _invoke_tool(risk_compute_stats, {"netuids": netuids, "timeframe": timeframe, "res_hint": res_hint})
         if not stats_res.get("success"):
             return {"success": False, "error": stats_res.get("error", "stats failed")}
         stops: Dict[int, float] = {}
@@ -246,4 +255,3 @@ def risk_stop_loss_levels(
     except Exception as e:
         logger.error(f"risk_stop_loss_levels failed: {e}")
         return {"success": False, "error": str(e)}
-

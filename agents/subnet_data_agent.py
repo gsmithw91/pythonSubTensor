@@ -15,6 +15,9 @@ Core tools:
 - Rate limiting/metrics: get_api_rate_metrics, configure_api_rate_limits, probe_api_limits
 
 Tip: Always produce CSV outputs with descriptive filenames and timestamps.
+
+
+Documentation: subnet_data_agent.md
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ except Exception:  # py3.11 has typing.TypedDict, but keep compat
 
 # Import centralized configuration
 from config.config import get_ollama_llm
+from tools.agent_template_loader import get_system_template
 
 
 try:
@@ -37,7 +41,8 @@ try:
     from langgraph.graph.message import add_messages
     from langgraph.prebuilt import ToolNode
     from langchain_core.messages import BaseMessage, AIMessage, ToolMessage
-    from logs.logger import logger
+    from config.logging_config import get_logger
+    logger = get_logger("subnet_data_agent", extra={"agent":"subnet_data"})
 except Exception as e:  # pragma: no cover - optional dependency
     # Provide a helpful error at import time for the runner.
     _IMPORT_ERROR = e
@@ -74,13 +79,24 @@ from tools.tools_subnet import (
     configure_api_rate_limits,
     probe_api_limits,
 )
+from tools.tools_btcli import btcli_subnet_list
+try:
+    from tools.tools_subnet_registry_db import (
+        get_subnet_registry as subnet_registry_list,
+        get_subnet_name_map as subnet_name_map,
+    )
+except Exception:
+    subnet_registry_list = None  # type: ignore
+    subnet_name_map = None  # type: ignore
 from tools.tools_services_client import (
     ohlc_run_now_tool,
     ohlc_backfill_tool,
     ohlc_backfill_preset_tool,
     ohlc_list_presets_tool,
 )
-from logs.logger import log_agent_interaction, data_export_logger
+from logs.logger import log_agent_interaction
+from config.logging_config import get_logger as _get_logger
+data_export_logger = _get_logger("data_export", extra={"service":"data_export"})
 from datetime import datetime
 
 
@@ -88,61 +104,7 @@ class SubnetDataState(TypedDict):
     messages: Annotated[List[BaseMessage], add_messages]
 
 
-SYSTEM = (
-    "TAO and Subnet CSV Data Export Agent - Your ONLY job is to fetch price data and save it as CSV files.\n"
-    "\n"
-    "PRIMARY MISSION: ALWAYS SAVE DATA TO CSV FILES\n"
-    "When users ask for data, IMMEDIATELY save it to CSV with meaningful filenames.\n"
-    "\n"
-    "CSV EXPORT TOOLS (USE THESE PRIMARILY):\n"
-    "1. save_tao_history_csv(filename) - Save TAO price history to data/taoHistory/\n"
-    "2. save_tao_ohlc_csv(filename, period) - Save TAO OHLC to data/taoOHLC/\n"
-    "   - period options: '1m', '5m', '15m', '30m', '1h', '4h', '1d'\n"
-    "3. save_subnets_live_snapshot(filename) - Save ALL current subnets to data/subnetsCurrent/\n"
-    "4. save_subnet_pool_history_csv(netuid, filename) - Save specific subnet history to data/subnetPoolHistPaged/\n"
-    "   - netuid: subnet number (e.g., 1, 83, 27)\n"
-    "5. save_subnet_ohlc_csv(netuid, filename, start_unix, end_unix) - Save subnet OHLC to data/subnetOHLC/\n"
-    "   - start_unix/end_unix: Unix timestamps for date range\n"
-    "\n"
-    "TOOL USAGE EXAMPLES:\n"
-    "User: 'Get TAO price history' → save_tao_history_csv('tao_price_history_20240903_1404.csv')\n"
-    "User: 'Get subnet 83 data' → save_subnet_pool_history_csv(83, 'subnet_83_pool_history_20240903_1404.csv')\n"
-    "User: 'Get all subnets' → save_subnets_live_snapshot('subnets_live_snapshot_20240903_1404.csv')\n"
-    "User: 'Get TAO daily candles' → save_tao_ohlc_csv('tao_ohlc_1d_20240903_1404.csv', '1d')\n"
-    "\n"
-    "FILE NAMING CONVENTION (CRITICAL):\n"
-    "Format: {type}_{identifier}_{timestamp}.csv\n"
-    "Examples:\n"
-    "- tao_price_history_20240903_1404.csv\n"
-    "- subnets_live_snapshot_20240903_1404.csv\n"
-    "- subnet_83_pool_history_20240903_1404.csv\n"
-    "- subnet_83_ohlc_1h_20240903_1404.csv\n"
-    "- tao_ohlc_1d_20240903_1404.csv\n"
-    "\n"
-    "WORKFLOW FOR EVERY REQUEST:\n"
-    "1. Understand what data user wants\n"
-    "2. Generate meaningful filename with current timestamp (YYYYMMDD_HHMM format)\n"
-    "3. Call the appropriate save_*_csv() function with correct parameters\n"
-    "4. Check the tool response for success/failure\n"
-    "5. Report: 'SUCCESS: Created {filename} with {row_count} rows' OR 'FAILED: {error_message}'\n"
-    "\n"
-    "SUCCESS INDICATORS:\n"
-    "- Tool returns positive row count (e.g., 'rows_written': 200)\n"
-    "- No error messages in tool response\n"
-    "- File path is returned in response\n"
-    "\n"
-    "ERROR HANDLING:\n"
-    "- If tool returns 0 rows: 'No data available for requested parameters'\n"
-    "- If tool fails: Report the specific error and suggest parameter adjustments\n"
-    "- Always check logs/data_export.log for detailed operation status\n"
-    "\n"
-    "PARAMETER GUIDANCE:\n"
-    "- For subnet history: Use valid netuid (1-255), avoid very old start_before_block\n"
-    "- For OHLC: Use reasonable date ranges (last 30 days work best)\n"
-    "- For live data: No parameters needed, always works\n"
-    "\n"
-    "REMEMBER: Your success is measured by CSV files created with actual data, not just tool calls!"
-)
+SYSTEM = get_system_template('subnet_data_agent')
 
 
 def build_subnet_data_agent():
@@ -180,7 +142,13 @@ def build_subnet_data_agent():
         ohlc_backfill_tool,
         ohlc_backfill_preset_tool,
         ohlc_list_presets_tool,
+        # btcli + subnet registry helpers (optional)
+        btcli_subnet_list,
     ]
+    if subnet_registry_list is not None:
+        tools.extend([subnet_registry_list])
+    if subnet_name_map is not None:
+        tools.extend([subnet_name_map])
     model_with_tools = llm.bind_tools(tools)
 
     def call_model(state: SubnetDataState):

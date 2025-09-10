@@ -42,7 +42,8 @@ sys.path.insert(0, str(project_root))
 
 try:
     from agents.database_agent import run_cli, build_database_agent
-    from logs.logger import setup_logger
+    from config.logging_config import get_logger
+    script_logger = get_logger("database_agent_script", extra={"service":"database"})
 except ImportError as e:
     print(f"❌ Import error: {e}")
     print("Make sure you're running from the project root directory")

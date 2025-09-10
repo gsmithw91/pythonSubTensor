@@ -11,6 +11,10 @@ This repository hosts a multi‑agent backend (Flask + LangGraph/LangChain) with
 - Discord Bot: `docs/DISCORD_BOT.md`
 - Recent Updates: `docs/RECENT_UPDATES.md`
 - Native Setup: `docs/SETUP_NATIVE.md`
+ - Assets: `docs/ASSETS.md`
+ - Planning: `docs/POTENTIAL_AGENTS_SERVICES.md`, `docs/AGENT_PROPOSAL_TEMPLATE.md`
+ - Alerts Router: `docs/ALERTS_ROUTER.md`
+ - Backtest Agent: `docs/BACKTEST_AGENT.md`
 
 ## Highlights
 - Orchestrator: delegates to specialized agents (data loader, strategy, stake, analysis, decision, database).
@@ -26,4 +30,3 @@ BACKEND_BASE_URL=http://127.0.0.1:5001
 ```
 
 For data and staking, add `OHLC_*` keys and wallet settings as needed.
-

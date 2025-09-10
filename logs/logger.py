@@ -1,123 +1,41 @@
 """
-Comprehensive logging system for Bittensor Python SubTensor application.
-Provides specialized loggers for different components and operations.
+Backward-compatible logging facade.
+
+This module keeps existing helper functions and names, but delegates all
+logger creation and formatting to config.logging_config. It avoids adding
+handlers directly, so global logging behavior is governed centrally.
 """
 
+from __future__ import annotations
+
+import json
 import logging
 import os
-import sys
-from datetime import datetime
-from pathlib import Path
-from typing import Any, Dict, Optional, Union
-import json
+import time
 import traceback
 from functools import wraps
-import time
+from typing import Any, Dict, Optional, Union
 
-# Ensure logs directory exists
-LOGS_DIR = Path(__file__).parent
-LOGS_DIR.mkdir(exist_ok=True)
+from config.logging_config import get_logger as _get_logger
 
-# Color codes for terminal output
-class Colors:
-    HEADER = '\033[95m'
-    OKBLUE = '\033[94m'
-    OKCYAN = '\033[96m'
-    OKGREEN = '\033[92m'
-    WARNING = '\033[93m'
-    FAIL = '\033[91m'
-    ENDC = '\033[0m'
-    BOLD = '\033[1m'
-    UNDERLINE = '\033[4m'
+# Backward-compatible factory
+def setup_logger(name: str, *_args, **_kwargs):
+    return _get_logger(name)
 
-def setup_logger(
-    name: str,
-    log_file: Optional[str] = None,
-    level: int = logging.INFO,
-    format_string: Optional[str] = None,
-    console_output: bool = True,
-    file_output: bool = True
-) -> logging.Logger:
-    """
-    Set up a logger with both file and console handlers.
-    
-    Args:
-        name: Logger name
-        log_file: Path to log file (if None, uses name.log in logs directory)
-        level: Logging level
-        format_string: Custom format string
-        console_output: Whether to output to console
-        file_output: Whether to output to file
-    
-    Returns:
-        Configured logger instance
-    """
-    logger = logging.getLogger(name)
-    
-    # Avoid adding duplicate handlers
-    if logger.handlers:
-        return logger
-    
-    logger.setLevel(level)
-    
-    # Default format
-    if format_string is None:
-        format_string = '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-    
-    formatter = logging.Formatter(format_string)
-    
-    # File handler
-    if file_output:
-        if log_file is None:
-            log_file = LOGS_DIR / f"{name}.log"
-        else:
-            log_file = Path(log_file)
-            log_file.parent.mkdir(parents=True, exist_ok=True)
-        
-        file_handler = logging.FileHandler(log_file)
-        file_handler.setLevel(level)
-        file_handler.setFormatter(formatter)
-        logger.addHandler(file_handler)
-    
-    # Console handler with color support
-    if console_output:
-        console_handler = logging.StreamHandler(sys.stdout)
-        console_handler.setLevel(level)
-        
-        # Color formatter for console
-        class ColorFormatter(logging.Formatter):
-            def format(self, record):
-                if record.levelno == logging.DEBUG:
-                    record.levelname = f"{Colors.OKCYAN}{record.levelname}{Colors.ENDC}"
-                elif record.levelno == logging.INFO:
-                    record.levelname = f"{Colors.OKGREEN}{record.levelname}{Colors.ENDC}"
-                elif record.levelno == logging.WARNING:
-                    record.levelname = f"{Colors.WARNING}{record.levelname}{Colors.ENDC}"
-                elif record.levelno == logging.ERROR:
-                    record.levelname = f"{Colors.FAIL}{record.levelname}{Colors.ENDC}"
-                elif record.levelno == logging.CRITICAL:
-                    record.levelname = f"{Colors.FAIL}{Colors.BOLD}{record.levelname}{Colors.ENDC}"
-                return super().format(record)
-        
-        color_formatter = ColorFormatter(format_string)
-        console_handler.setFormatter(color_formatter)
-        logger.addHandler(console_handler)
-    
-    return logger
-
-# Create specialized loggers for different components
-logger = setup_logger("bittensor", "logs/bittensor.log")
-orchestrator_logger = setup_logger("orchestrator", "logs/orchestrator.log")
-stake_logger = setup_logger("stake", "logs/stake.log")
-strategy_logger = setup_logger("strategy", "logs/strategy.log")
-decision_logger = setup_logger("decision", "logs/decision.log")
-analysis_logger = setup_logger("analysis", "logs/analysis.log")
-data_loader_logger = setup_logger("data_loader", "logs/data_loader.log")
-data_export_logger = setup_logger("data_export", "logs/data_export.log")
-api_logger = setup_logger("api", "logs/api.log")
-alert_logger = setup_logger("alert", "logs/alert.log")
-database_logger = setup_logger("database", "logs/database.log")
-mining_logger = setup_logger("mining", "logs/mining.log")
+# Named loggers (context applied centrally if desired)
+logger = _get_logger("bittensor", extra={"service": "core"})
+orchestrator_logger = _get_logger("orchestrator", extra={"service": "orchestrator"})
+stake_logger = _get_logger("stake", extra={"service": "stake"})
+strategy_logger = _get_logger("strategy", extra={"service": "strategy"})
+decision_logger = _get_logger("decision", extra={"service": "decision"})
+analysis_logger = _get_logger("analysis", extra={"service": "analysis"})
+data_loader_logger = _get_logger("data_loader", extra={"service": "data"})
+data_export_logger = _get_logger("data_export", extra={"service": "data_export"})
+api_logger = _get_logger("api", extra={"service": "api"})
+alert_logger = _get_logger("alert", extra={"service": "alerts"})
+database_logger = _get_logger("database", extra={"service": "db"})
+mining_logger = _get_logger("mining", extra={"service": "mining"})
+ohlc_logger = _get_logger("ohlc_manager", extra={"service": "ohlc"})
 
 # Logging function for tool calls (supports both decorator and direct call patterns)
 def log_tool_call(
@@ -147,13 +65,23 @@ def log_tool_call(
         **additional_kwargs: Additional logging parameters
     """
     # Determine if this is being used as a decorator or direct call
-    if callable(kwargs_or_logger) or (kwargs_or_logger is None and result is None and success is None):
+    # Treat cases where a logger instance (or None) is passed with no result/success/error
+    # as decorator usage: @log_tool_call("tool_name", logger)
+    # Treat decorator usage when caller passes a logger instance or None for the second arg
+    # Consider decorator usage when second arg is None or a logger-like object (not a dict of kwargs)
+    is_decorator_usage = (
+        (kwargs_or_logger is None or isinstance(kwargs_or_logger, logging.Logger) or not isinstance(kwargs_or_logger, dict))
+        and result is None and success is None and error is None
+    )
+    if is_decorator_usage:
         # Decorator pattern: @log_tool_call("tool_name", logger)
         def decorator(func):
             @wraps(func)
             def wrapper(*args, **kwargs):
-                log = (kwargs_or_logger if isinstance(kwargs_or_logger, logging.Logger) 
-                      else logger_instance or logger)
+                # Prefer explicit logger_instance, then provided logger, fall back to module logger
+                # If a logger-like adapter was passed (non-dict, not None), prefer it; else default
+                passed_logger = kwargs_or_logger if (kwargs_or_logger is not None and not isinstance(kwargs_or_logger, dict)) else None
+                log = logger_instance or passed_logger or logger
                 start_time = time.time()
                 
                 # Log the call
@@ -623,44 +551,19 @@ def get_logger(name: str) -> logging.Logger:
     Returns:
         Logger instance
     """
-    return setup_logger(name, f"logs/{name}.log")
+    return _get_logger(name)
 
 # Log rotation utility
-def rotate_logs(max_size_mb: int = 100, max_files: int = 5):
-    """
-    Rotate log files when they exceed max size.
-    
-    Args:
-        max_size_mb: Maximum size in MB before rotation
-        max_files: Maximum number of backup files to keep
-    """
-    for log_file in LOGS_DIR.glob("*.log"):
-        if log_file.stat().st_size > max_size_mb * 1024 * 1024:
-            # Rotate the file
-            for i in range(max_files - 1, 0, -1):
-                old_file = log_file.with_suffix(f".log.{i}")
-                new_file = log_file.with_suffix(f".log.{i+1}")
-                if old_file.exists():
-                    if new_file.exists():
-                        new_file.unlink()
-                    old_file.rename(new_file)
-            
-            # Move current log to .1
-            backup_file = log_file.with_suffix(".log.1")
-            if backup_file.exists():
-                backup_file.unlink()
-            log_file.rename(backup_file)
-            
-            # Create new empty log file
-            log_file.touch()
-            logger.info(f"Rotated log file: {log_file}")
+def rotate_logs(*_args, **_kwargs):
+    # Rotation handled by central config (RotatingFileHandler) when LOG_FILE is used
+    return None
 
 # Initialize log rotation on import
 if __name__ != "__main__":
     try:
         rotate_logs()
-    except Exception as e:
-        logger.warning(f"Could not rotate logs: {e}")
+    except Exception:
+        pass
 
 # Export all public functions and loggers
 __all__ = [

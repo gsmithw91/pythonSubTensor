@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 
-from flask import Flask, request, jsonify, send_from_directory
+from flask import Flask, request, jsonify, send_from_directory, Response
 from flask_cors import CORS
 from flask_socketio import SocketIO, emit, join_room, leave_room
 import glob
@@ -25,13 +25,31 @@ import re
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
-# Background services
-from services.ohlc_minute_service import OHLCMinuteService
+# Normalize shared data locations so all modules write to repo-root /data
+import os as _os
+_os.environ.setdefault("GENERIC_DB_PATH", str(project_root / "data" / "system.db"))
+_os.environ.setdefault("OHLC_DB_PATH", str(project_root / "data" / "market_data.db"))
+_os.environ.setdefault("API_RATE_DB_PATH", str(project_root / "data" / "api_rate_manager.db"))
+
+# Background services - using categorized imports for better organization
+from services.monitoring.ohlc_minute_service import OHLCMinuteService
+from services.core.generic_db_service import get_generic_db_service
 from services.alerts.price_alert_service import PriceAlertService
 from services.alerts.all_subnets_alert_service import AllSubnetsAlertService
 from services.alerts.portfolio_risk_alert_service import PortfolioRiskAlertService
+from services.alerts.rebalance_alert_service import RebalanceAlertService
 from services.discord.discord_bot_service_enhanced import DiscordBotService
 from services.alerts.alert_tier_manager import AlertTierManager
+from services.alerts.alerts_router_service import AlertsRouterService
+from services.notify.email_notifier import EmailNotifier
+from services.notify.slack_notifier import SlackNotifier
+from services.monitoring.anomaly_detector_service import AnomalyDetectorService
+from services.data.subnet_docs_service import SubnetDocsService
+from services.execution.rebalance_execution_service import RebalanceExecutionService
+from services.data.price_snapshot_service import PriceSnapshotService
+
+# Import service registry for enhanced service management
+from services.service_registry import get_service_registry, ServiceStatus
 # Load .env at process start so env vars apply
 try:
     from dotenv import load_dotenv
@@ -40,16 +58,44 @@ except Exception:
     pass
 
 # Import logging system
-from logs.logger import (
-    orchestrator_logger,
-    setup_logger,
-    log_agent_interaction,
-    log_tool_call,
-    log_api_call
-)
+from config.logging_config import setup_logging, get_logger, set_context
+# Config loader for environment-based YAML configuration
+from config.loader import load_config
+# Import structured logging helpers for API + agent interaction logs
+try:
+    from logs.logger import log_agent_interaction, log_api_call
+except Exception:
+    # Fallback shims to avoid 500s if not available
+    def log_agent_interaction(*args, **kwargs):
+        server_logger.info("agent_interaction_log", extra={"extra": {"args": args, "kwargs": kwargs}})
+    def log_api_call(endpoint: str, meta: Dict[str, Any], resp_size: int, duration: float):
+        server_logger.info(f"API {endpoint} | meta={meta} | size={resp_size} | {duration:.3f}s")
 
-# Setup server logger
-server_logger = setup_logger("server", "logs/server.log")
+# Initialize centralized logging
+setup_logging()
+server_logger = get_logger("server", extra={"service": "server"})
+orchestrator_logger = get_logger("orchestrator", extra={"service": "orchestrator"})
+
+# Import and display configuration at startup
+try:
+    from config.startup_config_display import display_startup_configuration, check_timeout_warnings
+    # Display configuration with logger
+    display_startup_configuration(server_logger)
+    # Check for timeout warnings and log them
+    check_timeout_warnings(server_logger)
+except ImportError as e:
+    server_logger.warning(f"Configuration display not available: {e}")
+except Exception as e:
+    server_logger.error(f"Failed to display startup configuration: {e}")
+
+# Load application configuration (development/production/testing via APP_ENV)
+APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
+try:
+    app_config = load_config(project_root)
+    server_logger.info(f"Loaded configuration for env='{APP_ENV}'")
+except Exception as _cfg_err:
+    app_config = {"error": str(_cfg_err)}
+    server_logger.error(f"Failed to load configuration: {_cfg_err}")
 
 # Import orchestrator components
 try:
@@ -79,10 +125,20 @@ try:
         create_conditional_strategy_alerts,
         list_strategy_executions
     )
+    from tools.tools_trading_advisor import (
+        get_trading_advice,
+        get_quick_market_assessment,
+        analyze_portfolio_recommendations,
+        assess_subnet_opportunities,
+        get_risk_adjusted_advice,
+        create_automated_trading_plan,
+        save_trading_advice,
+        load_trading_advice_history
+    )
     from agents.orchestrator_agent import build_orchestrator_agent
     orchestrator_available = True
 except ImportError as e:
-    print(f"Warning: Orchestrator components not available: {e}")
+    server_logger.warning("Orchestrator components not available", extra={"extra": {"error": str(e)}})
     orchestrator_available = False
 
 # Risk and stake helpers (do not require orchestrator)
@@ -99,10 +155,9 @@ from tools.tools_knowledge import (
 )
 from tools.tools_pdf import pdf_render_pages as _pdf_render
 
-# Initialize Flask app
-app = Flask(__name__, static_folder='../react_ui/build', static_url_path='')
-CORS(app, origins="*")
-socketio = SocketIO(app, cors_allowed_origins="*", async_mode='threading')
+from server.app_factory import create_app, create_socketio
+app = create_app()
+socketio = create_socketio(app)
 
 # Global state
 active_workflows: Dict[str, Dict] = {}
@@ -114,7 +169,69 @@ discord_service: DiscordBotService | None = None
 price_alert_service: PriceAlertService | None = None
 all_subnet_alert_service: AllSubnetsAlertService | None = None
 portfolio_risk_service: PortfolioRiskAlertService | None = None
+rebalance_alert_service: RebalanceAlertService | None = None
+rebalance_exec_service: RebalanceExecutionService | None = None
 alert_tier_manager: AlertTierManager | None = None
+subnet_registry_thread: threading.Thread | None = None
+_subnet_registry_stop = threading.Event()
+alerts_router_service: AlertsRouterService | None = None
+anomaly_service: AnomalyDetectorService | None = None
+subnet_docs_service: SubnetDocsService | None = None
+subnet_docs_thread: threading.Thread | None = None
+_subnet_docs_stop = threading.Event()
+_subnet_docs_running = False
+price_snapshot_service: PriceSnapshotService | None = None
+_price_snapshot_thread: threading.Thread | None = None
+_price_snapshot_stop = threading.Event()
+
+# Expose initial references to service hub to avoid circular imports in blueprints
+try:
+    from server.service_hub import set_service
+    set_service("discord_service", discord_service)
+    set_service("price_alert_service", price_alert_service)
+    set_service("all_subnet_alert_service", all_subnet_alert_service)
+    set_service("ohlc_service", ohlc_service)
+    set_service("rebalance_alert_service", rebalance_alert_service)
+    set_service("rebalance_exec_service", rebalance_exec_service)
+    set_service("anomaly_service", anomaly_service)
+    set_service("alerts_router_service", alerts_router_service)
+    set_service("minute_spike_service", globals().get('minute_spike_service'))
+except Exception:
+    pass
+
+# Request ID per request for better traceability
+@app.before_request
+def _inject_request_id():
+    rid = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+    request.environ["request_id"] = rid
+    try:
+        set_context(request_id=rid)
+    except Exception:
+        pass
+
+@app.after_request
+def _add_request_id_header(response: Response):
+    rid = request.environ.get("request_id")
+    if rid:
+        response.headers["X-Request-ID"] = rid
+    return response
+
+def start_subnet_registry_refresher():
+    """Delegate to bootstrap implementation to avoid circulars and keep this file smaller."""
+    if not subnet_registry_available:
+        return False
+    try:
+        from server.bootstrap.services import start_subnet_registry_refresher as _start_sr
+        started = _start_sr(_btcli_subnet_list)  # type: ignore[arg-type]
+        try:
+            from server.bootstrap.services import get_subnet_registry_thread as _get_thr
+            globals()["subnet_registry_thread"] = _get_thr()
+        except Exception:
+            pass
+        return started
+    except Exception as e:
+        server_logger.error(f"Failed to start SubnetRegistryRefresher via bootstrap: {e}")
+        return False
 
 def start_background_services():
     """Start background services like the OHLC minute collector."""
@@ -143,7 +260,7 @@ def start_background_services():
         if enable_discord:
             if discord_token:
                 try:
-                    server_logger.info(f"Starting Discord bot service with token: {discord_token[:10]}...")
+                    server_logger.info("Starting Discord bot service", extra={"extra": {"token_prefix": discord_token[:10]}})
                     discord_service = DiscordBotService(
                         token=discord_token,
                         orchestrator={"execute_agent_command": execute_agent_command} if orchestrator_ready else None,
@@ -184,10 +301,15 @@ def start_background_services():
             server_logger.info("OHLCMinuteService started successfully")
         else:
             server_logger.warning("OHLCMinuteService was already running")
+        try:
+            from server.service_hub import set_service
+            set_service("ohlc_service", ohlc_service)
+        except Exception:
+            pass
 
         # Start Minute Spike Collector (hot 1m tier)
         try:
-            from services.minute_spike_service import MinuteSpikeCollectorService
+            from services.monitoring.minute_spike_service import MinuteSpikeCollectorService
             ms_interval = int(os.getenv("MINUTE_SPIKE_INTERVAL_SECONDS", "300").split()[0])
             ms_hours = int(os.getenv("MINUTE_SPIKE_HOURS_FROM_END", "2").split()[0])
             def _on_ms_complete(summary: dict):
@@ -206,6 +328,18 @@ def start_background_services():
                             "fields": fields,
                             "buttons": []
                         })
+                    # Emit via alerts router for auditing/UI
+                    try:
+                        if 'alerts_router_service' in globals() and alerts_router_service is not None and hot > 0:
+                            alerts_router_service.emit_alert(
+                                source="minute_spike",
+                                severity="info" if ok else "warning",
+                                message=f"Minute Spike cycle evaluated {hot} hot netuids",
+                                payload={"hot_count": hot, "ok": ok},
+                                channels=["discord"],
+                            )
+                    except Exception:
+                        pass
                 except Exception:
                     pass
             global minute_spike_service
@@ -217,8 +351,128 @@ def start_background_services():
             )
             if minute_spike_service.start():
                 server_logger.info("MinuteSpikeCollectorService started successfully")
+                try:
+                    from server.service_hub import set_service
+                    set_service("minute_spike_service", minute_spike_service)
+                except Exception:
+                    pass
         except Exception as e:
             server_logger.error(f"Failed to start MinuteSpikeCollectorService: {e}")
+
+        # Initialize shared Generic DB Service (centralized)
+        try:
+            _ = get_generic_db_service()
+            server_logger.info("GenericDBService initialized")
+            # Initialize Subnet Docs service (no background loop required)
+            try:
+                global subnet_docs_service
+                subnet_docs_service = SubnetDocsService()
+                server_logger.info("SubnetDocsService ready")
+            except Exception as e:
+                server_logger.error(f"Failed to init SubnetDocsService: {e}")
+            # Optional: start Subnet Docs discovery crawler
+            try:
+                if os.getenv("SUBNET_DOCS_DISCOVERY_ENABLED", "0") in ("1","true","True"):
+                    _start_subnet_docs_crawler()
+            except Exception as e:
+                server_logger.error(f"Failed to start SubnetDocs crawler: {e}")
+            # Optional: start Price Snapshot Service loop (JSON metrics + DB upsert)
+            try:
+                if os.getenv("ENABLE_PRICE_SNAPSHOT_SERVICE", "0") in ("1","true","True"):
+                    interval_ps = int((os.getenv("PRICE_SNAPSHOT_INTERVAL_SECONDS") or "900").split()[0])
+                    discord_notify = os.getenv("PRICE_SNAPSHOT_DISCORD_NOTIFY", "0") in ("1","true","True")
+                    global price_snapshot_service, _price_snapshot_thread, _price_snapshot_stop
+                    price_snapshot_service = PriceSnapshotService()
+                    def _ps_loop():
+                        # Run once immediately
+                        try:
+                            price_snapshot_service.run_now(discord_notify=discord_notify)
+                        except Exception as _e:
+                            server_logger.error(f"PriceSnapshot initial run failed: {_e}")
+                        # Periodic
+                        while not _price_snapshot_stop.is_set():
+                            _price_snapshot_stop.wait(max(30, interval_ps))
+                            if _price_snapshot_stop.is_set():
+                                break
+                            try:
+                                price_snapshot_service.run_now(discord_notify=discord_notify)
+                            except Exception as _e:
+                                server_logger.error(f"PriceSnapshot periodic run failed: {_e}")
+                    _price_snapshot_thread = threading.Thread(target=_ps_loop, name="PriceSnapshotService", daemon=True)
+                    _price_snapshot_thread.start()
+                    server_logger.info("PriceSnapshotService loop started")
+            except Exception as e:
+                server_logger.error(f"Failed to start PriceSnapshotService loop: {e}")
+            # Start subnet registry refresher after DB is ensured
+            try:
+                if subnet_registry_available:
+                    started = start_subnet_registry_refresher()
+                    if started:
+                        server_logger.info("SubnetRegistryRefresher started")
+            except Exception as e:
+                server_logger.error(f"Failed to start SubnetRegistryRefresher: {e}")
+            # Start Alerts Router Service (Discord-only MVP)
+            try:
+                global alerts_router_service
+                email_notifier = EmailNotifier()
+                slack_notifier = SlackNotifier()
+                # Optional per-source cooldowns and quotas via env JSON strings
+                import json as _json
+                per_source_cooldown = {}
+                quota_limits = {}
+                try:
+                    if os.getenv("ALERTS_PER_SOURCE_COOLDOWN"):
+                        per_source_cooldown = _json.loads(os.getenv("ALERTS_PER_SOURCE_COOLDOWN", "{}"))
+                except Exception:
+                    per_source_cooldown = {}
+                try:
+                    if os.getenv("ALERTS_QUOTA_LIMITS"):
+                        quota_limits = _json.loads(os.getenv("ALERTS_QUOTA_LIMITS", "{}"))
+                except Exception:
+                    quota_limits = {}
+                # Safely parse cooldown with fallback
+                try:
+                    cooldown_val = os.getenv("ALERTS_ROUTER_COOLDOWN", "300").strip()
+                    cooldown_seconds = int(cooldown_val) if cooldown_val else 300
+                except (ValueError, TypeError):
+                    cooldown_seconds = 300
+                    
+                alerts_router_service = AlertsRouterService(
+                    discord_service=discord_service,
+                    email_notifier=email_notifier,
+                    slack_notifier=slack_notifier,
+                    cooldown_seconds=cooldown_seconds,
+                    per_source_cooldown=per_source_cooldown,
+                    quota_limits=quota_limits,
+                )
+                alerts_router_service.start()
+                server_logger.info("AlertsRouterService started")
+                try:
+                    from server.service_hub import set_service
+                    set_service("alerts_router_service", alerts_router_service)
+                except Exception:
+                    pass
+            except Exception as e:
+                server_logger.error(f"Failed to start AlertsRouterService: {e}")
+            # Start Anomaly Detector Service (z-score on 1h returns)
+            try:
+                global anomaly_service
+                anomaly_service = AnomalyDetectorService(
+                    interval_seconds=int(os.getenv("ANOMALY_INTERVAL_SECONDS", "900")),
+                    threshold=float(os.getenv("ANOMALY_Z_THRESHOLD", "2.5")),
+                    alerts_router=alerts_router_service,
+                )
+                anomaly_service.start()
+                server_logger.info("AnomalyDetectorService started")
+                try:
+                    from server.service_hub import set_service
+                    set_service("anomaly_service", anomaly_service)
+                except Exception:
+                    pass
+            except Exception as e:
+                server_logger.error(f"Failed to start AnomalyDetectorService: {e}")
+        except Exception as e:
+            server_logger.error(f"Failed to initialize GenericDBService: {e}")
 
         # Optional: start Price Alert Service (portfolio live price updates)
         try:
@@ -373,8 +627,121 @@ def start_background_services():
                     server_logger.warning("PortfolioRiskAlertService was already running")
         except Exception as e:
             server_logger.error(f"Failed to start PortfolioRiskAlertService: {e}")
+        # Optional: start Rebalance Alert Service
+        try:
+            if os.getenv("ENABLE_REBALANCE_ALERT_SERVICE", "1") in ("1","true","True"):
+                def _parse_int_env(name: str, default_val: int) -> int:
+                    val = os.getenv(name)
+                    if val is None:
+                        return default_val
+                    try:
+                        token = str(val).strip().split()[0]
+                        return int(token)
+                    except Exception:
+                        return default_val
+                interval = _parse_int_env("REBALANCE_ALERT_INTERVAL_SECONDS", 1800)
+                chan_env = os.getenv("DISCORD_REBALANCE_ALERT_CHANNEL_ID")
+                chan_id = int(chan_env) if chan_env else None
+                global rebalance_alert_service
+                rebalance_alert_service = RebalanceAlertService(
+                    interval_seconds=interval,
+                    alert_channel_id=chan_id,
+                    discord_service=discord_service,
+                    orchestrator={"execute_agent_command": execute_agent_command} if orchestrator_ready else None,
+                )
+                if rebalance_alert_service.start():
+                    server_logger.info("RebalanceAlertService started successfully")
+                try:
+                    from server.service_hub import set_service
+                    set_service("rebalance_alert_service", rebalance_alert_service)
+                except Exception:
+                    pass
+        except Exception as e:
+            server_logger.error(f"Failed to start RebalanceAlertService: {e}")
+        # Optional: start Rebalance Execution Service
+        try:
+            if os.getenv("ENABLE_REBALANCE_EXECUTION_SERVICE", "0") in ("1","true","True"):
+                interval_exec = int((os.getenv("REBALANCE_EXECUTION_INTERVAL_SECONDS") or "1800").split()[0])
+                global rebalance_exec_service
+                rebalance_exec_service = RebalanceExecutionService(interval_seconds=interval_exec)
+                if rebalance_exec_service.start():
+                    server_logger.info("RebalanceExecutionService started successfully")
+                else:
+                    server_logger.warning("RebalanceExecutionService was already running")
+                try:
+                    from server.service_hub import set_service
+                    set_service("rebalance_exec_service", rebalance_exec_service)
+                except Exception:
+                    pass
+        except Exception as e:
+            server_logger.error(f"Failed to start RebalanceExecutionService: {e}")
     except Exception as e:
         server_logger.error(f"Failed to start OHLCMinuteService: {e}")
+
+
+# ------------------------
+# Health Checklist
+# ------------------------
+
+def _bool_env(name: str, default: bool = False) -> bool:
+    try:
+        val = os.getenv(name)
+        if val is None:
+            return default
+        return str(val).strip() in ("1", "true", "True")
+    except Exception:
+        return default
+
+
+# health routes registered above via blueprint
+
+# ------------------------
+# Health and Metrics Endpoints
+# ------------------------
+
+# Health and metrics endpoints moved to server/routes/health.py
+
+
+def _collect_service_metrics() -> Dict[str, Any]:
+    services: Dict[str, Any] = {}
+    def add(name: str, svc):
+        try:
+            if svc is None:
+                services[name] = {}
+                return
+            if hasattr(svc, 'get_metrics'):
+                services[name] = svc.get_metrics()
+            elif hasattr(svc, 'status'):
+                st = svc.status()
+                # pick a few common numeric fields if present
+                metrics = {}
+                for k in ('cycles', 'total_rows', 'total_files', 'last_imported_rows'):
+                    v = (st.get('stats') or {}).get(k) if isinstance(st.get('stats'), dict) else None
+                    if isinstance(v, (int, float)):
+                        metrics[k] = v
+                services[name] = metrics
+            else:
+                services[name] = {}
+        except Exception:
+            services[name] = {}
+
+    add('ohlc_minute', globals().get('ohlc_service'))
+    add('price_alert', globals().get('price_alert_service'))
+    add('minute_spike', globals().get('minute_spike_service'))
+    add('all_subnet_alert', globals().get('all_subnet_alert_service'))
+    add('portfolio_risk', globals().get('portfolio_risk_service'))
+    add('rebalance_alert', globals().get('rebalance_alert_service'))
+    add('anomaly_detector', globals().get('anomaly_detector_service'))
+    add('alerts_router', globals().get('alerts_router_service'))
+    add('rebalance_exec', globals().get('rebalance_exec_service'))
+    add('discord_bot', globals().get('discord_service'))
+    return services
+
+
+ 
+
+
+ 
 
 # Portfolio data helpers
 def get_portfolio_snapshots_list():
@@ -696,15 +1063,527 @@ try:
         fetch_tao_ohlc_last_hours,
         fetch_tao_live,
     )
+    from tools.tools_backtest_simple import (
+        run_backtest_equal_weight as _run_backtest_eqw,
+        run_backtest_momentum as _run_backtest_mom,
+        run_backtest_risk_parity as _run_backtest_rp,
+    )
+    from tools.tools_backtests_db import list_recent_backtests as _list_backtests, get_backtest as _get_backtest
+    from tools.tools_validator_insights import run_validator_snapshot as _run_validator_snapshot
+    from tools.tools_validator_insights_db import list_recent_validator_rows as _list_validators_db
     direct_tools_available = True
 except Exception as e:
     server_logger.warning(f"Direct data tools not available: {e}")
     direct_tools_available = False
 
+# Optional: subnet registry DB helpers
+try:
+    from tools.tools_subnet_registry_db import (
+        get_subnet_registry as _subnet_registry_all,
+        get_subnet_by_netuid as _subnet_registry_one,
+        get_subnet_name_map as _subnet_name_map,
+    )
+    from tools.tools_btcli import btcli_subnet_list as _btcli_subnet_list
+    subnet_registry_available = True
+except Exception as e:
+    server_logger.warning(f"Subnet registry helpers not available: {e}")
+    subnet_registry_available = False
+
 @app.route('/')
 def serve_react_app():
     """Serve the React application"""
     return send_from_directory(app.static_folder, 'index.html')
+
+@app.route('/assets/<path:filename>')
+def serve_project_assets(filename: str):
+    """Serve project assets exclusively from repo-root/assets.
+
+    React components should reference paths like `/assets/subnets/18.png`.
+    """
+    safe = str(Path(filename).as_posix()).lstrip('/')
+    base = project_root / 'assets'
+    full_path = base / safe
+    try:
+        # Ensure the resolved path is within the base dir
+        if full_path.exists() and base in full_path.resolve().parents:
+            rel = str(full_path.relative_to(base))
+            return send_from_directory(str(base), rel)
+    except Exception:
+        pass
+    return jsonify({'success': False, 'error': 'asset_not_found', 'path': f'/assets/{safe}'}), 404
+
+@app.route('/api/assets/subnets/check')
+def api_assets_subnets_check():
+    """Check presence of subnet image assets. Query: netuids=83,62,18
+
+    Returns mapping of netuid -> {
+      exists: bool,
+      primary_path: /assets/subnets/<id>.png,
+      suggested_paths: [list]
+    }
+    """
+    try:
+        raw = request.args.get('netuids') or ''
+        netuids = []
+        for tok in raw.split(','):
+            tok = tok.strip()
+            if not tok:
+                continue
+            try:
+                netuids.append(int(tok))
+            except Exception:
+                pass
+        assets_dir = project_root / 'assets' / 'subnets'
+        result = {}
+        for n in netuids:
+            fname = f"{n}.png"
+            exists = (assets_dir / fname).exists()
+            result[str(n)] = {
+                'exists': exists,
+                'primary_path': f"/assets/subnets/{n}.png",
+                'suggested_paths': [
+                    f"/assets/subnets/{n}.png",
+                    "/assets/subnets/coin.png",
+                    "/assets/coin.png",
+                    "/assets/subnets/default.png",
+                ],
+            }
+        return jsonify({'success': True, 'assets': result})
+    except Exception as e:
+        server_logger.error(f"assets check failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+# ------------------------
+# Subnet Docs API (MVP)
+# ------------------------
+
+@app.route('/api/subnets/docs/recent')
+def api_subnet_docs_recent():
+    try:
+        from tools.tools_subnet_docs_db import list_recent_subnet_docs as _list_docs
+        limit = int((request.args.get('limit') or '50').split()[0])
+        res = _list_docs(limit=limit)
+        return jsonify({'success': bool(res.get('success', True)), 'rows': res.get('rows', [])})
+    except Exception as e:
+        server_logger.error(f"subnet docs recent failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/subnets/docs/<int:netuid>')
+def api_subnet_docs_get(netuid: int):
+    try:
+        from tools.tools_subnet_docs_db import get_subnet_doc as _get_doc
+        res = _get_doc(netuid)
+        ok = bool(res.get('success', True)) and bool(res.get('rows'))
+        return jsonify({'success': ok, 'rows': res.get('rows', [])}), (200 if ok else 404)
+    except Exception as e:
+        server_logger.error(f"subnet docs get failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/subnets/docs/refresh', methods=['POST'])
+def api_subnet_docs_refresh():
+    try:
+        if 'subnet_docs_service' not in globals() or subnet_docs_service is None:
+            return jsonify({'success': False, 'error': 'subnet docs service unavailable'}), 503
+        data = request.get_json(force=True) or {}
+        netuid = int(data.get('netuid'))
+        source_url = data.get('source_url')
+        res = subnet_docs_service.refresh(netuid=netuid, source_url=source_url)
+        return jsonify(res)
+    except Exception as e:
+        server_logger.error(f"subnet docs refresh failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/subnets/docs/content/<int:netuid>')
+def api_subnet_doc_content(netuid: int):
+    try:
+        from tools.tools_subnet_docs_db import get_subnet_doc_content as _content
+        res = _content(netuid)
+        ok = bool(res.get('success', True)) and bool(res.get('rows'))
+        return jsonify({'success': ok, 'rows': res.get('rows', [])}), (200 if ok else 404)
+    except Exception as e:
+        server_logger.error(f"subnet doc content failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/subnets/docs/missing')
+def api_subnet_docs_missing():
+    try:
+        from tools.tools_subnet_docs_db import list_missing_subnet_docs as _missing
+        limit = int((request.args.get('limit') or '100').split()[0])
+        res = _missing(limit=limit)
+        return jsonify({'success': bool(res.get('success', True)), 'rows': res.get('rows', [])})
+    except Exception as e:
+        server_logger.error(f"subnet docs missing failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/subnets/docs/discover-batch', methods=['POST'])
+def api_subnet_docs_discover_batch():
+    try:
+        if 'subnet_docs_service' not in globals() or subnet_docs_service is None:
+            return jsonify({'success': False, 'error': 'subnet docs service unavailable'}), 503
+        data = request.get_json(force=True) or {}
+        netuids = data.get('netuids')
+        only_missing = bool(data.get('only_missing', True))
+        limit = int((data.get('limit') or 20))
+        throttle = float((data.get('throttle') or 0.5))
+        rows: List[Dict[str, Any]] = []
+        if not netuids and only_missing:
+            try:
+                from tools.tools_subnet_docs_db import list_missing_subnet_docs as _missing
+                miss = _missing(limit=limit)
+                netuids = [int(r.get('netuid')) for r in miss.get('rows', [])]
+            except Exception:
+                netuids = []
+        if not netuids:
+            return jsonify({'success': False, 'error': 'no netuids to process'}), 400
+        for i, n in enumerate(netuids):
+            try:
+                res = subnet_docs_service.discover_and_refresh(netuid=int(n))
+                rows.append(res)
+            except Exception as e:
+                rows.append({'netuid': int(n), 'success': False, 'error': str(e)})
+            if i < len(netuids) - 1:
+                _subnet_docs_stop.wait(throttle)
+        return jsonify({'success': True, 'processed': len(rows), 'rows': rows})
+    except Exception as e:
+        server_logger.error(f"subnet docs discover-batch failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/subnets/docs/discover', methods=['POST'])
+def api_subnet_docs_discover():
+    try:
+        if 'subnet_docs_service' not in globals() or subnet_docs_service is None:
+            return jsonify({'success': False, 'error': 'subnet docs service unavailable'}), 503
+        data = request.get_json(force=True) or {}
+        netuid = int(data.get('netuid'))
+        # Optional: enrich with known name if registry available
+        name = None
+        try:
+            if 'subnet_registry_available' in globals() and subnet_registry_available:
+                res = _subnet_registry_one(netuid)
+                if res and res.get('rows'):
+                    name = res['rows'][0].get('name')
+        except Exception:
+            pass
+        result = subnet_docs_service.discover_and_refresh(netuid=netuid, name=name)
+        return jsonify(result)
+    except Exception as e:
+        server_logger.error(f"subnet docs discover failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/services/subnet-docs/status')
+def api_subnet_docs_status():
+    try:
+        if 'subnet_docs_service' not in globals() or subnet_docs_service is None:
+            return jsonify({"running": False, "error": "Service not initialized"}), 503
+        data = subnet_docs_service.status()
+        data.update({
+            "crawler_running": bool(subnet_docs_thread and subnet_docs_thread.is_alive()),
+        })
+        return jsonify({"success": True, "service": data})
+    except Exception as e:
+        server_logger.error(f"Error getting SubnetDocsService status: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/services/subnet-docs/crawler', methods=['POST'])
+def api_subnet_docs_crawler_toggle():
+    try:
+        if 'subnet_docs_service' not in globals() or subnet_docs_service is None:
+            return jsonify({"success": False, "error": "Service not initialized"}), 503
+        data = request.get_json(force=True) or {}
+        action = str(data.get('action') or '').strip().lower()
+        if action == 'start':
+            ok = _start_subnet_docs_crawler()
+            return jsonify({"success": ok, "running": True})
+        elif action == 'stop':
+            ok = _stop_subnet_docs_crawler()
+            return jsonify({"success": ok, "running": False})
+        return jsonify({"success": False, "error": "action must be start|stop"}), 400
+    except Exception as e:
+        server_logger.error(f"SubnetDocs crawler toggle failed: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+# ------------------------
+# Agents API (list)
+# ------------------------
+
+@app.route('/api/agents', methods=['GET'])
+def api_agents_list():
+    try:
+        res = list_available_agents.invoke({}) if hasattr(list_available_agents, 'invoke') else list_available_agents()
+        return jsonify({'success': True, 'agents': res.get('agents', {}), 'total_agents': res.get('total_agents')})
+    except Exception as e:
+        server_logger.error(f"agents list failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+# ------------------------
+# Subnet Docs crawler helpers (module scope)
+# ------------------------
+
+def _start_subnet_docs_crawler() -> bool:
+    global subnet_docs_thread, _subnet_docs_running
+    if subnet_docs_service is None:
+        return False
+    if subnet_docs_thread and subnet_docs_thread.is_alive():
+        _subnet_docs_running = True
+        return False
+    interval = int(os.getenv("SUBNET_DOCS_DISCOVERY_INTERVAL_SECONDS", "3600").split()[0])
+    batch_size = int(os.getenv("SUBNET_DOCS_DISCOVERY_BATCH", "5").split()[0])
+    throttle = float(os.getenv("SUBNET_DOCS_DISCOVERY_THROTTLE_SECONDS", "2").split()[0])
+    _subnet_docs_stop.clear()
+    def _docs_loop():
+        from tools.tools_subnet_registry_db import get_subnet_registry as _get_all
+        while not _subnet_docs_stop.is_set():
+            try:
+                res = _get_all()
+                rows = res.get('rows', []) if isinstance(res, dict) else []
+                ids = [int(r.get('netuid')) for r in rows if r.get('netuid') is not None]
+                if not ids:
+                    ids = list(range(1, 33))
+                server_logger.info(f"SubnetDocs crawler: iterating {len(ids)} netuids")
+                for i in range(0, len(ids), batch_size):
+                    if _subnet_docs_stop.is_set():
+                        break
+                    chunk = ids[i:i+batch_size]
+                    for n in chunk:
+                        try:
+                            subnet_docs_service.discover_and_refresh(netuid=int(n))
+                        except Exception:
+                            pass
+                        _subnet_docs_stop.wait(throttle)
+                    if _subnet_docs_stop.is_set():
+                        break
+            except Exception as e:
+                server_logger.error(f"SubnetDocs crawler error: {e}")
+            _subnet_docs_stop.wait(interval)
+    subnet_docs_thread = threading.Thread(target=_docs_loop, name="SubnetDocsCrawler", daemon=True)
+    subnet_docs_thread.start()
+    _subnet_docs_running = True
+    server_logger.info("SubnetDocs discovery crawler started")
+    return True
+
+
+def _stop_subnet_docs_crawler() -> bool:
+    global subnet_docs_thread, _subnet_docs_running
+    _subnet_docs_stop.set()
+    if subnet_docs_thread and subnet_docs_thread.is_alive():
+        try:
+            subnet_docs_thread.join(timeout=2)
+        except Exception:
+            pass
+    subnet_docs_thread = None
+    _subnet_docs_running = False
+    server_logger.info("SubnetDocs discovery crawler stopped")
+    return True
+
+
+# ------------------------
+# Backtests API (Phase 1)
+# ------------------------
+
+@app.route('/api/backtests/run', methods=['POST'])
+def api_backtests_run():
+    try:
+        data = request.get_json(force=True) or {}
+        netuids = data.get('netuids') or []
+        hours_from_end = int((data.get('hours_from_end') or 24))
+        res = str(data.get('res') or '1h')
+        strat = str(data.get('strategy_name') or 'equal_weight')
+        if not isinstance(netuids, list) or not netuids:
+            return jsonify({'success': False, 'error': 'netuids required'}), 400
+        fn = _run_backtest_eqw
+        if strat.startswith('momentum'):
+            fn = _run_backtest_mom
+        elif strat.startswith('risk') or strat.startswith('rp'):
+            fn = _run_backtest_rp
+        resd = fn.invoke({'netuids': netuids, 'hours_from_end': hours_from_end, 'res': res, 'strategy_name': strat}) if hasattr(fn, 'invoke') else fn(netuids=netuids, hours_from_end=hours_from_end, res=res, strategy_name=strat)
+        return jsonify(resd)
+    except Exception as e:
+        server_logger.error(f"backtests run failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+# ------------------------
+# Backtests Async Jobs (Phase 1.5)
+# ------------------------
+
+from collections import deque
+
+class BacktestJobManager:
+    def __init__(self):
+        self.jobs: Dict[str, Dict[str, Any]] = {}
+        self.queue: deque[str] = deque()
+        self.lock = threading.Lock()
+        try:
+            max_c = int(os.getenv("BACKTEST_MAX_CONCURRENCY", "2").split()[0])
+        except Exception:
+            max_c = 2
+        self._sem = threading.Semaphore(max_c)
+
+    def submit(self, payload: Dict[str, Any]) -> str:
+        job_id = str(uuid.uuid4())
+        with self.lock:
+            self.jobs[job_id] = {
+                'id': job_id,
+                'status': 'queued',
+                'submitted_at': datetime.now().isoformat(),
+                'payload': payload,
+                'result': None,
+                'error': None,
+            }
+            self.queue.append(job_id)
+        threading.Thread(target=self._worker, args=(job_id,), daemon=True).start()
+        return job_id
+
+    def _worker(self, job_id: str):
+        # Concurrency guard
+        self._sem.acquire()
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if not job:
+                return
+            job['status'] = 'running'
+            payload = dict(job.get('payload') or {})
+        try:
+            netuids = payload.get('netuids') or []
+            hours_from_end = int(payload.get('hours_from_end') or 24)
+            res = str(payload.get('res') or '1h')
+            strat = str(payload.get('strategy_name') or 'equal_weight')
+            fn = _run_backtest_eqw
+            if strat.startswith('momentum'):
+                fn = _run_backtest_mom
+            elif strat.startswith('risk') or strat.startswith('rp'):
+                fn = _run_backtest_rp
+            resd = fn.invoke({'netuids': netuids, 'hours_from_end': hours_from_end, 'res': res, 'strategy_name': strat}) if hasattr(fn, 'invoke') else fn(netuids=netuids, hours_from_end=hours_from_end, res=res, strategy_name=strat)
+            with self.lock:
+                job = self.jobs.get(job_id)
+                if job is not None:
+                    job['status'] = 'completed' if isinstance(resd, dict) and resd.get('success', True) else 'completed'
+                    job['result'] = resd
+                    job['completed_at'] = datetime.now().isoformat()
+        except Exception as e:
+            with self.lock:
+                job = self.jobs.get(job_id)
+                if job is not None:
+                    job['status'] = 'failed'
+                    job['error'] = str(e)
+                    job['completed_at'] = datetime.now().isoformat()
+        finally:
+            try:
+                self._sem.release()
+            except Exception:
+                pass
+
+    def get(self, job_id: str) -> Dict[str, Any]:
+        with self.lock:
+            return dict(self.jobs.get(job_id) or {})
+
+    def recent(self, limit: int = 50) -> List[Dict[str, Any]]:
+        with self.lock:
+            vals = list(self.jobs.values())
+        vals.sort(key=lambda j: j.get('submitted_at',''), reverse=True)
+        return vals[:limit]
+
+
+backtest_jobs = BacktestJobManager()
+
+
+@app.route('/api/backtests/run-async', methods=['POST'])
+def api_backtests_run_async():
+    try:
+        data = request.get_json(force=True) or {}
+        netuids = data.get('netuids') or []
+        if not isinstance(netuids, list) or not netuids:
+            return jsonify({'success': False, 'error': 'netuids required'}), 400
+        job_id = backtest_jobs.submit({
+            'netuids': netuids,
+            'hours_from_end': int((data.get('hours_from_end') or 24)),
+            'res': str(data.get('res') or '1h'),
+            'strategy_name': str(data.get('strategy_name') or 'equal_weight'),
+        })
+        return jsonify({'success': True, 'job_id': job_id})
+    except Exception as e:
+        server_logger.error(f"backtests run-async failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/backtests/jobs/<job_id>')
+def api_backtests_job_status(job_id: str):
+    try:
+        info = backtest_jobs.get(job_id)
+        if not info:
+            return jsonify({'success': False, 'error': 'not_found'}), 404
+        return jsonify({'success': True, 'job': info})
+    except Exception as e:
+        server_logger.error(f"backtests job status failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/backtests/jobs/recent')
+def api_backtests_jobs_recent():
+    try:
+        limit = int((request.args.get('limit') or '50').split()[0])
+        rows = backtest_jobs.recent(limit)
+        return jsonify({'success': True, 'jobs': rows})
+    except Exception as e:
+        server_logger.error(f"backtests jobs recent failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/backtests/recent')
+def api_backtests_recent():
+    try:
+        limit = int((request.args.get('limit') or '20').split()[0])
+        res = _list_backtests(limit=limit)
+        return jsonify({'success': bool(res.get('success', True)), 'rows': res.get('rows', [])})
+    except Exception as e:
+        server_logger.error(f"backtests recent failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/backtests/<int:backtest_id>')
+def api_backtests_get(backtest_id: int):
+    try:
+        res = _get_backtest(backtest_id)
+        ok = bool(res.get('success', True)) and bool(res.get('rows'))
+        return jsonify({'success': ok, 'rows': res.get('rows', [])}), (200 if ok else 404)
+    except Exception as e:
+        server_logger.error(f"backtests get failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+# ------------------------
+# Validator Insights API
+# ------------------------
+
+@app.route('/api/validators/snapshot', methods=['POST'])
+def api_validators_snapshot():
+    try:
+        data = request.get_json(force=True) or {}
+        netuid = int(data.get('netuid'))
+        res = _run_validator_snapshot.invoke({'netuid': netuid}) if hasattr(_run_validator_snapshot, 'invoke') else _run_validator_snapshot(netuid=netuid)
+        return jsonify(res)
+    except Exception as e:
+        server_logger.error(f"validator snapshot failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/validators/recent')
+def api_validators_recent():
+    try:
+        netuid = request.args.get('netuid')
+        limit = int((request.args.get('limit') or '100').split()[0])
+        res = _list_validators_db(netuid=int(netuid)) if netuid else _list_validators_db(limit=limit)
+        return jsonify({'success': bool(res.get('success', True)), 'rows': res.get('rows', [])})
+    except Exception as e:
+        server_logger.error(f"validators recent failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/status')
 def get_system_status():
@@ -725,6 +1604,9 @@ def get_system_status():
                 "workflow_streaming": True,
                 "multi_agent_coordination": orchestrator_ready,
                 "direct_data_tools": direct_tools_available,
+                "subnet_registry": subnet_registry_available,
+                "subnet_docs": subnet_docs_service is not None,
+                "alerts_router": alerts_router_service is not None,
                 "returns_summary_api": True,
             },
             "endpoints": {
@@ -779,6 +1661,133 @@ def get_system_status():
     except Exception as e:
         server_logger.error(f"Error getting system status: {e}")
         return jsonify({"error": str(e)}), 500
+
+# ------------------------
+# Configuration inspection (read-only, secrets redacted)
+# ------------------------
+
+@app.route('/api/config', methods=['GET'])
+def api_config_view():
+    """Return effective configuration with secret-like fields redacted."""
+    try:
+        def redact(obj):
+            if isinstance(obj, dict):
+                out = {}
+                for k, v in obj.items():
+                    lk = str(k).lower()
+                    if any(s in lk for s in ("token", "secret", "password", "apikey", "api_key", "auth")):
+                        out[k] = "***redacted***" if v else v
+                    else:
+                        out[k] = redact(v)
+                return out
+            if isinstance(obj, list):
+                return [redact(x) for x in obj]
+            return obj
+
+        cfg = app_config if isinstance(app_config, dict) else {"config": str(app_config)}
+        data = {
+            "env": APP_ENV,
+            "config": redact(cfg),
+        }
+        return jsonify({"success": True, **data})
+    except Exception as e:
+        server_logger.error(f"/api/config failed: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+# ------------------------
+# Leaderboard & Price Snapshot APIs
+# ------------------------
+
+@app.route('/api/leaderboard/latest', methods=['GET'])
+def api_leaderboard_latest():
+    """Return latest strategy leaderboard built from backtest JSONs.
+
+    Query params:
+      - sort_by: sharpe_ratio|total_return|max_drawdown (default sharpe_ratio)
+      - top_n: integer, default 10
+    """
+    try:
+        sort_by = (request.args.get('sort_by') or 'sharpe_ratio').strip()
+        try:
+            top_n = int(request.args.get('top_n') or '10')
+        except Exception:
+            top_n = 10
+        try:
+            from tools.tools_leaderboard import build_leaderboard
+            res = build_leaderboard.invoke({
+                'sort_by': sort_by,
+                'top_n': top_n,
+                'save_files': True,
+            }) if hasattr(build_leaderboard, 'invoke') else build_leaderboard(sort_by=sort_by, top_n=top_n, save_files=True)
+            return jsonify({'success': True, 'leaderboard': res})
+        except Exception as e:
+            server_logger.error(f"Error building leaderboard: {e}")
+            return jsonify({'success': False, 'error': str(e)}), 500
+    except Exception as e:
+        server_logger.error(f"Error in /api/leaderboard/latest: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/subnets/registry', methods=['GET'])
+def api_subnet_registry():
+    try:
+        if not subnet_registry_available:
+            return jsonify({'success': False, 'error': 'subnet registry unavailable'}), 503
+        res = _subnet_registry_all()
+        return jsonify({'success': bool(res.get('success', True)), 'rows': res.get('rows', [])})
+    except Exception as e:
+        server_logger.error(f"subnet registry query failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/subnets/name-map', methods=['GET'])
+def api_subnet_name_map():
+    try:
+        if not subnet_registry_available:
+            return jsonify({'success': False, 'error': 'subnet registry unavailable'}), 503
+        res = _subnet_name_map()
+        return jsonify({'success': True, 'mapping': res.get('mapping', {}), 'count': res.get('count', 0)})
+    except Exception as e:
+        server_logger.error(f"subnet name map failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/subnets/registry/<int:netuid>', methods=['GET'])
+def api_subnet_registry_one(netuid: int):
+    try:
+        if not subnet_registry_available:
+            return jsonify({'success': False, 'error': 'subnet registry unavailable'}), 503
+        res = _subnet_registry_one(netuid)
+        return jsonify({'success': bool(res.get('success', True)), 'rows': res.get('rows', [])})
+    except Exception as e:
+        server_logger.error(f"subnet registry one failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/subnets/refresh', methods=['POST'])
+def api_subnet_registry_refresh():
+    """Refresh subnet registry by invoking btcli subnet list and persisting rows."""
+    try:
+        if not subnet_registry_available:
+            return jsonify({'success': False, 'error': 'subnet registry unavailable'}), 503
+        res = _btcli_subnet_list.invoke({}) if hasattr(_btcli_subnet_list, 'invoke') else _btcli_subnet_list()  # type: ignore
+        ok = isinstance(res, dict) and bool(res.get('rows'))
+        return jsonify({'success': ok, 'rows': (res or {}).get('rows', []), 'count': len((res or {}).get('rows', []))})
+    except Exception as e:
+        server_logger.error(f"subnet registry refresh failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+ 
+
+
+ 
+
+
+ 
+
+
+ 
 
 # ------------------------
 # Returns summary endpoint
@@ -1028,6 +2037,41 @@ def api_minute_spike_status():
         return jsonify({"success": False, "error": str(e)}), 500
 
 
+@app.route('/api/services/anomaly/status')
+def api_anomaly_status():
+    try:
+        if 'anomaly_service' not in globals() or anomaly_service is None:
+            return jsonify({"running": False, "error": "Service not initialized"}), 503
+        return jsonify({"success": True, "service": anomaly_service.status()})
+    except Exception as e:
+        server_logger.error(f"Error getting AnomalyDetectorService status: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/services/anomaly/run-now', methods=['POST'])
+def api_anomaly_run_now():
+    try:
+        if 'anomaly_service' not in globals() or anomaly_service is None:
+            return jsonify({"success": False, "error": "Service not initialized"}), 503
+        res = anomaly_service.run_now()
+        return jsonify(res)
+    except Exception as e:
+        server_logger.error(f"Error triggering AnomalyDetectorService: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/anomalies/recent')
+def api_anomalies_recent():
+    try:
+        from tools.tools_anomalies_db import list_recent_anomalies as _list_anoms
+        limit = int((request.args.get('limit') or '50').split()[0])
+        res = _list_anoms(limit=limit)
+        return jsonify({'success': bool(res.get('success', True)), 'rows': res.get('rows', [])})
+    except Exception as e:
+        server_logger.error(f"anomalies recent failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
 @app.route('/api/services/price-alert/status')
 def api_price_alert_status():
     try:
@@ -1158,6 +2202,31 @@ def api_five_minute_alert_run_now():
         server_logger.error(f"Error triggering FiveMinuteAlertService: {e}")
         return jsonify({"success": False, "error": str(e)}), 500
 
+# Rebalance Execution Service
+@app.route('/api/services/rebalance-exec/status')
+def api_rebalance_exec_status():
+    try:
+        if 'rebalance_exec_service' not in globals() or rebalance_exec_service is None:
+            return jsonify({"success": True, "running": False, "enabled": os.getenv("ENABLE_REBALANCE_EXECUTION_SERVICE", "0") in ("1","true","True")})
+        st = rebalance_exec_service.status()
+        return jsonify({"success": True, **st})
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/services/rebalance-exec/run-now', methods=['POST'])
+def api_rebalance_exec_run_now():
+    try:
+        if 'rebalance_exec_service' not in globals() or rebalance_exec_service is None:
+            return jsonify({"success": False, "error": "service_unavailable"}), 503
+        data = request.get_json(silent=True) or {}
+        override_execute = data.get('override_execute')
+        override_dry_run = data.get('override_dry_run')
+        res = rebalance_exec_service.run_now(override_execute=override_execute, override_dry_run=override_dry_run)
+        return jsonify(res), 200 if res.get('success', True) else 500
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
 
 # ------------------------
 # Strategy Automation REST
@@ -1248,6 +2317,12 @@ def api_strategy_handler_start():
     try:
         from services.alerts.strategy_alert_handler import start_strategy_alert_handler
         handler = start_strategy_alert_handler()
+        # Inject Discord service if available for notifications
+        try:
+            if 'discord_service' in globals() and discord_service is not None and hasattr(handler, 'set_discord_service'):
+                handler.set_discord_service(discord_service)
+        except Exception:
+            pass
         return jsonify({"success": True, "message": "Strategy alert handler started", "status": handler.status()})
     except Exception as e:
         server_logger.error(f"Error starting strategy handler: {e}")
@@ -1282,7 +2357,7 @@ def api_strategy_execution_history():
 @app.route('/api/services/alerts/tiers/snapshot', methods=['GET'])
 def api_alert_tiers_snapshot():
     try:
-        from services.alert_tier_manager import AlertTierManager
+        from services.alerts.alert_tier_manager import AlertTierManager
         mgr = AlertTierManager()
         return jsonify({"success": True, "tiers": mgr.tiers_snapshot()})
     except Exception as e:
@@ -1294,7 +2369,7 @@ def api_alert_tiers_promote():
         payload = request.get_json(force=True) or {}
         netuid = int(payload.get("netuid"))
         tier = str(payload.get("tier") or "15m")
-        from services.alert_tier_manager import AlertTierManager
+        from services.alerts.alert_tier_manager import AlertTierManager
         mgr = AlertTierManager()
         return jsonify(mgr.promote(netuid, tier))
     except Exception as e:
@@ -1324,7 +2399,7 @@ def api_alert_tiers_demote():
     try:
         payload = request.get_json(force=True) or {}
         netuid = int(payload.get("netuid"))
-        from services.alert_tier_manager import AlertTierManager
+        from services.alerts.alert_tier_manager import AlertTierManager
         mgr = AlertTierManager()
         return jsonify(mgr.demote(netuid))
     except Exception as e:
@@ -1335,7 +2410,7 @@ def api_alert_tiers_remove():
     try:
         payload = request.get_json(force=True) or {}
         netuid = int(payload.get("netuid"))
-        from services.alert_tier_manager import AlertTierManager
+        from services.alerts.alert_tier_manager import AlertTierManager
         mgr = AlertTierManager()
         return jsonify(mgr.remove(netuid))
     except Exception as e:
@@ -1344,13 +2419,467 @@ def api_alert_tiers_remove():
 @app.route('/api/services/alerts/config', methods=['GET','POST'])
 def api_alerts_config():
     try:
-        from services.alert_tier_manager import AlertTierManager
+        from services.alerts.alert_tier_manager import AlertTierManager
         mgr = AlertTierManager()
         if request.method == 'GET':
             return jsonify({"success": True, "config": mgr.get_config()})
         payload = request.get_json(force=True) or {}
         return jsonify(mgr.update_config(payload))
     except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+# ------------------------
+# Generic DB REST Endpoints
+# ------------------------
+
+@app.route('/api/db/tables', methods=['GET'])
+def api_db_tables():
+    try:
+        svc = get_generic_db_service()
+        res = svc.list_tables()
+        return jsonify(res)
+    except Exception as e:
+        server_logger.error(f"DB tables error: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route('/api/db/describe', methods=['GET'])
+def api_db_describe():
+    try:
+        table = (request.args.get('table') or '').strip()
+        if not table:
+            return jsonify({"success": False, "error": "table is required"}), 400
+        svc = get_generic_db_service()
+        res = svc.describe(table)
+        return jsonify(res)
+    except Exception as e:
+        server_logger.error(f"DB describe error: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route('/api/db/query', methods=['POST'])
+def api_db_query():
+    try:
+        data = request.get_json(force=True) or {}
+        sql = data.get('sql') or ''
+        params = data.get('params') or []
+        limit = data.get('limit')
+        svc = get_generic_db_service()
+        res = svc.query(sql, params=params, limit=limit)
+        code = 200 if res.get('success', True) else 400
+        return jsonify(res), code
+    except Exception as e:
+        server_logger.error(f"DB query error: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+# Service Management API Endpoints
+# ------------------------
+
+@app.route('/api/services/registry', methods=['GET'])
+def api_services_registry():
+    """Get complete service registry information"""
+    try:
+        registry = get_service_registry()
+        services = registry.get_all_services()
+        
+        # Convert ServiceInfo objects to dictionaries for JSON serialization
+        services_dict = {}
+        for name, service_info in services.items():
+            services_dict[name] = {
+                'name': service_info.name,
+                'category': service_info.category.value,
+                'module_path': service_info.module_path,
+                'class_name': service_info.class_name,
+                'description': service_info.description,
+                'dependencies': service_info.dependencies,
+                'config_keys': service_info.config_keys,
+                'api_endpoints': service_info.api_endpoints,
+                'status': service_info.status.value,
+                'error_message': service_info.error_message
+            }
+        
+        return jsonify({
+            'success': True,
+            'services': services_dict,
+            'total_services': len(services_dict)
+        })
+    except Exception as e:
+        server_logger.error(f"Service registry error: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/services/status', methods=['GET'])
+def api_services_status():
+    """Get service status summary"""
+    try:
+        registry = get_service_registry()
+        summary = registry.get_service_status_summary()
+        # Attach heartbeat snapshot and lightweight runtime flags
+        runtime: Dict[str, Any] = {}
+        try:
+            from services.heartbeat import snapshot as _hb_snapshot
+            heartbeats = _hb_snapshot()
+        except Exception:
+            heartbeats = {}
+        # Build runtime map from known globals
+        def _rt(name: str, svc) -> None:
+            try:
+                if svc is None:
+                    runtime[name] = {"running": False}
+                    return
+                st = svc.status() if hasattr(svc, 'status') else {}
+                runtime[name] = {
+                    "running": bool(st.get('running', False)) if isinstance(st, dict) else False,
+                    "interval_seconds": st.get('interval_seconds') if isinstance(st, dict) else None,
+                    "last_cycle": (st.get('stats') or {}).get('last_cycle') if isinstance(st, dict) else None,
+                }
+            except Exception:
+                runtime[name] = {"running": False}
+        _rt('ohlc_minute', globals().get('ohlc_service'))
+        _rt('minute_spike', globals().get('minute_spike_service'))
+        _rt('price_alert', globals().get('price_alert_service'))
+        _rt('all_subnet_alert', globals().get('all_subnet_alert_service'))
+        _rt('five_minute_alert', globals().get('five_minute_alert_service'))
+        _rt('portfolio_risk', globals().get('portfolio_risk_service'))
+        _rt('rebalance_alert', globals().get('rebalance_alert_service'))
+        _rt('anomaly_detector', globals().get('anomaly_service'))
+        _rt('alerts_router', globals().get('alerts_router_service'))
+        _rt('discord_bot', globals().get('discord_service'))
+        return jsonify({'success': True, 'summary': summary, 'heartbeats': heartbeats, 'runtime': runtime})
+    except Exception as e:
+        server_logger.error(f"Service status error: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/services/category/<category>', methods=['GET'])
+def api_services_by_category(category):
+    """Get services by category"""
+    try:
+        from services.service_registry import ServiceCategory
+        
+        # Convert category string to enum
+        try:
+            category_enum = ServiceCategory(category.lower())
+        except ValueError:
+            return jsonify({
+                'success': False, 
+                'error': f'Invalid category: {category}',
+                'valid_categories': [c.value for c in ServiceCategory]
+            }), 400
+        
+        registry = get_service_registry()
+        services = registry.get_services_by_category(category_enum)
+        
+        # Convert to dict format
+        services_list = []
+        for service_info in services:
+            services_list.append({
+                'name': service_info.name,
+                'description': service_info.description,
+                'status': service_info.status.value,
+                'dependencies': service_info.dependencies,
+                'api_endpoints': service_info.api_endpoints
+            })
+        
+        return jsonify({
+            'success': True,
+            'category': category,
+            'services': services_list,
+            'count': len(services_list)
+        })
+    except Exception as e:
+        server_logger.error(f"Services by category error: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/services/startup-order', methods=['GET'])
+def api_services_startup_order():
+    """Get services in dependency-resolved startup order"""
+    try:
+        registry = get_service_registry()
+        startup_order = registry.get_startup_order()
+        return jsonify({
+            'success': True,
+            'startup_order': startup_order,
+            'total_services': len(startup_order)
+        })
+    except Exception as e:
+        server_logger.error(f"Startup order error: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/services/<service_name>/info', methods=['GET'])
+def api_service_info(service_name):
+    """Get detailed information about a specific service"""
+    try:
+        registry = get_service_registry()
+        service_info = registry.get_service(service_name)
+        
+        if not service_info:
+            return jsonify({
+                'success': False,
+                'error': f'Service not found: {service_name}'
+            }), 404
+        
+        return jsonify({
+            'success': True,
+            'service': {
+                'name': service_info.name,
+                'category': service_info.category.value,
+                'module_path': service_info.module_path,
+                'class_name': service_info.class_name,
+                'description': service_info.description,
+                'dependencies': service_info.dependencies,
+                'config_keys': service_info.config_keys,
+                'api_endpoints': service_info.api_endpoints,
+                'status': service_info.status.value,
+                'error_message': service_info.error_message
+            }
+        })
+    except Exception as e:
+        server_logger.error(f"Service info error: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/services/<service_name>/dependencies', methods=['GET'])
+def api_service_dependencies(service_name):
+    """Get dependencies for a specific service"""
+    try:
+        registry = get_service_registry()
+        dependencies = registry.get_service_dependencies(service_name)
+        
+        if dependencies is None:
+            return jsonify({
+                'success': False,
+                'error': f'Service not found: {service_name}'
+            }), 404
+        
+        return jsonify({
+            'success': True,
+            'service': service_name,
+            'dependencies': dependencies
+        })
+    except Exception as e:
+        server_logger.error(f"Service dependencies error: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/db/create-table', methods=['POST'])
+def api_db_create_table():
+    try:
+        data = request.get_json(force=True) or {}
+        table = (data.get('table') or '').strip()
+        schema = data.get('schema') or {}
+        primary_key = data.get('primary_key')
+        if_not_exists = bool(data.get('if_not_exists', True))
+        if not table or not isinstance(schema, dict) or not schema:
+            return jsonify({"success": False, "error": "table and non-empty schema are required"}), 400
+        svc = get_generic_db_service()
+        res = svc.create_table(table, schema=schema, primary_key=primary_key, if_not_exists=if_not_exists)
+        code = 200 if res.get('success') else 400
+        return jsonify(res), code
+    except Exception as e:
+        server_logger.error(f"DB create-table error: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route('/api/db/upsert', methods=['POST'])
+def api_db_upsert():
+    try:
+        data = request.get_json(force=True) or {}
+        table = (data.get('table') or '').strip()
+        rows = data.get('rows') or []
+        key_columns = data.get('key_columns') or []
+        if not table or not isinstance(rows, list) or not rows or not key_columns:
+            return jsonify({"success": False, "error": "table, rows, key_columns are required"}), 400
+        svc = get_generic_db_service()
+        res = svc.upsert_rows(table, rows=rows, key_columns=key_columns)
+        code = 200 if res.get('success') else 400
+        return jsonify(res), code
+    except Exception as e:
+        server_logger.error(f"DB upsert error: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route('/api/alerts/log', methods=['GET'])
+def api_alerts_log():
+    """Query alerts_log with simple filters and pagination."""
+    try:
+        svc = get_generic_db_service()
+        # Parse filters
+        service = (request.args.get('service') or '').strip()
+        netuid = request.args.get('netuid')
+        start = request.args.get('start')
+        end = request.args.get('end')
+        since_seconds = request.args.get('since_seconds')
+        category = (request.args.get('category') or '').strip()
+        q = (request.args.get('q') or '').strip()
+        limit = int(request.args.get('limit', 200))
+        offset = int(request.args.get('offset', 0))
+        order = (request.args.get('order') or 'desc').lower()
+        order = 'DESC' if order not in ('asc', 'ascending') else 'ASC'
+
+        where = []
+        params = []
+        if service:
+            where.append('service = ?')
+            params.append(service)
+        if netuid not in (None, ''):
+            try:
+                where.append('netuid = ?')
+                params.append(int(netuid))
+            except Exception:
+                return jsonify({"success": False, "error": "invalid netuid"}), 400
+        if category:
+            where.append('category = ?')
+            params.append(category)
+        if start not in (None, ''):
+            try:
+                where.append('event_time >= ?')
+                params.append(int(start))
+            except Exception:
+                return jsonify({"success": False, "error": "invalid start"}), 400
+        if end not in (None, ''):
+            try:
+                where.append('event_time <= ?')
+                params.append(int(end))
+            except Exception:
+                return jsonify({"success": False, "error": "invalid end"}), 400
+        if since_seconds not in (None, '') and not any('event_time >=' in w for w in where):
+            try:
+                cutoff = int(time.time()) - int(since_seconds)
+                where.append('event_time >= ?')
+                params.append(cutoff)
+            except Exception:
+                pass
+        if q:
+            where.append('(message LIKE ? OR extra LIKE ?)')
+            like = f"%{q}%"
+            params.extend([like, like])
+        wh = (' WHERE ' + ' AND '.join(where)) if where else ''
+        sql = f"SELECT id, service, event_time, run_id, netuid, category, price, change_pct, message, extra FROM alerts_log{wh} ORDER BY event_time {order}, id {order} LIMIT {int(limit)} OFFSET {int(offset)}"
+        res = svc.query(sql, params=params)
+        code = 200 if res.get('success') else 400
+        return jsonify(res), code
+    except Exception as e:
+        server_logger.error(f"alerts_log query error: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route('/api/alerts/log/indexes', methods=['POST'])
+def api_alerts_log_indexes():
+    """Ensure helpful indexes on alerts_log: event_time, (service,event_time), (netuid,event_time)."""
+    try:
+        svc = get_generic_db_service()
+        created = []
+        for spec in (
+            {"columns": ["event_time"], "index_name": "ix_alerts_log_time"},
+            {"columns": ["service", "event_time"], "index_name": "ix_alerts_log_service_time"},
+            {"columns": ["netuid", "event_time"], "index_name": "ix_alerts_log_netuid_time"},
+        ):
+            res = svc.create_index("alerts_log", columns=spec["columns"], unique=False, index_name=spec["index_name"], if_not_exists=True)
+            if res.get('success'):
+                created.append(res.get('index'))
+        return jsonify({"success": True, "created": created})
+    except Exception as e:
+        server_logger.error(f"alerts_log indexes error: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route('/api/alerts/log/export', methods=['GET'])
+def api_alerts_log_export():
+    """Export alerts_log as CSV with same filters as /api/alerts/log."""
+    try:
+        svc = get_generic_db_service()
+        service = (request.args.get('service') or '').strip()
+        netuid = request.args.get('netuid')
+        start = request.args.get('start')
+        end = request.args.get('end')
+        since_seconds = request.args.get('since_seconds')
+        category = (request.args.get('category') or '').strip()
+        q = (request.args.get('q') or '').strip()
+        order = (request.args.get('order') or 'desc').lower()
+        order = 'DESC' if order not in ('asc', 'ascending') else 'ASC'
+
+        where = []
+        params = []
+        if service:
+            where.append('service = ?')
+            params.append(service)
+        if netuid not in (None, ''):
+            try:
+                where.append('netuid = ?')
+                params.append(int(netuid))
+            except Exception:
+                return jsonify({"success": False, "error": "invalid netuid"}), 400
+        if category:
+            where.append('category = ?')
+            params.append(category)
+        if start not in (None, ''):
+            try:
+                where.append('event_time >= ?')
+                params.append(int(start))
+            except Exception:
+                return jsonify({"success": False, "error": "invalid start"}), 400
+        if end not in (None, ''):
+            try:
+                where.append('event_time <= ?')
+                params.append(int(end))
+            except Exception:
+                return jsonify({"success": False, "error": "invalid end"}), 400
+        if since_seconds not in (None, '') and not any('event_time >=' in w for w in where):
+            try:
+                cutoff = int(time.time()) - int(since_seconds)
+                where.append('event_time >= ?')
+                params.append(cutoff)
+            except Exception:
+                pass
+        if q:
+            where.append('(message LIKE ? OR extra LIKE ?)')
+            like = f"%{q}%"
+            params.extend([like, like])
+        wh = (' WHERE ' + ' AND '.join(where)) if where else ''
+        sql = f"SELECT id, service, event_time, run_id, netuid, category, price, change_pct, message, extra FROM alerts_log{wh} ORDER BY event_time {order}, id {order}"
+        res = svc.query(sql, params=params)
+        if not res.get('success'):
+            return jsonify(res), 400
+        rows = res.get('rows') or []
+        # Build CSV
+        import io, csv
+        output = io.StringIO()
+        writer = csv.writer(output)
+        header = ['id','service','event_time','run_id','netuid','category','price','change_pct','message','extra']
+        writer.writerow(header)
+        for r in rows:
+            writer.writerow([r.get(k) for k in header])
+        csv_data = output.getvalue()
+        return Response(csv_data, mimetype='text/csv', headers={'Content-Disposition': 'attachment; filename=alerts_log.csv'})
+    except Exception as e:
+        server_logger.error(f"alerts_log export error: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/db/insert', methods=['POST'])
+def api_db_insert():
+    try:
+        data = request.get_json(force=True) or {}
+        table = (data.get('table') or '').strip()
+        rows = data.get('rows') or []
+        if not table or not isinstance(rows, list) or not rows:
+            return jsonify({"success": False, "error": "table and non-empty rows are required"}), 400
+        svc = get_generic_db_service()
+        res = svc.insert_rows(table, rows=rows)
+        code = 200 if res.get('success') else 400
+        return jsonify(res), code
+    except Exception as e:
+        server_logger.error(f"DB insert error: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route('/api/db/create-index', methods=['POST'])
+def api_db_create_index():
+    try:
+        data = request.get_json(force=True) or {}
+        table = (data.get('table') or '').strip()
+        columns = data.get('columns') or []
+        unique = bool(data.get('unique', False))
+        index_name = data.get('index_name')
+        if not table or not columns or not isinstance(columns, list):
+            return jsonify({"success": False, "error": "table and columns[] required"}), 400
+        svc = get_generic_db_service()
+        res = svc.create_index(table, columns=columns, unique=unique, index_name=index_name, if_not_exists=True)
+        code = 200 if res.get('success') else 400
+        return jsonify(res), code
+    except Exception as e:
+        server_logger.error(f"DB create-index error: {e}")
         return jsonify({"success": False, "error": str(e)}), 500
 
 
@@ -2091,6 +3620,26 @@ def execute_workflow_step():
         app.logger.error(f"Error executing workflow step: {e}")
         return jsonify({"error": str(e)}), 500
 
+
+@app.route('/api/workflows/plan/adjust', methods=['POST'])
+def api_workflow_plan_adjust():
+    try:
+        data = request.get_json(force=True) or {}
+        workflow_id = data.get('workflow_id')
+        adjustments_text = data.get('adjustments_text')
+        if not workflow_id or not adjustments_text:
+            return jsonify({'success': False, 'error': 'workflow_id and adjustments_text required'}), 400
+        res = execute_agent_command.invoke({
+            'agent_name': 'orchestrator',
+            'command': 'apply_plan_adjustments',
+            'parameters': { 'workflow_id': workflow_id, 'adjustments_text': adjustments_text },
+            'timeout': 60,
+        })
+        return jsonify(res)
+    except Exception as e:
+        server_logger.error(f"plan adjust failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
 @app.route('/api/orchestrator/workflow/<workflow_id>/status')
 def get_workflow_status(workflow_id: str):
     """Get workflow status and progress"""
@@ -2180,7 +3729,10 @@ def execute_agent_command_endpoint():
         data = request.get_json()
         agent_name = data.get('agent_name')
         command = data.get('command')
-        parameters = data.get('parameters', {})
+        parameters = data.get('parameters') if isinstance(data, dict) else None
+        if parameters is None:
+            # Backward-compat: accept 'params' as alias
+            parameters = data.get('params', {})
         
         if not agent_name or not command:
             return jsonify({"error": "agent_name and command are required"}), 400
@@ -2222,6 +3774,136 @@ def format_for_frontend():
         app.logger.error(f"Error formatting data: {e}")
         return jsonify({"error": str(e)}), 500
 
+
+## Risk endpoints moved to server/routes/risk.py
+
+# --- Config status API ---
+@app.route('/api/config/status', methods=['GET'])
+def api_config_status():
+    """Return non-sensitive configuration status for operators"""
+    try:
+        from config.config import config_manager, get_taostats_header_name, is_taostats_auth_configured
+        from utils import get_api_metrics
+        status = config_manager.validate_configuration()
+        taostats_ok = bool(is_taostats_auth_configured())
+        header_name = get_taostats_header_name()
+        metrics = get_api_metrics(reset=False) or {}
+        return jsonify({
+            "success": True,
+            "env": {
+                "missing_required": status.get("summary", {}).get("missing_required", 0),
+                "config_errors": status.get("summary", {}).get("config_errors", 0),
+            },
+            "taostats": {
+                "configured": taostats_ok,
+                "header_name": header_name,
+            },
+            "api_rate_limits": {
+                "qps": metrics.get("qps"),
+                "burst": metrics.get("burst"),
+            }
+        })
+    except Exception as e:
+        server_logger.error(f"config status failed: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+## Risk endpoints moved to server/routes/risk.py
+
+## Risk endpoints moved to server/routes/risk.py
+
+## Risk endpoints moved to server/routes/risk.py
+
+## Risk endpoints moved to server/routes/risk.py
+
+@app.route('/api/risk/profiles/<name>', methods=['DELETE'])
+def api_risk_delete_profile(name: str):
+    try:
+        from tools import tools_stake_enhanced as _tse
+        fn = _tse.delete_risk_profile
+        res = fn.invoke({"name": name}) if hasattr(fn, 'invoke') else fn(name=name)
+        return jsonify(res)
+    except Exception as e:
+        server_logger.error(f"risk delete_profile failed: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route('/api/orchestrator/workflow/quick-run', methods=['POST'])
+def api_workflow_quick_run():
+    """Create a workflow, execute N steps, and return status in one call.
+
+    Body: {
+      "workflow_name": "llm_research_validate_only",
+      "parameters": {...},
+      "steps": 4
+    }
+    """
+    if not orchestrator_ready:
+        return jsonify({"error": "Orchestrator not available"}), 503
+    try:
+        data = request.get_json(force=True) or {}
+        workflow_name = data.get('workflow_name') or 'llm_research_validate_only'
+        params = data.get('parameters') or {}
+        steps = int(data.get('steps') or 4)
+
+        # Create workflow
+        create_res = execute_agent_command.invoke({
+            "agent_name": "orchestrator",
+            "command": "create_workflow_state_enhanced",
+            "parameters": {
+                "workflow_name": workflow_name,
+                "parameters": params,
+                "output_format": "json",
+                "enable_real_time_updates": True,
+            }
+        })
+        def _unwrap(resp):
+            if isinstance(resp, dict):
+                data = resp.get('data')
+                if isinstance(data, dict):
+                    raw = data.get('raw_result')
+                    if isinstance(raw, dict):
+                        return raw
+            return resp or {}
+        create_raw = _unwrap(create_res)
+        wf_id = (create_raw or {}).get('workflow_id')
+        if not wf_id:
+            return jsonify({"success": False, "error": create_raw.get('error') or 'Failed to create workflow', "response": create_res}), 500
+
+        # Execute steps best-effort
+        completed = 0
+        step_errors = []
+        for i in range(1, max(1, steps) + 1):
+            try:
+                sr = execute_agent_command.invoke({
+                    "agent_name": "orchestrator",
+                    "command": "execute_workflow_step_enhanced",
+                    "parameters": {"workflow_id": wf_id, "step_number": i}
+                })
+                if isinstance(sr, dict) and sr.get('error'):
+                    step_errors.append({"step": i, "error": sr.get('error')})
+                    break
+                completed += 1
+            except Exception as e:
+                step_errors.append({"step": i, "error": str(e)})
+                break
+
+        # Status
+        status_wrapped = execute_agent_command.invoke({
+            "agent_name": "orchestrator",
+            "command": "get_workflow_status_enhanced",
+            "parameters": {"workflow_id": wf_id}
+        })
+        status_raw = _unwrap(status_wrapped)
+        return jsonify({
+            "success": True,
+            "workflow_id": wf_id,
+            "steps_completed": completed,
+            "step_errors": step_errors,
+            "status": status_raw
+        })
+    except Exception as e:
+        app.logger.error(f"Quick-run workflow failed: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
 @app.route('/api/portfolio/snapshots')
 def get_portfolio_snapshots():
     """Get list of all available portfolio snapshots"""
@@ -2250,10 +3932,13 @@ def get_latest_portfolio_snapshot():
         portfolio_data = load_portfolio_snapshot()
         
         if not portfolio_data:
+            # Graceful empty response for better UX
+            empty_formatted = format_portfolio_for_dashboard({})
             return jsonify({
-                "success": False,
-                "error": "No portfolio snapshots available"
-            }), 404
+                "success": True,
+                "data": empty_formatted,
+                "snapshot_info": None
+            })
         
         # Format for dashboard
         formatted_data = format_portfolio_for_dashboard(portfolio_data)
@@ -2301,10 +3986,59 @@ def get_live_portfolio_status():
             }), 500
         
         # Extract portfolio data from agent response
-        portfolio_result = command_response.get("result", {})
-        
-        # Format live data for dashboard
-        formatted_data = format_live_portfolio_for_dashboard(portfolio_result)
+        resp_data = command_response.get("data", {}) if isinstance(command_response, dict) else {}
+        formatted_data = None
+        # Prefer standardized frontend payload if provided by stake tool
+        try:
+            fe = resp_data.get("frontend")
+            if isinstance(fe, dict) and fe.get("output_type") == "portfolio_status" and isinstance(fe.get("data"), dict):
+                # Normalize frontend payload to dashboard format the UI expects
+                fed = fe.get("data")
+                ps = fed.get("portfolio_summary", {}) if isinstance(fed, dict) else {}
+                positions = fed.get("positions", []) if isinstance(fed, dict) else []
+                norm_positions = []
+                for position in positions:
+                    try:
+                        pct = float(position.get("allocation_pct", 0))
+                    except Exception:
+                        pct = 0.0
+                    risk = 0.3 if pct < 15 else (0.6 if pct < 25 else 0.8)
+                    norm_positions.append({
+                        "subnet_id": position.get("netuid"),
+                        "stake_amount": position.get("tao_value", 0),
+                        "percentage": pct,
+                        "alpha_amount": position.get("alpha_amount", 0),
+                        "hotkey": (position.get("hotkey", "")[:8] + "...") if position.get("hotkey") else "",
+                        "performance_24h": "N/A",
+                        "risk_score": risk,
+                    })
+                formatted_data = {
+                    "total_value": ps.get("total_value", 0),
+                    "total_stake": ps.get("total_staked", 0),
+                    "available_balance": ps.get("available_balance", 0),
+                    "positions": norm_positions,
+                    "performance": fed.get("performance", {}),
+                    "risk_metrics": fed.get("risk_metrics", {}),
+                    "_metadata": {"data_source": "live_stake_agent", "timestamp": datetime.now().isoformat()},
+                }
+        except Exception:
+            pass
+        # Fallback: if portfolio dict is present, adapt minimal fields
+        if formatted_data is None and isinstance(resp_data.get("portfolio"), dict):
+            p = resp_data.get("portfolio")
+            summary = p.get("portfolio_summary", {})
+            formatted_data = {
+                "total_value": summary.get("total_value", 0),
+                "total_stake": summary.get("total_staked", 0),
+                "available_balance": summary.get("available_balance", 0),
+                "positions": p.get("positions", []),
+                "performance": p.get("performance", {}),
+                "risk_metrics": p.get("risk_metrics", {}),
+                "_metadata": {"data_source": "live_stake_agent", "timestamp": datetime.now().isoformat()},
+            }
+        # Last resort: try legacy formatter with raw result shape
+        if formatted_data is None:
+            formatted_data = format_live_portfolio_for_dashboard(resp_data)
         
         server_logger.info("Successfully retrieved live portfolio status")
         
@@ -2339,10 +4073,12 @@ def get_portfolio_snapshot_by_filename(filename: str):
         portfolio_data = load_portfolio_snapshot(filename)
         
         if not portfolio_data:
+            empty_formatted = format_portfolio_for_dashboard({})
             return jsonify({
-                "success": False,
-                "error": f"Portfolio snapshot '{filename}' not found"
-            }), 404
+                "success": True,
+                "data": empty_formatted,
+                "snapshot_info": None
+            })
         
         # Format for dashboard
         formatted_data = format_portfolio_for_dashboard(portfolio_data)
@@ -2421,6 +4157,289 @@ def compare_portfolio_snapshots():
     except Exception as e:
         server_logger.error(f"Error comparing portfolio snapshots: {e}")
         return jsonify({"error": str(e)}), 500
+
+# ------------------------
+# Portfolio DB-backed Endpoints
+# ------------------------
+
+@app.route('/api/portfolio/positions/active', methods=['GET'])
+def api_portfolio_active_positions():
+    """Return active positions from the shared DB as a dashboard-friendly payload.
+
+    Optional query params:
+      - wallet_name: filter by wallet
+    """
+    try:
+        from tools.tools_portfolio_db import get_active_positions
+        wallet_name = request.args.get('wallet_name')
+        res = get_active_positions(wallet_name)
+        rows = res.get('rows', []) if isinstance(res, dict) else []
+        # Aggregate to dashboard format
+        total_stake = sum(float(r.get('tao_value') or 0.0) for r in rows)
+        positions = []
+        for r in rows:
+            positions.append({
+                'subnet_id': r.get('netuid'),
+                'stake_amount': r.get('tao_value', 0.0),
+                'percentage': r.get('percentage', 0.0),
+                'alpha_amount': r.get('alpha_amount', 0.0),
+                'hotkey': (r.get('hotkey') or '')[:8] + '...' if r.get('hotkey') else '',
+                'performance_24h': 'N/A',
+                'risk_score': 0.0,
+            })
+        payload = {
+            'success': True,
+            'data': {
+                'total_value': total_stake,
+                'total_stake': total_stake,
+                'available_balance': 0.0,
+                'positions': positions,
+                'performance': {},
+                'risk_metrics': {},
+                '_metadata': {
+                    'data_source': 'db_active_positions',
+                    'timestamp': datetime.now().isoformat(),
+                    'wallet_name': wallet_name,
+                }
+            }
+        }
+        return jsonify(payload)
+    except Exception as e:
+        server_logger.error(f"api_portfolio_active_positions failed: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+# ------------------------
+# Rebalance Endpoints
+# ------------------------
+
+@app.route('/api/rebalance/status', methods=['GET'])
+def api_rebalance_status():
+    try:
+        from agents.rebalance_agent import rebalance_status
+        from tools.tools_database import list_rebalance_targets, get_alert_settings
+        payload = rebalance_status.invoke({}) if hasattr(rebalance_status, 'invoke') else rebalance_status()
+
+        # Attach active snapshot and targets map for convenience
+        try:
+            aset = get_alert_settings.invoke({"keys": ["profit_targets_snapshot_id"]}) if hasattr(get_alert_settings, 'invoke') else get_alert_settings(keys=["profit_targets_snapshot_id"])
+            active_sid = (aset.get('settings') or {}).get('profit_targets_snapshot_id') if isinstance(aset, dict) else None
+            wallet = os.getenv('COLDKEY_WALLET_NAME', 'STSCryptoVid')
+            lt_payload = {"wallet_name": wallet}
+            if active_sid:
+                lt_payload["snapshot_id"] = active_sid
+            t = list_rebalance_targets.invoke(lt_payload) if hasattr(list_rebalance_targets, 'invoke') else list_rebalance_targets(**lt_payload)
+            targets_map = {}
+            if isinstance(t, dict):
+                for row in (t.get('targets') or []):
+                    try:
+                        targets_map[str(int(row.get('netuid')))] = float(row.get('target_pct'))
+                    except Exception:
+                        continue
+            payload = dict(payload or {})
+            payload['active_snapshot_id'] = active_sid
+            payload['targets'] = targets_map
+        except Exception:
+            pass
+
+        return jsonify(payload), 200 if payload.get('success', True) else 500
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/rebalance/run-now', methods=['POST'])
+def api_rebalance_run_now():
+    try:
+        data = request.get_json(silent=True) or {}
+        snapshot_id = data.get('snapshot_id')
+        dry_run = bool(data.get('dry_run', True))
+        from agents.rebalance_agent import rebalance_now
+        payload = {"dry_run": dry_run}
+        if snapshot_id is not None:
+            payload["snapshot_id"] = snapshot_id
+        res = rebalance_now.invoke(payload) if hasattr(rebalance_now, 'invoke') else rebalance_now(**payload)
+        return jsonify(res), 200 if res.get('success', True) else 500
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/rebalance/rules', methods=['GET', 'POST'])
+def api_rebalance_rules():
+    try:
+        from tools.tools_database import list_rebalance_rules, upsert_rebalance_rule
+        if request.method == 'GET':
+            res = list_rebalance_rules.invoke({}) if hasattr(list_rebalance_rules, 'invoke') else list_rebalance_rules()
+            return jsonify(res), 200 if res.get('success', True) else 500
+        data = request.get_json(silent=True) or {}
+        payload = {
+            "wallet_name": data.get('wallet_name') or os.getenv('COLDKEY_WALLET_NAME', 'STSCryptoVid'),
+            "drift_threshold_pct": float(data.get('drift_threshold_pct', 5.0)),
+            "min_trade_tao": float(data.get('min_trade_tao', 0.05)),
+            "execute_auto": bool(data.get('execute_auto', False)),
+            "dry_run": bool(data.get('dry_run', True)),
+            "snapshot_id": data.get('snapshot_id') or '',
+        }
+        # Ensure schema exists
+        try:
+            from tools.tools_database import init_trading_schema as _init
+            _ = _init.invoke({}) if hasattr(_init, 'invoke') else _init()
+        except Exception:
+            pass
+        res = upsert_rebalance_rule.invoke(payload) if hasattr(upsert_rebalance_rule, 'invoke') else upsert_rebalance_rule(**payload)
+        return jsonify(res), 200 if res.get('success', True) else 500
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/rebalance/targets', methods=['GET', 'POST'])
+def api_rebalance_targets():
+    try:
+        from tools.tools_database import list_rebalance_targets, upsert_rebalance_target
+        if request.method == 'GET':
+            wallet = request.args.get('wallet_name') or os.getenv('COLDKEY_WALLET_NAME', 'STSCryptoVid')
+            snapshot_id = request.args.get('snapshot_id')
+            payload = {"wallet_name": wallet}
+            if snapshot_id is not None:
+                payload["snapshot_id"] = snapshot_id
+            res = list_rebalance_targets.invoke(payload) if hasattr(list_rebalance_targets, 'invoke') else list_rebalance_targets(**payload)
+            return jsonify(res), 200 if res.get('success', True) else 500
+        # POST: upsert one or many
+        data = request.get_json(silent=True) or {}
+        wallet = data.get('wallet_name') or os.getenv('COLDKEY_WALLET_NAME', 'STSCryptoVid')
+        snapshot_id = data.get('snapshot_id')
+        items = data.get('targets') or []
+        results = []
+        for it in items:
+            try:
+                payload = {
+                    "wallet_name": wallet,
+                    "netuid": int(it.get('netuid')),
+                    "target_pct": float(it.get('target_pct')),
+                    "snapshot_id": snapshot_id,
+                }
+                res = upsert_rebalance_target.invoke(payload) if hasattr(upsert_rebalance_target, 'invoke') else upsert_rebalance_target(**payload)
+                results.append(res)
+            except Exception as e:
+                results.append({"success": False, "error": str(e)})
+        ok = all(r.get('success', False) for r in results) if results else False
+        return jsonify({"success": ok, "results": results}), 200 if ok else 207
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/rebalance/active-snapshot', methods=['GET', 'POST'])
+def api_rebalance_active_snapshot():
+    """Get or set the active snapshot id used by agents when resolving targets.
+
+    GET → { success, snapshot_id }
+    POST body: { snapshot_id }
+    """
+    try:
+        from tools.tools_database import get_alert_settings, set_alert_setting
+        if request.method == 'GET':
+            res = get_alert_settings.invoke({"keys": ["profit_targets_snapshot_id"]}) if hasattr(get_alert_settings, 'invoke') else get_alert_settings(keys=["profit_targets_snapshot_id"])
+            sid = (res.get('settings') or {}).get('profit_targets_snapshot_id') if isinstance(res, dict) else None
+            return jsonify({"success": True, "snapshot_id": sid or ""})
+        data = request.get_json(silent=True) or {}
+        snapshot_id = str(data.get('snapshot_id') or '')
+        # ensure schema exists before writing
+        try:
+            from tools.tools_database import init_trading_schema as _init
+            _ = _init.invoke({}) if hasattr(_init, 'invoke') else _init()
+        except Exception:
+            pass
+        res = set_alert_setting.invoke({"key": "profit_targets_snapshot_id", "value": snapshot_id}) if hasattr(set_alert_setting, 'invoke') else set_alert_setting(key="profit_targets_snapshot_id", value=snapshot_id)
+        return jsonify(res), 200 if res.get('success', True) else 500
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+    except Exception as e:
+        server_logger.error(f"Error reading active positions: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/portfolio/trades/recent', methods=['GET'])
+def api_portfolio_recent_trades():
+    """Return recent trades from the shared DB.
+
+    Query params:
+      - wallet_name: filter by wallet
+      - limit: max rows (default 50)
+    """
+    try:
+        from tools.tools_portfolio_db import get_recent_trades
+        wallet_name = request.args.get('wallet_name')
+        try:
+            limit = int(request.args.get('limit') or '50')
+        except Exception:
+            limit = 50
+        res = get_recent_trades(wallet_name, limit)
+        return jsonify({'success': True, 'trades': res.get('rows', [])})
+    except Exception as e:
+        server_logger.error(f"Error reading recent trades: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/portfolio/positions/refresh', methods=['GET'])
+def api_portfolio_refresh_active_positions():
+    """Force-refresh active positions by calling btcli stake list and returning
+    a dashboard-ready payload from the DB.
+
+    Optional query params:
+      - wallet_name: override wallet
+    """
+    try:
+        wallet_name = request.args.get('wallet_name')
+        if not wallet_name:
+            try:
+                from config.config import get_default_wallet_name
+                wallet_name = get_default_wallet_name()
+            except Exception:
+                wallet_name = None
+
+        # Call btcli stake list to populate DB (best-effort)
+        try:
+            from tools.tools_btcli import btcli_stake_list
+            if hasattr(btcli_stake_list, 'invoke'):
+                _ = btcli_stake_list.invoke({"wallet_name": wallet_name})
+            else:
+                _ = btcli_stake_list(wallet_name=wallet_name)
+        except Exception as e:
+            server_logger.warning(f"btcli_stake_list failed during refresh: {e}")
+
+        # Return current DB snapshot
+        from tools.tools_portfolio_db import get_active_positions
+        res = get_active_positions(wallet_name)
+        rows = res.get('rows', []) if isinstance(res, dict) else []
+        total_stake = sum(float(r.get('tao_value') or 0.0) for r in rows)
+        positions = []
+        for r in rows:
+            positions.append({
+                'subnet_id': r.get('netuid'),
+                'stake_amount': r.get('tao_value', 0.0),
+                'percentage': r.get('percentage', 0.0),
+                'alpha_amount': r.get('alpha_amount', 0.0),
+                'hotkey': (r.get('hotkey') or '')[:8] + '...' if r.get('hotkey') else '',
+                'performance_24h': 'N/A',
+                'risk_score': 0.0,
+            })
+        return jsonify({
+            'success': True,
+            'data': {
+                'total_value': total_stake,
+                'total_stake': total_stake,
+                'available_balance': 0.0,
+                'positions': positions,
+                'performance': {},
+                'risk_metrics': {},
+                '_metadata': {
+                    'data_source': 'btcli_refresh+db',
+                    'timestamp': datetime.now().isoformat(),
+                    'wallet_name': wallet_name,
+                }
+            }
+        })
+    except Exception as e:
+        server_logger.error(f"Error refreshing active positions: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/data/folder-contents')
 def get_data_folder_contents():
@@ -2691,6 +4710,16 @@ def chat_with_orchestrator():
             else:
                 response = "I processed your request successfully. The orchestrator has coordinated the necessary agents to handle your query."
             
+            # Curated suggested commands for the UI (optional)
+            suggested_commands = [
+                "stake list",
+                "portfolio status",
+                "workflow: stake_by_timeframe_returns",
+                "workflow: complete_portfolio_analysis",
+                "open returns",
+                "run anomaly detection now",
+            ]
+
             # Log successful interaction
             duration = time.time() - start_time
             log_agent_interaction(user_message, response, [])
@@ -2742,6 +4771,8 @@ def chat_with_orchestrator():
                 "session_id": session_id,
                 "orchestrator_result": result.get("agent_results", {}) if isinstance(result, dict) else {},
                 "workflow_id": workflow_id,
+                "commands": suggested_commands,
+                "available_commands": suggested_commands,
                 "processing_time": duration,
                 "timestamp": datetime.now().isoformat()
             })
@@ -2762,11 +4793,17 @@ def chat_with_orchestrator():
             
             orchestrator_logger.error(f"Failed to process user message: {orchestrator_error}")
             
+            # Provide suggestions even on error
             return jsonify({
                 "success": False,
                 "response": error_msg,
                 "error": str(orchestrator_error),
                 "session_id": session_id,
+                "commands": [
+                    "stake list",
+                    "portfolio status",
+                    "run anomaly detection now"
+                ],
                 "timestamp": datetime.now().isoformat()
             })
         
@@ -2886,43 +4923,7 @@ def start_workflow_streaming(workflow_id: str):
         workflow_streams[workflow_id] = stream_thread
         stream_thread.start()
 
-# WebSocket Events
-@socketio.on('connect')
-def handle_connect():
-    """Handle WebSocket connection"""
-    try:
-        server_logger.info(f"Client connected: {request.sid}")
-        
-        # Send initial connection confirmation
-        emit('connection_status', {
-            "status": "connected",
-            "timestamp": datetime.now().isoformat()
-        })
-    except Exception as e:
-        server_logger.error(f"Error in WebSocket connect handler: {e}")
-
-@socketio.on('disconnect')
-def handle_disconnect():
-    """Handle WebSocket disconnection"""
-    try:
-        server_logger.info(f"Client disconnected: {request.sid}")
-    except Exception as e:
-        server_logger.error(f"Error in WebSocket disconnect handler: {e}")
-
-@socketio.on('stream_workflow_progress')
-def handle_stream_request(data):
-    """Handle workflow progress streaming request"""
-    workflow_id = data.get('workflow_id')
-    if workflow_id and workflow_id in active_workflows:
-        join_room(f"workflow_{workflow_id}")
-        start_workflow_streaming(workflow_id)
-
-@socketio.on('stop_stream_workflow_progress')
-def handle_stop_stream_request(data):
-    """Handle stop streaming request"""
-    workflow_id = data.get('workflow_id')
-    if workflow_id:
-        leave_room(f"workflow_{workflow_id}")
+## WebSocket handlers moved to server/sockets/events.py
 
 # Error handlers
 @app.errorhandler(404)
@@ -2950,7 +4951,7 @@ if __name__ == '__main__':
     # Set startup time
     app.start_time = time.time()
     
-    # Logging is configured via logs/logger.py
+    # Logging is configured via config/logging_config.py
     server_logger.info("Enhanced server starting up...")
     # Force-disable Flask debug to avoid /dev/shm permission issues in constrained envs
     # Normalize environment to avoid werkzeug debug/reloader edge cases
@@ -2976,13 +4977,239 @@ if __name__ == '__main__':
     
     print(startup_msg)
     server_logger.info("Enhanced Bittensor server starting")
+    # Log active risk profile for staking at startup
+    try:
+        from tools import tools_stake_enhanced as _tse
+        rc = _tse.get_risk_config.invoke({}) if hasattr(_tse.get_risk_config, 'invoke') else _tse.get_risk_config()
+        active_profile = (rc or {}).get("active_profile", "unknown")
+        server_logger.info(f"Active risk profile: {active_profile}")
+    except Exception as _e:
+        server_logger.warning(f"Could not determine active risk profile at startup: {_e}")
+    # Warn when Taostats auth is not configured to avoid 401 spam
+    try:
+        from config.config import is_taostats_auth_configured
+        if not is_taostats_auth_configured():
+            server_logger.warning(
+                "Taostats API auth not configured (set TAOSTATS_API_KEY or TAOSTATS_AUTH in .env). "
+                "Live data endpoints may return 401 until configured."
+            )
+    except Exception as _e:
+        server_logger.warning(f"Could not check Taostats auth configuration: {_e}")
     orchestrator_logger.info(f"Orchestrator integration status: {orchestrator_ready}")
-    # Start background services (OHLC minute snapshots)
-    start_background_services()
+    # Start background services (delegated through bootstrap for hub wiring)
+    try:
+        from server.bootstrap.services import start_background_services_bootstrap
+        start_background_services_bootstrap()
+    except Exception:
+        # Fallback to legacy starter
+        start_background_services()
 
+    # Start heartbeat watchdog to track background service liveness
+    try:
+        from services.heartbeat import register_service as _hb_register, update_heartbeat as _hb_update
+        def start_heartbeat_watchdog():
+            # Initial registration for known services
+            try:
+                if 'ohlc_service' in globals() and ohlc_service is not None:
+                    st = ohlc_service.status()
+                    _hb_register('ohlc_minute', True, st.get('interval_seconds'))
+                    _hb_update('ohlc_minute')
+                if 'minute_spike_service' in globals() and minute_spike_service is not None:
+                    st = minute_spike_service.status()
+                    _hb_register('minute_spike', True, st.get('interval_seconds'))
+                    _hb_update('minute_spike')
+                if 'price_alert_service' in globals() and price_alert_service is not None:
+                    st = price_alert_service.status()
+                    _hb_register('price_alert', True, st.get('interval_seconds'))
+                    _hb_update('price_alert')
+                if 'all_subnet_alert_service' in globals() and all_subnet_alert_service is not None:
+                    st = all_subnet_alert_service.status()
+                    _hb_register('all_subnet_alert', True, st.get('interval_seconds'))
+                    _hb_update('all_subnet_alert')
+                if 'five_minute_alert_service' in globals() and five_minute_alert_service is not None:
+                    st = five_minute_alert_service.status()
+                    _hb_register('five_minute_alert', True, st.get('interval_seconds'))
+                    _hb_update('five_minute_alert')
+                if 'portfolio_risk_service' in globals() and portfolio_risk_service is not None:
+                    st = portfolio_risk_service.status()
+                    _hb_register('portfolio_risk', True, st.get('interval_seconds'))
+                    _hb_update('portfolio_risk')
+                if 'rebalance_alert_service' in globals() and rebalance_alert_service is not None:
+                    st = rebalance_alert_service.status()
+                    _hb_register('rebalance_alert', True, st.get('interval_seconds'))
+                    _hb_update('rebalance_alert')
+                if 'anomaly_service' in globals() and anomaly_service is not None:
+                    st = anomaly_service.status()
+                    _hb_register('anomaly_detector', True, st.get('interval_seconds'))
+                    _hb_update('anomaly_detector')
+                if 'alerts_router_service' in globals() and alerts_router_service is not None:
+                    _hb_register('alerts_router', True, None)
+                    _hb_update('alerts_router')
+                if 'discord_service' in globals() and discord_service is not None:
+                    _hb_register('discord_bot', True, None)
+                    _hb_update('discord_bot')
+                if 'subnet_registry_thread' in globals() and subnet_registry_thread is not None:
+                    _hb_register('subnet_registry', True, int(os.getenv('SUBNET_REGISTRY_REFRESH_SECONDS', '3600').split()[0]))
+                    _hb_update('subnet_registry')
+            except Exception:
+                pass
+            # Watchdog loop
+            def _loop():
+                from services.heartbeat import update_heartbeat as _upd, set_interval as _set
+                while True:
+                    try:
+                        if 'ohlc_service' in globals() and ohlc_service is not None and ohlc_service.status().get('running'):
+                            _upd('ohlc_minute'); _set('ohlc_minute', ohlc_service.status().get('interval_seconds'))
+                        if 'minute_spike_service' in globals() and minute_spike_service is not None and minute_spike_service.status().get('running'):
+                            _upd('minute_spike'); _set('minute_spike', minute_spike_service.status().get('interval_seconds'))
+                        if 'price_alert_service' in globals() and price_alert_service is not None and price_alert_service.status().get('running'):
+                            _upd('price_alert'); _set('price_alert', price_alert_service.status().get('interval_seconds'))
+                        if 'all_subnet_alert_service' in globals() and all_subnet_alert_service is not None and all_subnet_alert_service.status().get('running'):
+                            _upd('all_subnet_alert'); _set('all_subnet_alert', all_subnet_alert_service.status().get('interval_seconds'))
+                        if 'five_minute_alert_service' in globals() and five_minute_alert_service is not None and five_minute_alert_service.status().get('running'):
+                            _upd('five_minute_alert'); _set('five_minute_alert', five_minute_alert_service.status().get('interval_seconds'))
+                        if 'portfolio_risk_service' in globals() and portfolio_risk_service is not None and portfolio_risk_service.status().get('running'):
+                            _upd('portfolio_risk'); _set('portfolio_risk', portfolio_risk_service.status().get('interval_seconds'))
+                        if 'rebalance_alert_service' in globals() and rebalance_alert_service is not None and rebalance_alert_service.status().get('running'):
+                            _upd('rebalance_alert'); _set('rebalance_alert', rebalance_alert_service.status().get('interval_seconds'))
+                        if 'anomaly_service' in globals() and anomaly_service is not None and anomaly_service.status().get('running'):
+                            _upd('anomaly_detector'); _set('anomaly_detector', anomaly_service.status().get('interval_seconds'))
+                        if 'alerts_router_service' in globals() and alerts_router_service is not None:
+                            _upd('alerts_router')
+                        if 'subnet_registry_thread' in globals() and subnet_registry_thread is not None and subnet_registry_thread.is_alive():
+                            _upd('subnet_registry')
+                        if 'discord_service' in globals() and discord_service is not None:
+                            _upd('discord_bot')
+                    except Exception:
+                        pass
+                    time.sleep(10.0)
+            threading.Thread(target=_loop, name='HeartbeatWatchdog', daemon=True).start()
+
+        # Fire it up
+        start_heartbeat_watchdog()
+    except Exception:
+        pass
+
+    # Trading Advisor API Endpoints
+# ------------------------
+
+@app.route('/api/trading-advisor', methods=['POST'])
+def api_trading_advisor():
+    """Get AI-powered trading advice"""
+    try:
+        data = request.get_json() or {}
+        query = data.get('query', 'What should I trade today?')
+        mode = data.get('mode', 'manual')
+        
+        result = get_trading_advice.invoke({'query': query, 'mode': mode})
+        
+        return jsonify(result)
+    except Exception as e:
+        server_logger.error(f"Error in trading advisor API: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/trading-advisor/quick-assessment', methods=['GET'])
+def api_quick_market_assessment():
+    """Get quick market assessment"""
+    try:
+        result = get_quick_market_assessment.invoke({})
+        return jsonify(result)
+    except Exception as e:
+        server_logger.error(f"Error in quick assessment API: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/trading-advisor/portfolio-analysis', methods=['GET'])
+def api_portfolio_analysis():
+    """Analyze portfolio and get recommendations"""
+    try:
+        result = analyze_portfolio_recommendations.invoke({})
+        return jsonify(result)
+    except Exception as e:
+        server_logger.error(f"Error in portfolio analysis API: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/trading-advisor/subnet-opportunities', methods=['POST'])
+def api_subnet_opportunities():
+    """Assess subnet trading opportunities"""
+    try:
+        data = request.get_json() or {}
+        subnet_ids = data.get('subnet_ids', '')
+        
+        result = assess_subnet_opportunities.invoke({'subnet_ids': subnet_ids})
+        return jsonify(result)
+    except Exception as e:
+        server_logger.error(f"Error in subnet opportunities API: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/trading-advisor/risk-adjusted', methods=['POST'])
+def api_risk_adjusted_advice():
+    """Get risk-adjusted trading advice"""
+    try:
+        data = request.get_json() or {}
+        risk_tolerance = data.get('risk_tolerance', 'medium')
+        
+        result = get_risk_adjusted_advice.invoke({'risk_tolerance': risk_tolerance})
+        return jsonify(result)
+    except Exception as e:
+        server_logger.error(f"Error in risk-adjusted advice API: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/trading-advisor/automated-plan', methods=['POST'])
+def api_automated_trading_plan():
+    """Create automated trading plan"""
+    try:
+        data = request.get_json() or {}
+        investment_amount = float(data.get('investment_amount', 0.0))
+        
+        result = create_automated_trading_plan.invoke({'investment_amount': investment_amount})
+        return jsonify(result)
+    except Exception as e:
+        server_logger.error(f"Error in automated plan API: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/trading-advisor/history', methods=['GET'])
+def api_trading_advice_history():
+    """Get trading advice history"""
+    try:
+        limit = int(request.args.get('limit', 10))
+        result = load_trading_advice_history.invoke({'limit': limit})
+        return jsonify(result)
+    except Exception as e:
+        server_logger.error(f"Error in advice history API: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/trading-advisor/save', methods=['POST'])
+def api_save_trading_advice():
+    """Save trading advice"""
+    try:
+        data = request.get_json() or {}
+        advice_data = data.get('advice_data', {})
+        filename = data.get('filename', '')
+        
+        result = save_trading_advice.invoke({'advice_data': advice_data, 'filename': filename})
+        return jsonify(result)
+    except Exception as e:
+        server_logger.error(f"Error saving trading advice: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+if __name__ == '__main__':
+    # Display final startup summary before running server
+    try:
+        from config.startup_config_display import get_critical_timeouts
+        timeouts = get_critical_timeouts()
+        server_logger.info("🚀 SERVER STARTING - Critical Timeouts Summary:")
+        server_logger.info(f"   Discord Chat Timeout: {timeouts['discord_chat_timeout']}s")
+        server_logger.info(f"   Orchestrator Timeout: {timeouts['orchestrator_timeout']}s")
+        server_logger.info(f"   Rate Limit: {timeouts['rate_limit_seconds']}s")
+        server_logger.info("📝 To adjust timeouts, edit config/services/services_config.yaml or set environment variables")
+        server_logger.info("=" * 80)
+    except Exception as e:
+        server_logger.warning(f"Could not display timeout summary: {e}")
+    
     # Run the server (avoid debug in restricted environments)
     debug_enabled = False
     host = os.getenv('FLASK_HOST', '127.0.0.1')
+    server_logger.info(f"🌐 Starting Flask server on {host}:5001")
     socketio.run(
         app,
         host=host,

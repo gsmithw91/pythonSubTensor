@@ -30,32 +30,77 @@ except ImportError:
     def _lc_tool(func):
         return func
 
-from logs.logger import log_tool_call, data_loader_logger, analysis_logger, log_analysis_operation, log_statistical_test, log_visualization_creation, log_data_preprocessing
+from logs.logger import log_tool_call, log_analysis_operation, log_statistical_test, log_visualization_creation, log_data_preprocessing
+from config.logging_config import get_logger
+data_loader_logger = get_logger("data_loader", extra={"service":"data"})
+analysis_logger = get_logger("analysis", extra={"service":"analysis"})
 from tools.response_formatter import ResponseFormatter
 from scipy import stats
 import json
 
 def log_tool_wrapper(tool_name: str):
-    """Decorator to log tool calls with error handling."""
-    def decorator(func):
-        @wraps(func)
-        def wrapper(*args, **kwargs):
-            try:
-                result = func(*args, **kwargs)
-                log_tool_call(tool_name, kwargs, result, success=True)
-                return result
-            except Exception as e:
-                log_tool_call(tool_name, kwargs, None, success=False, error=str(e))
-                raise
-        return wrapper
-    return decorator
+    """Decorator to log tool calls with error handling.
 
+Documentation: tools_analysis.md
+"""
+# Function Documentation Guidelines:
+# - Comprehensive parameter descriptions with types and defaults
+# - Return value specifications with data structure details
+# - Usage examples for common analysis scenarios
+# - Error handling for missing data and invalid inputs
+# - Performance considerations for large datasets
+# - Visualization output specifications
+# - Statistical test assumptions and limitations
+
+"""
+Analysis Tools - Comprehensive data analysis toolkit providing statistical analysis, visualization, correlation analysis, time series analysis, and financial metrics for Bittensor subnet data. Serves as the primary analytical engine for the analysis_agent and supports multi-agent workflows.
+
+Core Functions:
+- load_csv_data
+- describe_dataset
+- correlation_analysis
+- time_series_analysis
+- comparative_analysis
+- outlier_detection
+- advanced_statistical_analysis
+- financial_performance_analysis
+- data_preprocessing
+- multi_dataset_comparison
+- generate_investment_recommendations
+- performance_ranking
+- create_comprehensive_charts
+- export_analysis_results
+- discover_available_files
+- smart_file_selector
+
+LangChain Tools:
+- load_csv_data()
+- describe_dataset()
+- correlation_analysis()
+- time_series_analysis()
+- comparative_analysis()
+- outlier_detection()
+- advanced_statistical_analysis()
+- financial_performance_analysis()
+- data_preprocessing()
+- multi_dataset_comparison()
+- generate_investment_recommendations()
+- performance_ranking()
+- create_comprehensive_charts()
+- export_analysis_results()
+- discover_available_files()
+- smart_file_selector()
+
+Type: Core
+Status: Production
+Priority: High
+Used by: analysis_agent, strategy_agent, decision_agent, orchestrator_agent
+"""
 
 @_lc_tool
-@log_tool_wrapper("load_csv_data")
 def load_csv_data(
     file_path: str,
-    date_columns: List[str] = ["timestamp", "date", "created_at"],
+    date_columns: List[str] = [],
     index_column: Optional[str] = None,
     date_range_filter: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
@@ -619,45 +664,18 @@ Dataset: {Path(file_path).name}
 
 ## Chart Summary
 """
-            
-            for chart in created_charts:
-                summary_content += f"\n### {chart['type'].title()} Chart\n"
-                summary_content += f"- File: {Path(chart['path']).name}\n"
-                summary_content += f"- Columns: {', '.join(chart['columns'])}\n"
-            
-            # Add basic statistics
-            summary_content += "\n## Statistical Summary\n"
-            for col in columns:
-                if col in df.columns and df[col].dtype in ['int64', 'float64']:
-                    col_stats = df[col].describe()
-                    summary_content += f"\n### {col}\n"
-                    summary_content += f"- Mean: {col_stats['mean']:.2f}\n"
-                    summary_content += f"- Std: {col_stats['std']:.2f}\n"
-                    summary_content += f"- Min: {col_stats['min']:.2f}\n"
-                    summary_content += f"- Max: {col_stats['max']:.2f}\n"
-            
-            summary_path = output_path / f"chart_analysis_summary_{Path(file_path).stem}_{timestamp}.md"
-            with open(summary_path, 'w') as f:
+            for ch in created_charts:
+                summary_content += f"- {ch['type']}: {', '.join(ch.get('columns', []))} -> {ch['path']}\n"
+            summary_path = output_path / f"summary_{Path(file_path).stem}_{timestamp}.md"
+            with open(summary_path, 'w', encoding='utf-8') as f:
                 f.write(summary_content)
-        
-        duration = time.time() - start_time
-        log_analysis_operation(
-            operation="create_comprehensive_charts",
-            file_path=file_path,
-            rows_processed=len(df),
-            duration=duration,
-            parameters={"chart_types": chart_types, "columns": columns},
-            results_summary={"charts_created": len(created_charts), "summary_saved": save_summary},
-            success=True
-        )
-        
+
+        # Final payload
         payload = {
             "success": True,
-            "charts_created": created_charts,
-            "summary_path": str(summary_path) if summary_path else None,
-            "columns_analyzed": columns,
-            "file_path": file_path,
-            "message": f"Successfully created {len(created_charts)} chart types for {len(columns)} columns"
+            "charts": created_charts,
+            "summary_file": str(summary_path) if summary_path else None,
+            "message": f"Created {len(created_charts)} chart artifacts"
         }
         try:
             payload["frontend"] = ResponseFormatter.frontend_payload(
@@ -668,138 +686,13 @@ Dataset: {Path(file_path).name}
         except Exception:
             pass
         return payload
-        
-    except Exception as e:
-        duration = time.time() - start_time
-        log_analysis_operation(
-            operation="create_comprehensive_charts",
-            file_path=file_path,
-            rows_processed=0,
-            duration=duration,
-            success=False,
-            error=str(e)
-        )
-        return {
-            "success": False,
-            "error": str(e),
-            "file_path": file_path,
-            "message": f"Failed to create charts: {str(e)}"
-        }
-
-
-@_lc_tool
-@log_tool_wrapper("time_series_analysis")
-def time_series_analysis(
-    file_path: str,
-    value_column: str,
-    resample_freq: Optional[str] = None,
-    calculate_returns: bool = True,
-    save_plots: bool = True,
-    output_dir: str = "data/analysis",
-) -> Dict[str, Any]:
-    """Analyze time series data with trends, seasonality, and returns. Args: file_path, value_column, resample_freq, calculate_returns, save_plots, output_dir."""
-    try:
-        df = pd.read_csv(file_path, index_col=0, parse_dates=True)
-        
-        if value_column not in df.columns:
-            return {
-                "success": False,
-                "error": f"Column '{value_column}' not found in dataset",
-                "available_columns": list(df.columns),
-                "message": f"Specified column '{value_column}' does not exist"
-            }
-        
-        # Resample if requested
-        if resample_freq:
-            df_resampled = df[value_column].resample(resample_freq).mean()
-        else:
-            df_resampled = df[value_column]
-        
-        # Basic time series statistics
-        ts_stats = {
-            "start_date": str(df_resampled.index.min()),
-            "end_date": str(df_resampled.index.max()),
-            "total_periods": len(df_resampled),
-            "mean": float(df_resampled.mean()),
-            "std": float(df_resampled.std()),
-            "min": float(df_resampled.min()),
-            "max": float(df_resampled.max()),
-            "trend": "increasing" if df_resampled.iloc[-1] > df_resampled.iloc[0] else "decreasing"
-        }
-        
-        # Calculate returns if requested
-        returns_stats = {}
-        if calculate_returns:
-            returns = df_resampled.pct_change().dropna()
-            returns_stats = {
-                "mean_return": float(returns.mean()),
-                "return_volatility": float(returns.std()),
-                "max_return": float(returns.max()),
-                "min_return": float(returns.min()),
-                "positive_return_days": int((returns > 0).sum()),
-                "negative_return_days": int((returns < 0).sum())
-            }
-        
-        # Save plots if requested
-        plots_saved = []
-        if save_plots:
-            output_path = Path(output_dir)
-            output_path.mkdir(parents=True, exist_ok=True)
-            
-            # Time series plot
-            fig, axes = plt.subplots(2, 1, figsize=(15, 10))
-            
-            # Price/value plot
-            axes[0].plot(df_resampled.index, df_resampled.values)
-            axes[0].set_title(f'{value_column} Over Time')
-            axes[0].set_ylabel(value_column)
-            axes[0].grid(True)
-            
-            # Returns plot (if calculated)
-            if calculate_returns:
-                returns = df_resampled.pct_change().dropna()
-                axes[1].plot(returns.index, returns.values, alpha=0.7)
-                axes[1].set_title(f'{value_column} Returns')
-                axes[1].set_ylabel('Returns')
-                axes[1].grid(True)
-            else:
-                axes[1].hist(df_resampled.values, bins=50, alpha=0.7)
-                axes[1].set_title(f'{value_column} Distribution')
-                axes[1].set_xlabel(value_column)
-            
-            plt.tight_layout()
-            plot_path = output_path / f"timeseries_{value_column}_{Path(file_path).stem}.png"
-            plt.savefig(plot_path, dpi=300, bbox_inches='tight')
-            plt.close()
-            plots_saved.append(str(plot_path))
-        
-        payload = {
-            "success": True,
-            "time_series_stats": ts_stats,
-            "returns_stats": returns_stats,
-            "value_column": value_column,
-            "resample_frequency": resample_freq,
-            "plots_saved": plots_saved,
-            "message": f"Analyzed time series for {value_column} with {len(df_resampled)} data points"
-        }
-        try:
-            payload["frontend"] = ResponseFormatter.frontend_payload(
-                output_type="analysis_timeseries",
-                data={"stats": ts_stats, "returns": returns_stats, "plots": plots_saved},
-                message=payload["message"]
-            )
-        except Exception:
-            pass
-        return payload
     except Exception as e:
         return {
             "success": False,
             "error": str(e),
             "file_path": file_path,
-            "value_column": value_column,
-            "message": f"Failed time series analysis: {str(e)}"
+            "message": f"Failed to create comprehensive charts: {str(e)}"
         }
-
 
 @_lc_tool
 @log_tool_wrapper("comparative_analysis")

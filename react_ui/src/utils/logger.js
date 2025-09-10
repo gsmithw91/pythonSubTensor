@@ -3,13 +3,66 @@
  * Provides structured logging for React components and services
  */
 
+// Simple level map
+const LOG_LEVELS = { debug: 10, info: 20, warn: 30, error: 40 };
+
+// Global logger config (component-scoped)
+const globalConfig = {
+  enabled: false,
+  level: 'info',
+  components: new Set(), // if empty and enabled=false -> no logs by default
+};
+
+function parseBool(val) {
+  if (typeof val === 'boolean') return val;
+  if (typeof val !== 'string') return false;
+  return ['1', 'true', 'yes', 'on'].includes(val.toLowerCase());
+}
+
+function loadConfigFromStorage() {
+  try {
+    const enabled = parseBool(localStorage.getItem('LOG_ENABLED'));
+    const level = (localStorage.getItem('LOG_LEVEL') || 'info').toLowerCase();
+    const comps = (localStorage.getItem('LOG_COMPONENTS') || '')
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean);
+    setLoggerConfig({ enabled, level, components: comps });
+  } catch (_) {
+    // ignore storage issues (SSR/tests)
+  }
+}
+
+export function setLoggerConfig({ enabled, level, components }) {
+  if (typeof enabled === 'boolean') globalConfig.enabled = enabled;
+  if (level && LOG_LEVELS[level] !== undefined) globalConfig.level = level;
+  if (Array.isArray(components)) globalConfig.components = new Set(components);
+}
+
+export function getLoggerConfig() {
+  return { enabled: globalConfig.enabled, level: globalConfig.level, components: [...globalConfig.components] };
+}
+
+function shouldLog(context, level) {
+  if (!globalConfig.enabled) return false;
+  const lvl = LOG_LEVELS[level.toLowerCase()] ?? LOG_LEVELS.info;
+  if (lvl < LOG_LEVELS[globalConfig.level]) return false;
+  if (globalConfig.components.size === 0) return false; // require explicit component opt-in
+  return globalConfig.components.has(context);
+}
+
 class FrontendLogger {
   constructor(context = 'App') {
     this.context = context;
     this.sessionId = this.generateSessionId();
     this.startTime = Date.now();
-    
-    console.log(`[Logger] [${this.context}] Logger initialized for session: ${this.sessionId}`);
+    if (shouldLog(this.context, 'info')) {
+      console.log(`[Logger] [${this.context}] Logger initialized`, {
+        timestamp: new Date().toISOString(),
+        sessionId: this.sessionId,
+        context: this.context,
+      });
+    }
   }
 
   generateSessionId() {
@@ -32,24 +85,28 @@ class FrontendLogger {
   }
 
   info(message, data = {}) {
+    if (!shouldLog(this.context, 'info')) return null;
     const logData = this.formatMessage('INFO', message, data);
     console.log(`[${this.context}] [INFO] ${message}`, logData);
     return logData;
   }
 
   debug(message, data = {}) {
+    if (!shouldLog(this.context, 'debug')) return null;
     const logData = this.formatMessage('DEBUG', message, data);
     console.debug(`[${this.context}] [DEBUG] ${message}`, logData);
     return logData;
   }
 
   warn(message, data = {}) {
+    if (!shouldLog(this.context, 'warn')) return null;
     const logData = this.formatMessage('WARN', message, data);
     console.warn(`[${this.context}] [WARN] ${message}`, logData);
     return logData;
   }
 
   error(message, error = null, data = {}) {
+    if (!shouldLog(this.context, 'error')) return null;
     const logData = this.formatMessage('ERROR', message, {
       ...data,
       error: error ? {
@@ -179,6 +236,7 @@ class FrontendLogger {
 
   // Group related logs
   group(groupName, callback) {
+    if (!shouldLog(this.context, 'debug')) return callback(this);
     console.group(`[${this.context}] ${groupName}`);
     try {
       const result = callback(this);
@@ -202,16 +260,21 @@ export const socketLogger = new FrontendLogger('Socket');
 export default FrontendLogger;
 
 // Global error handler
-window.addEventListener('error', (event) => {
-  appLogger.error('Global error caught', event.error, {
-    filename: event.filename,
-    lineno: event.lineno,
-    colno: event.colno
-  });
-});
+if (typeof window !== 'undefined') {
+  // Load persisted settings once
+  loadConfigFromStorage();
 
-window.addEventListener('unhandledrejection', (event) => {
-  appLogger.error('Unhandled promise rejection', event.reason, {
-    promise: '[Promise]'
+  window.addEventListener('error', (event) => {
+    appLogger.error('Global error caught', event.error, {
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno
+    });
   });
-});
+
+  window.addEventListener('unhandledrejection', (event) => {
+    appLogger.error('Unhandled promise rejection', event.reason, {
+      promise: '[Promise]'
+    });
+  });
+}

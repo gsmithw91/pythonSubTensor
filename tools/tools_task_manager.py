@@ -8,7 +8,8 @@ from langchain_core.tools import tool
 from typing import Dict, Any, List, Optional
 import logging
 
-logger = logging.getLogger(__name__)
+from config.logging_config import get_logger
+logger = get_logger(__name__, extra={"service": "task_mgr"})
 
 @tool
 def get_task_status(task_id: str) -> Dict[str, Any]:

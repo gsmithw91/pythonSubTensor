@@ -15,6 +15,136 @@ import {
   Settings
 } from 'lucide-react';
 
+const PlanApprovalView = ({ workflow, orchestratorApi, onApproved }) => {
+  const [status, setStatus] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [chatMsg, setChatMsg] = useState('');
+  const [chatBusy, setChatBusy] = useState(false);
+
+  const refresh = async () => {
+    try {
+      const res = await orchestratorApi.getWorkflowStatus({ workflow_id: workflow.workflow_id });
+      if (res && res.workflow_id) setStatus(res);
+    } catch (_) {}
+  };
+  useEffect(() => { refresh(); }, []);
+
+  const approve = async () => {
+    setLoading(true);
+    try {
+      await onApproved?.();
+      await refresh();
+    } catch (_) {}
+    setLoading(false);
+  };
+
+  const replan = async () => {
+    setLoading(true);
+    try {
+      // Re-run steps 3..5 to regenerate insights/strategy/plan
+      for (let step = 3; step <= 5; step++) {
+        await orchestratorApi.executeWorkflowStep({ workflow_id: workflow.workflow_id, step_number: step });
+      }
+      await refresh();
+    } catch (e) {
+      console.error('Re-Plan failed', e);
+    }
+    setLoading(false);
+  };
+
+  const sendChat = async () => {
+    if (!chatMsg.trim()) return;
+    setChatBusy(true);
+    try {
+      // Send to chat endpoint with workflow context hint
+      await orchestratorApi.request('/api/chat', { method: 'POST', body: JSON.stringify({ message: `[workflow ${workflow.workflow_id}] ${chatMsg}`, enable_commands: true })});
+      setChatMsg('');
+    } catch (_) {}
+    setChatBusy(false);
+  };
+
+  const applyChanges = async () => {
+    if (!chatMsg.trim()) return;
+    setChatBusy(true);
+    try {
+      await orchestratorApi.request('/api/workflows/plan/adjust', { method: 'POST', body: JSON.stringify({ workflow_id: workflow.workflow_id, adjustments_text: chatMsg }) });
+      setChatMsg('');
+      await refresh();
+    } catch (_) {}
+    setChatBusy(false);
+  };
+
+  const extractOps = (ctx) => {
+    const candidates = [];
+    const blocks = [ctx?.decision_agent_results, ctx?.strategy_agent_results, ctx?.execution_plan, ctx];
+    const visit = (obj) => {
+      if (!obj) return;
+      if (Array.isArray(obj)) obj.forEach(visit);
+      else if (typeof obj === 'object') {
+        if (obj.netuid !== undefined && obj.amount !== undefined) candidates.push({ netuid: obj.netuid, amount: obj.amount });
+        Object.values(obj).forEach(visit);
+      }
+    };
+    blocks.forEach(visit);
+    // Deduplicate by netuid/amount string
+    const seen = new Set();
+    return candidates.filter(op => {
+      const key = `${op.netuid}:${op.amount}`;
+      if (seen.has(key)) return false; seen.add(key); return true;
+    }).slice(0, 50);
+  };
+
+  const shared = status?.shared_context || {};
+  const ops = extractOps(shared);
+
+  const executeSingle = async (op) => {
+    try {
+      const payload = {
+        agent_name: 'stake_agent',
+        command: 'batch_stake_add',
+        parameters: { stake_operations: [{ netuid: op.netuid, amount: op.amount }], validate_before_execution: true, max_concurrent: 1 }
+      };
+      await orchestratorApi.request('/api/orchestrator/agent/execute', { method: 'POST', body: JSON.stringify(payload) });
+      await refresh();
+    } catch (_) {}
+  };
+
+  // Doc summaries for the selected netuids, using tooltips via SubnetIcon hover; optional deeper fetch can be added
+  const netuids = Array.from(new Set(ops.map(o => o.netuid))).slice(0, 20);
+
+  return (
+    <div className="border rounded p-3">
+      <div className="flex items-center justify-between mb-2">
+        <div className="font-medium text-gray-800">Execution Plan</div>
+        <div className="flex items-center gap-2">
+          <button onClick={replan} disabled={loading} className="px-3 py-1 rounded bg-indigo-600 text-white">{loading ? 'Re‑Planning…' : 'Re‑Plan'}</button>
+          <button onClick={approve} disabled={loading} className="px-3 py-1 rounded bg-emerald-600 text-white">{loading ? 'Approving…' : 'Approve & Execute'}</button>
+        </div>
+      </div>
+      <div className="text-sm text-gray-700 mb-2">Workflow: {workflow.workflow_id}</div>
+      <div className="text-sm text-gray-700 mb-3">Proposed operations: {ops.length}</div>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+        {ops.map((op, i) => (
+          <div key={i} className="border rounded p-2 flex items-center justify-between text-sm">
+            <div>Subnet {op.netuid} • amount {op.amount}</div>
+            <div className="flex items-center gap-2">
+              <button onClick={()=>executeSingle(op)} className="px-2 py-0.5 rounded bg-blue-600 text-white">Stake</button>
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="mt-3">
+        <div className="font-medium text-gray-800 mb-1">Discuss & Adjust</div>
+        <div className="flex items-center gap-2">
+          <input value={chatMsg} onChange={e=>setChatMsg(e.target.value)} placeholder="Suggest changes (e.g., reduce 83 to 0.2 TAO, add 93 @ 0.3 TAO)" className="flex-1 border rounded px-2 py-1" />
+          <button onClick={sendChat} disabled={chatBusy} className="px-3 py-1 rounded bg-gray-100 hover:bg-gray-200">{chatBusy ? 'Sending…' : 'Discuss'}</button>
+          <button onClick={applyChanges} disabled={chatBusy} className="px-3 py-1 rounded bg-indigo-600 text-white">{chatBusy ? 'Applying…' : 'Apply Changes'}</button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const WorkflowManager = ({ orchestratorApi, onWorkflowSelect }) => {
   const [workflows, setWorkflows] = useState([]);
   const [activeWorkflows, setActiveWorkflows] = useState([]);
@@ -205,6 +335,28 @@ const WorkflowManager = ({ orchestratorApi, onWorkflowSelect }) => {
     }
   };
 
+  // One-click: Create + Run to Plan (invest_with_confirmation, steps 1..5)
+  const createAndRunToPlan = async () => {
+    try {
+      const key = 'invest_with_confirmation';
+      const template = workflowTemplates[key];
+      const params = {};
+      Object.keys(template.params).forEach(k => { params[k] = workflowParams[k] || template.params[k].default; });
+      const resp = await orchestratorApi.createWorkflow({ workflow_name: key, parameters: params, output_format: 'json', enable_real_time_updates: true });
+      if (!resp.success) return;
+      const wid = resp.workflow.workflow_id;
+      // Execute steps 1..5 sequentially
+      for (let step = 1; step <= 5; step++) {
+        await orchestratorApi.executeWorkflowStep({ workflow_id: wid, step_number: step });
+      }
+      // Refresh active list and expand
+      await loadActiveWorkflows();
+      setExpandedWorkflow(wid);
+    } catch (e) {
+      console.error('createAndRunToPlan failed', e);
+    }
+  };
+
   const stopWorkflow = async (workflowId) => {
     try {
       await orchestratorApi.stopWorkflow({ workflow_id: workflowId });
@@ -258,7 +410,35 @@ const WorkflowManager = ({ orchestratorApi, onWorkflowSelect }) => {
     <div className="space-y-6">
       {/* Workflow Creation */}
       <div className="bg-white rounded-lg shadow-lg p-6">
-        <h3 className="text-lg font-semibold text-gray-900 mb-4">Create New Workflow</h3>
+        <div className="flex items-center justify-between mb-2">
+          <h3 className="text-lg font-semibold text-gray-900">Create New Workflow</h3>
+          <button
+            className="px-3 py-1 rounded bg-blue-600 text-white text-sm"
+            onClick={async ()=>{
+              try {
+                const res = await orchestratorApi.executeWorkflow({
+                  workflow_name: 'rebalance_with_decision',
+                  parameters: {
+                    risk_tolerance: 'moderate',
+                    target_timeframe: '24h',
+                    diversification_mode: 'equal_weight'
+                  },
+                  output_format: 'json',
+                  enable_real_time_updates: true
+                });
+                console.log('Decision rebalance executed', res);
+                loadActiveWorkflows();
+              } catch (e) {
+                console.error('Decision rebalance failed', e);
+              }
+            }}
+            title="Run decision-informed rebalance with default parameters"
+          >
+            Run Decision Rebalance (defaults)
+          </button>
+        </div>
+        
+        
         
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
           {Object.entries(workflowTemplates).map(([key, template]) => (
@@ -339,6 +519,15 @@ const WorkflowManager = ({ orchestratorApi, onWorkflowSelect }) => {
                 <Play className="w-4 h-4" />
                 <span>Start Workflow</span>
               </button>
+              {selectedTemplate === 'invest_with_confirmation' && (
+                <button
+                  onClick={createAndRunToPlan}
+                  className="ml-2 flex items-center space-x-2 px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700"
+                >
+                  <Play className="w-4 h-4" />
+                  <span>Create + Run to Plan</span>
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -442,6 +631,22 @@ const WorkflowManager = ({ orchestratorApi, onWorkflowSelect }) => {
                         <pre>{JSON.stringify(workflow.parameters, null, 2)}</pre>
                       </div>
                     </div>
+
+                    {/* Planned Ops and Results Cards */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div>
+                        {(() => {
+                          const PlannedOpsCard = require('./PlannedOpsCard').default;
+                          return <PlannedOpsCard workflow={workflow} />;
+                        })()}
+                      </div>
+                      <div>
+                        {(() => {
+                          const StakeExecutionResultsCard = require('./StakeExecutionResultsCard').default;
+                          return <StakeExecutionResultsCard workflow={workflow} />;
+                        })()}
+                      </div>
+                    </div>
                     
                     {workflow.steps_status && (
                       <div>
@@ -474,6 +679,11 @@ const WorkflowManager = ({ orchestratorApi, onWorkflowSelect }) => {
                           </div>
                         </div>
                       </div>
+                    )}
+
+                    {/* Plan and Approval UI for invest_with_confirmation */}
+                    {workflow.workflow_name === 'invest_with_confirmation' && workflow.current_step >= 5 && (
+                      <PlanApprovalView workflow={workflow} orchestratorApi={orchestratorApi} onApproved={async ()=>{ await orchestratorApi.executeWorkflowStep({ workflow_id: workflow.workflow_id, step_number: 6 }); loadActiveWorkflows(); }} />
                     )}
                   </div>
                 )}
