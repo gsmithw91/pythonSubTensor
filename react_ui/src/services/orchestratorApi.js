@@ -64,40 +64,59 @@ class OrchestratorAPI {
   constructor(baseUrl = getBackendBase()) {
     this.baseUrl = baseUrl;
     this.socket = null;
+    this._socketListenersBound = false;
   }
 
   // Initialize WebSocket connection for real-time updates
   initializeSocket() {
     try {
-      console.log('[OrchestratorAPI] Initializing socket connection to:', this.baseUrl);
-      
-      this.socket = io(this.baseUrl, {
-        transports: ['websocket', 'polling'],
-        reconnection: true,
-        reconnectionAttempts: 5,
-        reconnectionDelay: 1000,
-        timeout: 20000,
-      });
-      
-      this.socket.on('connect', () => {
-        console.log('[OrchestratorAPI] WebSocket connected successfully');
-      });
-      
-      this.socket.on('disconnect', (reason) => {
-        console.log('[OrchestratorAPI] WebSocket disconnected. Reason:', reason);
-      });
-      
-      this.socket.on('connect_error', (error) => {
-        console.error('[OrchestratorAPI] Socket connection error:', error);
-      });
-      
-      console.log('[OrchestratorAPI] Socket instance created successfully');
+      // Reuse existing live socket
+      if (this.socket && this.socket.connected) {
+        if (!this._socketListenersBound) {
+          this._bindSocketListeners();
+        }
+        return this.socket;
+      }
+
+      // Create socket if missing or not connected
+      if (!this.socket) {
+        console.log('[OrchestratorAPI] Initializing socket connection to:', this.baseUrl);
+        this.socket = io(this.baseUrl, {
+          transports: ['websocket', 'polling'],
+          reconnection: true,
+          reconnectionAttempts: 5,
+          reconnectionDelay: 1000,
+          timeout: 20000,
+        });
+      } else if (!this.socket.connected) {
+        try { this.socket.connect(); } catch (_) {}
+      }
+
+      if (!this._socketListenersBound) {
+        this._bindSocketListeners();
+      }
+
+      console.log('[OrchestratorAPI] Socket instance ready');
       return this.socket;
-      
+
     } catch (error) {
       console.error('[OrchestratorAPI] Failed to create socket:', error);
       return null;
     }
+  }
+
+  _bindSocketListeners() {
+    if (!this.socket || this._socketListenersBound) return;
+    this._socketListenersBound = true;
+    this.socket.on('connect', () => {
+      console.log('[OrchestratorAPI] WebSocket connected successfully');
+    });
+    this.socket.on('disconnect', (reason) => {
+      console.log('[OrchestratorAPI] WebSocket disconnected. Reason:', reason);
+    });
+    this.socket.on('connect_error', (error) => {
+      console.warn('[OrchestratorAPI] Socket connection error (non-fatal):', error?.message || error);
+    });
   }
 
   // Generic API request handler
@@ -615,6 +634,33 @@ class OrchestratorAPI {
         parameters
       })
     });
+  }
+
+  // -----------------------------
+  // Orchestrator Chat helpers
+  // -----------------------------
+  async startOrchestratorChat() {
+    try {
+      return await this.request('/api/orchestrator/chat/start', { method: 'POST' });
+    } catch (e) {
+      // Fallback to GET for environments that block POST here
+      try {
+        return await this.request('/api/orchestrator/chat/start', { method: 'GET' });
+      } catch (e2) {
+        throw e2;
+      }
+    }
+  }
+
+  async sendOrchestratorChatMessage({ session_id, message }) {
+    return this.request('/api/orchestrator/chat/message', {
+      method: 'POST',
+      body: JSON.stringify({ session_id, message })
+    });
+  }
+
+  async getOrchestratorChatSession(session_id) {
+    return this.request(`/api/orchestrator/chat/session/${encodeURIComponent(session_id)}`);
   }
 
   // Get agent capabilities and status

@@ -17,6 +17,9 @@ logging:
   file: logs/app.json
   module_levels: server=INFO,tools=WARNING,httpx=WARNING
   sqla_echo: 0
+  discord_conversation:
+    file: logs/discord_conversation.log
+    level: INFO
 
 orchestrator:
   log_level: INFO
@@ -56,6 +59,16 @@ discord:
     - 208658382272462849
   stake_write_admin_user_ids:
     - 711687371325964288
+  # Optional: default + log channels
+  default_channel_id: 0
+  log_channel_id: 0
+  alert_dm_user_id: 0
+  # Chat behavior
+  chat_read_timeout_buffer: 60
+  # Conversation logging controls
+  conversation_logging_enabled: 1
+  conversation_log_to_channel: 0
+  conversation_log_truncate_chars: 800
 
 services:
   enable_price_alert: 1
@@ -134,3 +147,39 @@ stake_exec:
 strategy:
   profit_take_pct: 10.0
   reentry_pullback_pct: 5.0
+  # Default active risk profile name for stake tools
+  risk_profile: default
+
+wallet:
+  coldkey_name: STSCryptoVid
+  hotkey_name: TestHotKey
+  # You can override wallet name per environment; tools default to this when not provided
+
+taostats:
+  base_url: https://taostats.io/
+  subnet_base_url: https://taostats.io/subnets
+  subnet_chart_url_template: https://taostats.io/subnets/${SUBNET_ID}/chart
+
+database:
+  generic_db_path: data/system.db
+  ohlc_db_path: data/system.db
+  api_rate_db_path: data/api_rate_manager.db
+
+urls:
+  backend_base_url: http://127.0.0.1:5001
+  frontend_base_url: http://127.0.0.1:3000
+  mcp_gateway_url: http://127.0.0.1:8010/sse
+
+stake:
+  # Limit concurrent btcli stake ops in batch execution
+  max_concurrent_ops: 3
+  # Optional cap for prepared operations before execution
+  max_prepared_ops: 0
+  # Minimum TAO threshold for per-op amounts
+  min_op_tao: 0.001
+
+models:
+  ollama_model: llama3.1
+  ollama_model_simple: llama3.1
+  ollama_model_complex: gpt-oss:20b
+  ollama_vision_model: gemma3

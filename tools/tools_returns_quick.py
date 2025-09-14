@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Dict, List, Any, Optional, Tuple
 
 import pandas as pd
+from tools.config_utils import load_cfg, get_str, get_bool
 
 def _tool_compat(func):
     """Decorator: keep function directly callable and add .invoke(payload) support.
@@ -61,12 +62,13 @@ def _query_ohlc_db(netuids: List[int], window_sec: int, res_hint: str) -> Dict[i
         return {}
     start_unix = int(time.time()) - int(window_sec)
     interval = _res_hint_to_interval(res_hint)
-    # Try shared system DB first; fallback to market_data.db
+    # Prefer YAML database paths (fallback env defaults)
+    cfg = load_cfg()
     db_candidates = []
-    env_db = os.getenv("GENERIC_DB_PATH")
-    if env_db:
-        db_candidates.append(env_db)
-    db_candidates.append("data/market_data.db")
+    sys_db = get_str(cfg, "database.generic_db_path", env_name="GENERIC_DB_PATH", default="")
+    if sys_db:
+        db_candidates.append(sys_db)
+    db_candidates.append(get_str(cfg, "database.ohlc_db_path", env_name="OHLC_DB_PATH", default="data/market_data.db"))
     grouped: Dict[int, List[Dict[str, Any]]] = {}
     for dbp in db_candidates:
         try:
@@ -337,7 +339,7 @@ def quick_returns_summary(
                         # Clamp for obvious bad magnitudes to avoid unit issues.
                         if 0 < last_close_live < 1e6:
                             # Gate stronger test-friendly behavior behind a config flag
-                            use_csv_baseline = os.getenv("RETURNS_USE_CSV_BASELINE_FOR_LIVE", "0").strip() in ("1","true","True","yes")
+                            use_csv_baseline = get_bool(load_cfg(), "returns.use_csv_baseline_for_live", env_name="RETURNS_USE_CSV_BASELINE_FOR_LIVE", default=False)
                             baseline = last_hist_close
                             if use_csv_baseline:
                                 # Try reading the newest CSV close directly for deterministic tests

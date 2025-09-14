@@ -27,7 +27,8 @@ try:
 except Exception:
     _get_sentiment = None  # type: ignore
 
-logger = setup_logger("strategy_ml", "logs/strategy_ml.log")
+# Use centralized logger
+logger = strategy_ml_logger
 
 
 def _load_series(netuids: List[int], timeframe: str = "24h", res_hint: str = "5m", series_points: int = 200) -> Dict[int, np.ndarray]:

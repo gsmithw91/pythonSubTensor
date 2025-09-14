@@ -369,3 +369,84 @@ def _write_csv(rows: List[Dict[str, Any]], path: str) -> int:
         w.writerows(rows)
     print(f"Wrote {len(rows)} rows to {path}")
     return len(rows)
+
+
+# ---------------------------
+# Name/ID resolution helpers
+# ---------------------------
+
+def _normalize_name(name: str) -> str:
+    """Normalize a subnet/display name for case/space/punctuation-insensitive matching."""
+    try:
+        import re
+        s = (name or "").strip().lower()
+        s = re.sub(r"[^a-z0-9\s]", "", s)
+        s = re.sub(r"\s+", " ", s).strip()
+        return s
+    except Exception:
+        return (name or "").strip().lower()
+
+
+def build_subnet_name_map() -> Dict[str, Dict[str, Any]]:
+    """Build a normalized mapping of subnet names/aliases to {netuid, name}."""
+    try:
+        rows = fetch_subnets_live()
+    except Exception:
+        rows = []
+    name_map: Dict[str, Dict[str, Any]] = {}
+    for r in rows or []:
+        try:
+            n = int(r.get("netuid"))
+        except Exception:
+            continue
+        raw_name = r.get("name") or r.get("subnet_name") or r.get("display_name") or f"subnet_{n}"
+        norm = _normalize_name(raw_name)
+        if norm:
+            name_map[norm] = {"netuid": n, "name": raw_name}
+        compact = norm.replace(" ", "")
+        if compact and compact not in name_map:
+            name_map[compact] = {"netuid": n, "name": raw_name}
+    return name_map
+
+
+def resolve_subnet_identifier(identifier: Union[str, int]) -> Dict[str, Any]:
+    """
+    Resolve a user-provided subnet identifier (name or id) to a netuid.
+
+    Returns {success, netuid?, name?, matches?}. If ambiguous, success=False with candidates.
+    """
+    # Fast path: numeric id
+    try:
+        n = int(identifier)  # type: ignore[arg-type]
+        return {"success": True, "netuid": n, "name": None}
+    except Exception:
+        pass
+
+    q = _normalize_name(str(identifier))
+    q_compact = q.replace(" ", "")
+    if not q:
+        return {"success": False, "netuid": None, "name": None, "matches": []}
+
+    name_map = build_subnet_name_map()
+    if q in name_map:
+        e = name_map[q]
+        return {"success": True, "netuid": e["netuid"], "name": e["name"]}
+    if q_compact in name_map:
+        e = name_map[q_compact]
+        return {"success": True, "netuid": e["netuid"], "name": e["name"]}
+
+    # Fuzzy match: startswith > contains
+    cands = []
+    for k, e in name_map.items():
+        score = 0
+        if k.startswith(q) or k.startswith(q_compact):
+            score = 90
+        elif (q in k) or (q_compact in k):
+            score = 70
+        if score:
+            cands.append((score, e))
+    cands.sort(key=lambda x: x[0], reverse=True)
+    matches = [{"netuid": e["netuid"], "name": e["name"]} for _, e in cands[:5]]
+    if matches:
+        return {"success": False, "netuid": None, "name": None, "matches": matches}
+    return {"success": False, "netuid": None, "name": None, "matches": []}

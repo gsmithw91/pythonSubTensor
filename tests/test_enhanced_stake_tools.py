@@ -47,13 +47,13 @@ def test_enhanced_stake_tools():
         else:
             print(f"❌ Portfolio status failed: {result.get('error', 'Unknown error')}")
         
-        return True
+        assert True
         
     except Exception as e:
         print(f"❌ Enhanced stake tools test failed: {str(e)}")
         import traceback
         traceback.print_exc()
-        return False
+        assert False
 
 def test_batch_operations():
     """Test batch operations with LangChain invocation"""
@@ -83,13 +83,13 @@ def test_batch_operations():
         print(f"📊 Success status: {result.get('success', 'N/A')}")
         print(f"📊 Total operations: {result.get('total_operations', 0)}")
         
-        return True
+        assert True
         
     except Exception as e:
         print(f"❌ Batch operations test failed: {str(e)}")
         import traceback
         traceback.print_exc()
-        return False
+        assert False
 
 if __name__ == "__main__":
     print("=" * 60)

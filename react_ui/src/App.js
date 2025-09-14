@@ -534,7 +534,7 @@ const App = () => {
   const getPageTitle = (tabId) => {
     const titles = {
       'dashboard': 'Portfolio Dashboard',
-      'services': 'Services Monitor',
+      'services': 'Services',
       'agent_workflows': 'Agent Workflows',
       'returns': 'Returns Summary',
       'price': 'Price Snapshot',
@@ -547,6 +547,7 @@ const App = () => {
       'automation': 'Strategy Automation',
       'progress': 'Real-time Progress',
       'data': 'Data Files',
+      'databases': 'Database Explorer',
       'subnet_docs': 'Subnet Docs',
       'registry': 'Subnet Registry',
       'agents': 'Agent Directory',

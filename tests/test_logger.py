@@ -57,13 +57,17 @@ def test_performance_monitoring():
     """Test performance monitoring decorator"""
     print("\nTesting performance monitoring...")
     time.sleep(0.1)  # Simulate some work
-    return "Performance test complete"
+    result = "Performance test complete"
+    assert isinstance(result, str)
+
 
 @log_tool_call("test_tool", logger)
 def test_tool_decorator():
     """Test tool call decorator"""
     print("\nTesting tool call decorator...")
-    return {"result": "success", "data": [1, 2, 3]}
+    payload = {"result": "success", "data": [1, 2, 3]}
+    assert payload.get("result") == "success"
+    assert isinstance(payload.get("data"), list)
 
 if __name__ == "__main__":
     print("=" * 50)

@@ -161,7 +161,12 @@ def get_subnet_ohlc_df(
         try:
             from tools.tools_ohlc_db import ohlc_query
             # Choose DB path: shared generic if set, else market_data default
-            db_path = (os.getenv("GENERIC_DB_PATH") or "data/market_data.db")
+            try:
+                from tools.config_utils import load_cfg, get_str
+                _cfg = load_cfg()
+                db_path = get_str(_cfg, "database.generic_db_path", env_name="GENERIC_DB_PATH", default="data/market_data.db")
+            except Exception:
+                db_path = (os.getenv("GENERIC_DB_PATH") or "data/market_data.db")
             res = ohlc_query.invoke({
                 "db_path": db_path,
                 "interval": interval,

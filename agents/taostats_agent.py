@@ -33,7 +33,8 @@ from tools.tools_taostats import (
 )
 
 
-logger = setup_logger("taostats_agent", "logs/taostats_agent.log")
+# Use centralized agent logger
+logger = agent_logger
 
 
 class TaoStatsState(TypedDict):
@@ -56,12 +57,7 @@ def build_taostats_agent():
     model_with_tools = llm.bind_tools(tools)
 
     def call_model(state: TaoStatsState):
-        if "workflow_context" not in state:
-            state["workflow_context"] = {}
-        if "results" not in state:
-            state["results"] = {}
-        if "active_workflow_id" not in state:
-            state["active_workflow_id"] = None
+        # Thin agent: system + messages → tools
         messages: List[Dict[str, Any]] = [{"role": "system", "content": SYSTEM}] + state["messages"]
         resp = model_with_tools.invoke(messages)
         return {"messages": [resp]}
@@ -76,11 +72,11 @@ def build_taostats_agent():
     graph.set_entry_point("agent")
     graph.add_conditional_edges("agent", should_continue, {"tools": "tools", "end": END})
     graph.add_edge("tools", "agent")
-    return graph.compile(), {"recursion_limit": 30}
+    return graph.compile()
 
 
 def run_taostats_agent():
-    app, config = build_taostats_agent()
+    app = build_taostats_agent()
     state: TaoStatsState = {"messages": [], "workflow_context": {}, "results": {}, "active_workflow_id": None}
     print("TaoStats Agent ready. Type 'exit' to quit.")
     while True:
@@ -89,7 +85,7 @@ def run_taostats_agent():
             if user.lower() in {"exit", "quit", "bye"}:
                 break
             state["messages"] = state.get("messages", []) + [{"role": "user", "content": user}]
-            res = app.invoke(state, config=config)
+            res = app.invoke(state)
             state = res
             last = state["messages"][-1]
             print("Agent:", getattr(last, 'content', str(last)))

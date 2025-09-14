@@ -28,7 +28,12 @@ except Exception:  # pragma: no cover - optional
             return wrapper
         return fn
 
-DEFAULT_BASE = os.getenv("BACKEND_BASE_URL", "http://127.0.0.1:5001")
+try:
+    from tools.config_utils import load_cfg, get_str
+    _cfg = load_cfg()
+    DEFAULT_BASE = get_str(_cfg, "urls.backend_base_url", env_name="BACKEND_BASE_URL", default="http://127.0.0.1:5001")
+except Exception:
+    DEFAULT_BASE = os.getenv("BACKEND_BASE_URL", "http://127.0.0.1:5001")
 
 
 def _url(path: str, base_url: Optional[str] = None) -> str:

@@ -25,7 +25,7 @@ def test_subnet_data_agent():
     })
     
     print(f"Result: {result}")
-    return result
+    assert isinstance(result, dict)
 
 def test_stake_agent():
     """Test delegation to stake_agent"""
@@ -40,7 +40,7 @@ def test_stake_agent():
     })
     
     print(f"Result: {result}")
-    return result
+    assert isinstance(result, dict)
 
 def test_interactive_flow():
     """Test interactive back-and-forth flow"""

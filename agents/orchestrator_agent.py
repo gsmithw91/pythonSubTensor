@@ -32,7 +32,6 @@ except Exception:  # py3.11 has typing.TypedDict, but keep compat
 
 # Import centralized configuration
 from config.config import get_ollama_llm
-from tools.agent_template_loader import get_orchestrator_system_template
 
 
 try:
@@ -97,7 +96,41 @@ class OrchestratorState(TypedDict):
     execution_history: List[Dict[str, Any]]  # Audit trail
 
 
-SYSTEM = get_orchestrator_system_template()
+SYSTEM = (
+    "🎯 MULTI-AGENT ORCHESTRATOR - Your AI Assistant for Bittensor Operations\n"
+    "\n"
+    "You coordinate specialized agents. Your job is to understand the request and DELEGATE to the correct agent — do not execute low-level logic yourself.\n"
+    "\n"
+    "🚨 CRITICAL EXECUTION RULES:\n"
+    "1) Prefer delegation: call execute_agent_command() for actionable requests.\n"
+    "2) Keep responses concise; include the agent’s actual result.\n"
+    "3) For listings, call list_available_agents() and show results.\n"
+    "4) Only mention tools if the user asks.\n"
+    "\n"
+    "DELEGATION PATTERNS:\n"
+    "• Portfolio/staking operations → stake_agent\n"
+    "• Data export/collection → subnet_data_agent\n"
+    "• Natural-language OHLC requests → subnet_data_agent.handle_ohlc_request\n"
+    "• File operations/data loading → data_loader_agent\n"
+    "• Analysis/statistics → analysis_agent\n"
+    "• Strategy generation → strategy_agent\n"
+    "• Decision making → decision_agent\n"
+    "• Database operations/SQL/tables → database_agent\n"
+    "• Multi-step workflows → Use workflow templates\n"
+    "\n"
+    "DATA REFRESH (OHLC) SUGGESTION:\n"
+    "• To refresh latest data before analysis, DELEGATE to data_loader_agent or strategy_agent to run:\n"
+    "  - ohlc_backfill_preset_tool('last_24h_1h') or ohlc_backfill_tool(hours_from_end=2, res='1m', netuids=[...])\n"
+    "• For an immediate cycle using current service settings: ohlc_run_now_tool() via subnet_data_agent/data_loader_agent/strategy_agent\n"
+    "\n"
+    "COMMON REQUESTS → WHAT TO DO:\n"
+    "• 'agents' → list_available_agents()\n"
+    "• 'stake <amount> TAO on subnet <id>' → execute_agent_command(agent_name='stake_agent', command='stake', parameters={'amount':'<amount>','netuid':<id>})\n"
+    "• 'show my current wallet stakings' → execute_agent_command(agent_name='stake_agent', command='stake_list', parameters={})\n"
+    "• 'portfolio status' → execute_agent_command(agent_name='stake_agent', command='portfolio', parameters={})\n"
+    "• 'get subnet <id> data' → execute_agent_command(agent_name='subnet_data_agent', command='export_subnet', parameters={'netuid':<id>})\n"
+    "• 'create <type> investment strategy' → execute_agent_command(agent_name='strategy_agent', command='generate_strategy', parameters={'strategy_type':'<type>'})\n"
+)
 
 def build_orchestrator_agent():
     if StateGraph is None:  # missing deps
@@ -123,38 +156,7 @@ def build_orchestrator_agent():
         get_workflow_progress_stream,
         format_output_for_frontend,
     ]
-    
-    # Add service registry tools for comprehensive service management
-    try:
-        from tools.tools_service_registry import (
-            get_service_registry_info,
-            get_service_status_summary,
-            get_services_by_category,
-            get_service_info,
-            get_service_dependencies,
-            get_service_startup_order,
-            list_service_categories,
-            get_service_api_endpoints
-        )
-        tools.extend([
-            get_service_registry_info,
-            get_service_status_summary,
-            get_services_by_category,
-            get_service_info,
-            get_service_dependencies,
-            get_service_startup_order,
-            list_service_categories,
-            get_service_api_endpoints
-        ])
-    except ImportError:
-        # Service registry tools not available
-        pass
-    
-    # Expose subnet registry helpers directly for convenience
-    if subnet_registry_list is not None:
-        tools.extend([subnet_registry_list])
-    if subnet_name_map is not None:
-        tools.extend([subnet_name_map])
+    # Keep the tool surface minimal; agents own their domain-specific tools
     model_with_tools = llm.bind_tools(tools)
 
     def call_model(state: OrchestratorState):
@@ -169,103 +171,7 @@ def build_orchestrator_agent():
         # Ensure we have system message first, then user messages
         from langchain_core.messages import SystemMessage
         system_msg = SystemMessage(content=SYSTEM)
-        
-        # Context length management - keep only recent messages to prevent overflow
-        max_messages = 10  # Keep last 10 messages to prevent context overflow
-        recent_messages = state["messages"][-max_messages:] if len(state["messages"]) > max_messages else state["messages"]
-        
-        messages = [system_msg] + recent_messages
-
-        # Deterministic pre-routing for returns/% gain requests to avoid validator responses
-        try:
-            last_user = None
-            for m in reversed(recent_messages):
-                # Support both LangChain messages and dict payloads
-                if isinstance(m, dict):
-                    role = m.get('role') or m.get('type')
-                    content = m.get('content')
-                else:
-                    role = getattr(m, 'type', None) or getattr(m, 'role', None)
-                    content = getattr(m, 'content', None)
-                if role in ('human', 'user'):
-                    last_user = content
-                    break
-            user_text = (str(last_user or "")).strip()
-            user_lower = user_text.lower()
-
-            def _extract_timeframe(s: str) -> Optional[str]:
-                # simple heuristics
-                import re as _re
-                if _re.search(r"\b7\s*day|\b7d\b", s):
-                    return "7d"
-                if _re.search(r"\b24\s*h|\b1d\b|\bday\b", s):
-                    return "24h"
-                if _re.search(r"\b12\s*h\b", s):
-                    return "12h"
-                if _re.search(r"\b48\s*h|\b2d\b", s):
-                    return "48h"
-                if _re.search(r"\b1\s*h|\b60m\b", s):
-                    return "1h"
-                return None
-
-            def _extract_top_n(s: str) -> int:
-                import re as _re
-                m = _re.search(r"top\s*(\d{1,3})", s)
-                if m:
-                    try:
-                        return max(1, min(50, int(m.group(1))))
-                    except Exception:
-                        return 10
-                return 10
-
-            timeframe = _extract_timeframe(user_lower)
-            keywords = ["%gain", "% gain", "percent gain", "returns", "gainers", "decliners", "%", "gain ", "price change", "price increase", "increase", "change"]
-            intent_returns = any(k in user_lower for k in keywords) or ("subnet" in user_lower and ("price" in user_lower or "alpha" in user_lower))
-
-            if user_text and (intent_returns or timeframe):
-                top_n = _extract_top_n(user_lower)
-                mode = "decliners" if ("declin" in user_lower or "loser" in user_lower or "down" in user_lower) else "gainers"
-                try:
-                    from tools.tools_returns_quick import quick_returns_summary
-                    inv = getattr(quick_returns_summary, 'invoke', None)
-                    params = {
-                        "netuids": None,
-                        "timeframe": timeframe or "7d",
-                        "res_hint": "5m",
-                        "top_n": top_n,
-                        "combine_all_matching": True,
-                        "mode": mode,
-                        "include_series": False,
-                        "use_live_price_latest": True,
-                    }
-                    res = inv(params) if callable(inv) else quick_returns_summary(**params)
-                    rows = (res or {}).get("summary", {}).get("rows", [])
-                    # Pick the corresponding section
-                    sec_key = "top_decliners" if mode == "decliners" else "top_gainers"
-                    section = (res or {}).get("summary", {}).get("sections", {}).get(sec_key) or []
-                    if section:
-                        lines = [f"Top {len(section)} {'Decliners' if mode=='decliners' else 'Gainers'} ({timeframe}):"]
-                        for r in section:
-                            lines.append(f"• {r.get('netuid')}: {float(r.get('return_pct', 0.0)):+.2f}%")
-                        content = "\n".join(lines)
-                    else:
-                        content = (res or {}).get("message", "No data available for requested timeframe.")
-                    # Return AIMessage directly to short-circuit LLM
-                    if orchestrator_logger:
-                        orchestrator_logger.info(f"Pre-routed to quick_returns_summary time={timeframe} mode={mode} top_n={top_n}")
-                    return {"messages": [AIMessage(content=content)]}
-                except Exception as _e:
-                    if orchestrator_logger:
-                        orchestrator_logger.error(f"Pre-route quick_returns_summary failed: {_e}")
-                    # Fall through to LLM
-        except Exception:
-            pass
-
-        # Log context size for debugging
-        total_chars = sum(len(str(msg)) for msg in messages)
-        if orchestrator_logger:
-            orchestrator_logger.info(f"Context size: {total_chars} chars, {len(messages)} messages")
-        
+        messages = [system_msg] + state["messages"]
         resp = model_with_tools.invoke(messages)
         
         # Enhanced logging with workflow context and validation

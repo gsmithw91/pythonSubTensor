@@ -59,9 +59,9 @@ def build_risk_agent():
         graph.add_edge("START", "model")
         graph.add_conditional_edges("model", should_continue, {"tools": "tools", "end": END})
         graph.add_edge("tools", "model")
-        return graph.compile(), {"recursion_limit": 5}
+        return graph.compile()
     except Exception:
         # Fallback shim for environments without LangGraph
         def shim(state: Dict[str, Any], _config: Optional[Dict[str, Any]] = None):
             return {"messages": ["Risk agent fallback: invoke via tools_orchestrator.execute_agent_command"]}
-        return shim, {}
+        return shim

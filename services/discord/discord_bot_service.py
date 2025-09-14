@@ -85,9 +85,32 @@ class DiscordBotService:
             self._chat_timeout_sec = 120
         # Admin gating for all commands/messages and DM-only for sensitive
         self._admin_user_ids = _parse_int_list(os.getenv("DISCORD_ADMIN_USER_IDS", ""))
+        if not self._admin_user_ids:
+            try:
+                from config.services_config_loader import parse_int_list_from_env_or_config
+                # Accept both legacy and current keys
+                self._admin_user_ids = (
+                    parse_int_list_from_env_or_config("discord.access.admin_user_ids", "DISCORD_ADMIN_USER_IDS")
+                    or parse_int_list_from_env_or_config("discord.admin_user_ids", "DISCORD_ADMIN_USER_IDS")
+                    or []
+                )
+            except Exception:
+                self._admin_user_ids = []
         self._sensitive_dm_only = os.getenv("DISCORD_SENSITIVE_DM_ONLY", "1") in ("1","true","True")
         # Stake permissions: who can perform write/balance actions
         self._stake_write_admin_ids = _parse_int_list(os.getenv("DISCORD_STAKE_WRITE_ADMIN_USER_IDS", "")) or self._admin_user_ids
+        if not self._stake_write_admin_ids:
+            try:
+                from config.services_config_loader import parse_int_list_from_env_or_config
+                # Support legacy and current keys; fallback to admins
+                self._stake_write_admin_ids = (
+                    parse_int_list_from_env_or_config("discord.access.stake_write_admin_user_ids", "DISCORD_STAKE_WRITE_ADMIN_USER_IDS")
+                    or parse_int_list_from_env_or_config("discord.access.stake_write_admin_ids", "DISCORD_STAKE_WRITE_ADMIN_USER_IDS")
+                    or parse_int_list_from_env_or_config("discord.stake_write_admin_user_ids", "DISCORD_STAKE_WRITE_ADMIN_USER_IDS")
+                    or self._admin_user_ids
+                )
+            except Exception:
+                self._stake_write_admin_ids = self._admin_user_ids
         # Session persistence
         self._session_file = os.getenv("DISCORD_SESSION_PATH", "data/bot_sessions.json")
         self._load_sessions()

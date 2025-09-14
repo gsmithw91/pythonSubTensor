@@ -23,6 +23,8 @@ import time as _time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from tools.api_rate_manager import retry
+from tools.tools_ohlc_db import ohlc_upsert_rows as _ohlc_upsert_rows
+from tools.tools_timeparse import parse_time_window as _parse_time_window
 
 """
 Subnet Tools - Comprehensive subnet data collection and management toolkit providing live subnet data fetching, historical data retrieval, OHLC candlestick data, TAO price information, and CSV export capabilities. Integrates with TAO stats API for real-time market data and supports multi-subnet operations with rate limiting and concurrent processing.
@@ -97,15 +99,32 @@ Documentation: tools_subnet.md
 
 
 def log_tool_wrapper(tool_name: str):
-    """Decorator to log tool calls with error handling."""
+    """Decorator to log tool calls with timing, arguments, and summarized results.
+
+    Logs via both logs.logger.log_tool_call (structured) and this module's logger.
+    """
     def decorator(func):
         @wraps(func)
         def wrapper(*args, **kwargs):
+            start = _time.time()
             try:
+                logger.debug(f"{tool_name}() args={kwargs}")
                 result = func(*args, **kwargs)
+                duration = _time.time() - start
+                # Summarize common counters
+                summary_parts = []
+                for k in ("count", "rows_written", "inserted", "total", "completed"):
+                    if isinstance(result, dict) and result.get(k) is not None:
+                        summary_parts.append(f"{k}={result.get(k)}")
+                msg = f"{tool_name} ok in {duration:.2f}s"
+                if summary_parts:
+                    msg += " (" + ", ".join(summary_parts) + ")"
+                logger.info(msg)
                 log_tool_call(tool_name, kwargs, result, success=True)
                 return result
             except Exception as e:
+                duration = _time.time() - start
+                logger.error(f"{tool_name} failed in {duration:.2f}s: {e}")
                 log_tool_call(tool_name, kwargs, None, success=False, error=str(e))
                 raise
         return wrapper
@@ -117,8 +136,99 @@ def log_tool_wrapper(tool_name: str):
 @retry(max_retries=3, base_delay=0.5, max_delay=3)
 def fetch_subnets_live() -> List[Dict[str, Any]]:
     """Get live data for all subnets including prices, reserves, and block info."""
+    t0 = _time.time()
     raw_data = st.fetch_subnets_live()
+    dt = _time.time() - t0
+    try:
+        size = len(raw_data) if hasattr(raw_data, '__len__') else None
+        logger.info(f"API subnets_live returned {size} rows in {dt:.2f}s")
+    except Exception:
+        pass
     return [st.normalize_subnet_live_row(row) for row in raw_data]
+
+
+@_lc_tool
+@log_tool_wrapper("fetch_subnets_live_summary")
+def fetch_subnets_live_summary(
+    sort_by: str = "netuid",
+    limit: int = 20,
+    include_table: bool = True
+) -> Dict[str, Any]:
+    """Return a useful summary of live subnet data with stats and optional table. Args: sort_by ('netuid'|'price'|'tao'|'alpha'), limit (int), include_table (bool)."""
+    t0 = _time.time()
+    try:
+        # Use normalized rows for consistent keys
+        rows = fetch_subnets_live()
+        # Ensure plain list if called as LangChain tool
+        if hasattr(rows, "get") and callable(getattr(rows, "get", None)):
+            # Unexpected shape; fallback
+            rows = rows or []
+        rows = rows or []
+
+        def _f(x: Any) -> float:
+            try:
+                return float(x)
+            except Exception:
+                return 0.0
+
+        # Sorting
+        key = (sort_by or "netuid").lower()
+        if key == "price":
+            rows_sorted = sorted(rows, key=lambda r: _f(r.get("price_tao_per_alpha")), reverse=True)
+        elif key == "tao":
+            rows_sorted = sorted(rows, key=lambda r: _f(r.get("tao_reserve")), reverse=True)
+        elif key == "alpha":
+            rows_sorted = sorted(rows, key=lambda r: _f(r.get("alpha_reserve")), reverse=True)
+        else:
+            rows_sorted = sorted(rows, key=lambda r: int(r.get("netuid") or 0))
+
+        top = rows_sorted[: max(1, int(limit))]
+
+        # Stats
+        prices = [_f(r.get("price_tao_per_alpha")) for r in rows if r.get("price_tao_per_alpha") is not None]
+        stats = {
+            "count": len(rows),
+            "price_min": min(prices) if prices else None,
+            "price_max": max(prices) if prices else None,
+            "price_avg": (sum(prices) / len(prices)) if prices else None,
+        }
+
+        # Optional markdown table
+        table_md = None
+        if include_table:
+            header = "| NETUID | PRICE (T/A) | TAO | ALPHA | BLOCK |\n|---:|---:|---:|---:|---:|"
+            lines = [header]
+            for r in top:
+                netuid = int(r.get("netuid") or 0)
+                price = _f(r.get("price_tao_per_alpha"))
+                tao = _f(r.get("tao_reserve"))
+                alpha = _f(r.get("alpha_reserve"))
+                block = int(r.get("block_number") or 0)
+                lines.append(f"| {netuid:4d} | {price:12.6f} | {tao:,.0f} | {alpha:,.0f} | {block} |")
+            table_md = "\n".join(lines)
+
+        dt = _time.time() - t0
+        return {
+            "success": True,
+            "duration_sec": round(dt, 2),
+            "sort_by": key,
+            "limit": int(limit),
+            "stats": stats,
+            "rows": [
+                {
+                    "netuid": int(r.get("netuid") or 0),
+                    "price_tao_per_alpha": _f(r.get("price_tao_per_alpha")),
+                    "tao_reserve": _f(r.get("tao_reserve")),
+                    "alpha_reserve": _f(r.get("alpha_reserve")),
+                    "block_number": int(r.get("block_number") or 0),
+                }
+                for r in top
+            ],
+            "table_md": table_md,
+            "message": f"Live subnets: {len(rows)} total; showing top {min(len(top), int(limit))} by {key}"
+        }
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 @_lc_tool
@@ -145,7 +255,9 @@ def fetch_subnet_ohlc(
 ) -> Dict[str, Any]:
     """Get OHLC candlestick data for a subnet. Args: netuid (subnet ID), start_unix (start timestamp), end_unix (end timestamp), res (resolution in seconds, default '60')."""
     try:
+        t0 = _time.time()
         ohlc_data, symbol = st.fetch_subnet_ohlc(netuid=netuid, start_unix=start_unix, end_unix=end_unix, res=res)
+        dt = _time.time() - t0
         
         if ohlc_data.get("s") == "ok":
             # Convert UDF format to normalized rows
@@ -163,7 +275,7 @@ def fetch_subnet_ohlc(
                 )
                 rows.append(row)
             
-            return {
+            out = {
                 "success": True,
                 "symbol": symbol,
                 "netuid": netuid,
@@ -171,6 +283,11 @@ def fetch_subnet_ohlc(
                 "count": len(rows),
                 "message": f"Retrieved {len(rows)} OHLC candles for subnet {netuid}"
             }
+            try:
+                logger.info(f"fetch_subnet_ohlc netuid={netuid} res={res} count={len(rows)} in {dt:.2f}s")
+            except Exception:
+                pass
+            return out
         else:
             return {
                 "success": False,
@@ -226,6 +343,7 @@ def save_subnet_pool_history_csv(
 
 @_lc_tool
 @log_tool_wrapper("fetch_subnet_ohlc_last_hours")
+@retry(max_retries=3, base_delay=1.0, max_delay=8.0)
 def fetch_subnet_ohlc_last_hours(
     netuid: int,
     hours_from_end: int,
@@ -236,6 +354,7 @@ def fetch_subnet_ohlc_last_hours(
     try:
         end_unix = int(_time.time())
         start_unix = end_unix - int(hours_from_end) * 3600
+        t0 = _time.time()
         merged = st.fetch_subnet_ohlc_windowed(
             netuid=netuid,
             start_unix=start_unix,
@@ -243,6 +362,7 @@ def fetch_subnet_ohlc_last_hours(
             res=res,
             window_seconds=window_seconds,
         )
+        dt = _time.time() - t0
         if merged.get("s") == "ok" and merged.get("t"):
             T, O, H, L, C = (
                 merged.get("t", []),
@@ -256,7 +376,7 @@ def fetch_subnet_ohlc_last_hours(
                 st.normalize_subnet_ohlc_row(netuid, f"SUB-{int(netuid)}", T[i], O[i], H[i], L[i], C[i], V[i])
                 for i in range(len(T))
             ]
-            return {
+            out = {
                 "success": True,
                 "netuid": netuid,
                 "resolution": res,
@@ -264,6 +384,11 @@ def fetch_subnet_ohlc_last_hours(
                 "count": len(rows),
                 "message": f"Retrieved {len(rows)} OHLC candles for subnet {netuid} over last {hours_from_end}h",
             }
+            try:
+                logger.info(f"fetch_subnet_ohlc_last_hours netuid={netuid} res={res} hours={hours_from_end} count={len(rows)} in {dt:.2f}s")
+            except Exception:
+                pass
+            return out
         else:
             return {
                 "success": True,
@@ -294,6 +419,7 @@ def save_subnet_ohlc_last_hours_csv(
             filename = subnet_ohlc_filename(netuid=netuid, res=res, hours_from_end=hours_from_end)
         end_unix = int(_time.time())
         start_unix = end_unix - int(hours_from_end) * 3600
+        t0 = _time.time()
         rows_written = st.fetch_subnet_ohlc_windowed_to_csv(
             netuid=netuid,
             start_unix=start_unix,
@@ -302,6 +428,11 @@ def save_subnet_ohlc_last_hours_csv(
             window_seconds=window_seconds,
             out_name=filename,
         )
+        dt = _time.time() - t0
+        try:
+            logger.info(f"save_subnet_ohlc_last_hours_csv netuid={netuid} res={res} hours={hours_from_end} rows={rows_written} path=data/subnetOHLC/{filename} in {dt:.2f}s")
+        except Exception:
+            pass
         return {
             "success": True,
             "rows_written": rows_written,
@@ -332,12 +463,12 @@ def save_multi_subnet_ohlc_last_hours_csv(
     """Save OHLC for many subnets concurrently (rate-limited globally).
 
     Args:
-      - netuids: list of subnet IDs
-      - hours_from_end: trailing window size in hours
-      - res: interval token ('1m','5m','15m','30m','1h','4h','1d' or numeric)
-      - filename_template: e.g., 'subnet_{netuid}_ohlc_{res}_{hours}h_{ts}.csv' (must include '{netuid}')
-      - parallelism: number of worker threads
-      - window_seconds: chunk size for windowed fetch
+      netuids: list of subnet IDs
+      hours_from_end: trailing window size in hours
+      res: interval token ('1m','5m','15m','30m','1h','4h','1d' or numeric)
+      filename_template: e.g., 'subnet_{netuid}_ohlc_{res}_{hours}h_{ts}.csv' (must include '{netuid}')
+      parallelism: number of worker threads
+      window_seconds: chunk size for windowed fetch
 
     Writes to data/subnetOHLC/<filename> for each subnet and returns a summary.
     """
@@ -396,6 +527,96 @@ def save_multi_subnet_ohlc_last_hours_csv(
 
 
 @_lc_tool
+@log_tool_wrapper("upsert_subnet_ohlc_last_hours_to_db")
+@retry(max_retries=3, base_delay=1.0, max_delay=8.0)
+def upsert_subnet_ohlc_last_hours_to_db(
+    netuid: int,
+    hours_from_end: int,
+    res: str = "1m",
+    db_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Fetch subnet OHLC for the last N hours and upsert directly into the OHLC DB.
+
+    Args:
+      netuid: subnet ID
+      hours_from_end: trailing window in hours
+      res: one of '1m','5m','15m','1h','1d'
+      db_path: optional explicit database path; defaults to config.database.ohlc_db_path
+
+    Returns:
+      - Dict with success, inserted row count, and interval/table info
+    """
+    try:
+        t0 = _time.time()
+        preview = fetch_subnet_ohlc_last_hours(netuid=netuid, hours_from_end=hours_from_end, res=res)
+        if not preview.get("success"):
+            return {"success": False, "error": preview.get("error") or preview.get("message")}
+        candles = preview.get("candles") or []
+        # Upsert rows into interval table
+        payload = {"db_path": db_path, "interval": res, "rows": candles}
+        res_up = _ohlc_upsert_rows.invoke(payload) if hasattr(_ohlc_upsert_rows, 'invoke') else _ohlc_upsert_rows(**payload)
+        if not (res_up or {}).get("success"):
+            return {"success": False, "error": (res_up or {}).get("error", "upsert_failed")}
+        dt = _time.time() - t0
+        try:
+            logger.info(f"upsert_subnet_ohlc_last_hours_to_db netuid={netuid} res={res} inserted={res_up.get('inserted',0)} table={res_up.get('table')} in {dt:.2f}s")
+        except Exception:
+            pass
+        return {
+            "success": True,
+            "inserted": res_up.get("inserted", 0),
+            "table": res_up.get("table"),
+            "netuid": netuid,
+            "interval": res,
+            "message": f"Upserted {res_up.get('inserted',0)} {res} candles for subnet {netuid}"
+        }
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@log_tool_wrapper("upsert_multi_subnet_ohlc_last_hours_to_db")
+def upsert_multi_subnet_ohlc_last_hours_to_db(
+    netuids: List[int],
+    hours_from_end: int,
+    res: str = "1m",
+    db_path: Optional[str] = None,
+    parallelism: int = 2,
+) -> Dict[str, Any]:
+    """Upsert OHLC for many subnets directly into the OHLC DB.
+
+    Fetches last-hours candles per subnet and writes into the per-interval table
+    without creating CSVs. Returns summary counts.
+    """
+    try:
+        subnets = [int(n) for n in (netuids or [])]
+        if not subnets:
+            return {"success": False, "error": "no_subnets"}
+        total = 0
+        successes: List[int] = []
+        failures: List[Dict[str, Any]] = []
+        # Simple sequential to avoid API thrash; raise parallelism later if needed
+        for n in subnets:
+            try:
+                res1 = upsert_subnet_ohlc_last_hours_to_db(netuid=n, hours_from_end=hours_from_end, res=res, db_path=db_path)
+                if res1.get("success"):
+                    successes.append(n)
+                    total += int(res1.get("inserted") or 0)
+                else:
+                    failures.append({"netuid": n, "error": res1.get("error")})
+            except Exception as e:
+                failures.append({"netuid": n, "error": str(e)})
+        return {
+            "success": True,
+            "interval": res,
+            "inserted": total,
+            "successful_subnets": successes,
+            "failed_subnets": failures,
+            "message": f"Upserted {total} rows across {len(successes)}/{len(subnets)} subnets"
+        }
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+@_lc_tool
 @log_tool_wrapper("save_multi_subnet_pool_history_csv")
 def save_multi_subnet_pool_history_csv(
     netuids: List[int],
@@ -410,13 +631,14 @@ def save_multi_subnet_pool_history_csv(
     """Save pool history for many subnets concurrently. One CSV per subnet.
 
     Args:
-      - netuids: list of subnet IDs
-      - per_page, max_pages: paging controls (API cap usually 200)
-      - start_before_block: cursor; if None and resolve_latest=True, will fetch latest block per subnet
-      - resolve_latest: if True, seed each subnet with its current block head from live snapshot
-      - filename_template: e.g., 'subnet_{netuid}_pool_hist_{ts}.csv'
-      - parallelism: worker threads
-      - per_call_delay: inter-page delay (default 0; token bucket enforces QPS)
+      netuids: list of subnet IDs
+      per_page: page size (API cap usually 200)
+      max_pages: maximum pages to fetch
+      start_before_block: cursor; if None and resolve_latest=True, will fetch latest block per subnet
+      resolve_latest: if True, seed each subnet with its current block head from live snapshot
+      filename_template: e.g., 'subnet_{netuid}_pool_hist_{ts}.csv'
+      parallelism: worker threads
+      per_call_delay: inter-page delay (default 0; token bucket enforces QPS)
     """
     try:
         ts = datetime.now(tz=timezone.utc).strftime("%Y%m%d_%H%M")
@@ -534,7 +756,13 @@ def save_subnet_ohlc_csv(
 def save_subnets_live_snapshot(filename: str) -> Dict[str, Any]:
     """Save current live snapshot of all subnets to CSV file in data/subnetsCurrent/. Args: filename."""
     try:
+        t0 = _time.time()
         rows_written = st.write_subnets_live_snapshot(csv_path=filename)
+        dt = _time.time() - t0
+        try:
+            logger.info(f"save_subnets_live_snapshot rows={rows_written} path=data/subnetsCurrent/{filename} in {dt:.2f}s")
+        except Exception:
+            pass
         return {
             "success": True,
             "rows_written": rows_written,
@@ -638,6 +866,374 @@ def probe_api_limits(
 
 
 @_lc_tool
+@log_tool_wrapper("upsert_subnet_ohlc_window_to_db")
+@retry(max_retries=3, base_delay=1.0, max_delay=8.0)
+def upsert_subnet_ohlc_window_to_db(
+    netuid: int,
+    start_unix: int,
+    end_unix: int,
+    res: str = "1m",
+    db_path: Optional[str] = None,
+    window_seconds: int = 7 * 24 * 3600,
+) -> Dict[str, Any]:
+    """Backfill a specific time window of subnet OHLC directly into the OHLC DB.
+
+    Args:
+      netuid: subnet ID
+      start_unix: inclusive window start (UTC seconds)
+      end_unix: inclusive window end (UTC seconds)
+      res: one of '1m','5m','15m','1h','1d'
+      db_path: optional explicit DB path (defaults to configured ohlc_db_path)
+      window_seconds: chunk size for UDF windowed fetch
+
+    Returns: Dict with success, inserted row count, and table information.
+    """
+    try:
+        t0 = _time.time()
+        merged = st.fetch_subnet_ohlc_windowed(
+            netuid=int(netuid),
+            start_unix=int(start_unix),
+            end_unix=int(end_unix),
+            res=res,
+            window_seconds=window_seconds,
+        )
+        if not isinstance(merged, dict) or merged.get("s") != "ok" or not merged.get("t"):
+            return {
+                "success": True,
+                "inserted": 0,
+                "table": f"ohlc_{res}",
+                "message": f"No OHLC data for subnet {netuid} in window"
+            }
+        T = merged.get("t", [])
+        O = merged.get("o", [])
+        H = merged.get("h", [])
+        L = merged.get("l", [])
+        C = merged.get("c", [])
+        V = merged.get("v", []) or [None] * len(T)
+        rows = [
+            st.normalize_subnet_ohlc_row(netuid, f"SUB-{int(netuid)}", T[i], O[i], H[i], L[i], C[i], V[i])
+            for i in range(len(T))
+        ]
+        payload = {"db_path": db_path, "interval": res, "rows": rows}
+        res_up = _ohlc_upsert_rows.invoke(payload) if hasattr(_ohlc_upsert_rows, 'invoke') else _ohlc_upsert_rows(**payload)
+        if not (res_up or {}).get("success"):
+            return {"success": False, "error": (res_up or {}).get("error", "upsert_failed")}
+        dt = _time.time() - t0
+        try:
+            logger.info(f"upsert_subnet_ohlc_window_to_db netuid={netuid} res={res} inserted={res_up.get('inserted',0)} table={res_up.get('table')} in {dt:.2f}s")
+        except Exception:
+            pass
+        return {
+            "success": True,
+            "inserted": res_up.get("inserted", 0),
+            "table": res_up.get("table"),
+            "netuid": netuid,
+            "interval": res,
+            "message": f"Upserted {res_up.get('inserted',0)} rows to {res_up.get('table')}"
+        }
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@log_tool_wrapper("upsert_subnet_ohlc_window_to_db_async")
+def upsert_subnet_ohlc_window_to_db_async(
+    netuid: int,
+    start_unix: int,
+    end_unix: int,
+    res: str = "1m",
+    db_path: Optional[str] = None,
+    window_seconds: int = 7 * 24 * 3600,
+) -> Dict[str, Any]:
+    """Start a background task to backfill a window of subnet OHLC directly into the DB.
+
+    Returns a task_id for monitoring via the background task manager.
+    """
+    try:
+        from tools.background_task_manager import run_background_task
+        task_id = run_background_task(
+            task_function=upsert_subnet_ohlc_window_to_db,
+            task_kwargs={
+                "netuid": int(netuid),
+                "start_unix": int(start_unix),
+                "end_unix": int(end_unix),
+                "res": res,
+                "db_path": db_path,
+                "window_seconds": int(window_seconds),
+            },
+            task_name="ohlc_db_backfill",
+            task_description=f"Backfilling {res} OHLC for subnet {netuid} from {start_unix} to {end_unix}"
+        )
+        return {"success": True, "task_id": task_id, "status": "started"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@log_tool_wrapper("upsert_multi_subnet_ohlc_window_to_db_async")
+def upsert_multi_subnet_ohlc_window_to_db_async(
+    netuids: List[int],
+    start_unix: int,
+    end_unix: int,
+    res: str = "1m",
+    db_path: Optional[str] = None,
+    window_seconds: int = 7 * 24 * 3600,
+    parallelism: int = 2,
+) -> Dict[str, Any]:
+    """Start a background task to backfill a specific time window for multiple subnets.
+
+    Creates a single background task that iterates over the requested subnets
+    and upserts their OHLC data into the per-interval table.
+    """
+    try:
+        subnets = [int(n) for n in (netuids or [])]
+        if not subnets:
+            return {"success": False, "error": "no_subnets"}
+        from tools.background_task_manager import run_background_task
+
+        def _runner(netuids: List[int], start_unix: int, end_unix: int, res: str, db_path: Optional[str], window_seconds: int) -> Dict[str, Any]:
+            total = 0
+            successes: List[int] = []
+            failures: List[Dict[str, Any]] = []
+            for n in netuids:
+                try:
+                    r = upsert_subnet_ohlc_window_to_db(
+                        netuid=n,
+                        start_unix=start_unix,
+                        end_unix=end_unix,
+                        res=res,
+                        db_path=db_path,
+                        window_seconds=window_seconds,
+                    )
+                    if r.get("success"):
+                        successes.append(n)
+                        total += int(r.get("inserted") or 0)
+                    else:
+                        failures.append({"netuid": n, "error": r.get("error") or r.get("message") or "unknown"})
+                except Exception as e:
+                    failures.append({"netuid": n, "error": str(e)})
+            return {
+                "success": True,
+                "interval": res,
+                "inserted": total,
+                "successful_subnets": successes,
+                "failed_subnets": failures,
+            }
+
+        task_id = run_background_task(
+            task_function=_runner,
+            task_kwargs={
+                "netuids": subnets,
+                "start_unix": int(start_unix),
+                "end_unix": int(end_unix),
+                "res": res,
+                "db_path": db_path,
+                "window_seconds": int(window_seconds),
+            },
+            task_name="ohlc_db_multi_backfill",
+            task_description=f"Backfilling {res} OHLC for {len(subnets)} subnets from {start_unix} to {end_unix}",
+        )
+        return {"success": True, "task_id": task_id, "status": "started", "count": len(subnets)}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@log_tool_wrapper("upsert_subnet_ohlc_natural_time_to_db")
+def upsert_subnet_ohlc_natural_time_to_db(
+    netuid: int,
+    time_expr: str,
+    res: str = "1m",
+    db_path: Optional[str] = None,
+    window_seconds: int = 7 * 24 * 3600,
+) -> Dict[str, Any]:
+    """Parse a natural language time expression and upsert subnet OHLC into DB.
+
+    Examples: "last 24 hours", "yesterday", "from 2024-09-01 to 2024-09-02".
+    """
+    try:
+        pr = _parse_time_window.invoke({"expr": time_expr}) if hasattr(_parse_time_window, 'invoke') else _parse_time_window(time_expr)
+        if not pr or not pr.get("success"):
+            return {"success": False, "error": (pr or {}).get("error", "parse_failed")}
+        s = int(pr["start_unix"])
+        e = int(pr["end_unix"])
+        return upsert_subnet_ohlc_window_to_db.invoke({
+            "netuid": netuid, "start_unix": s, "end_unix": e, "res": res, "db_path": db_path, "window_seconds": window_seconds
+        })
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@log_tool_wrapper("upsert_multi_subnet_ohlc_natural_time_to_db_async")
+def upsert_multi_subnet_ohlc_natural_time_to_db_async(
+    netuids: List[int],
+    time_expr: str,
+    res: str = "1m",
+    db_path: Optional[str] = None,
+    window_seconds: int = 7 * 24 * 3600,
+    parallelism: int = 2,
+) -> Dict[str, Any]:
+    """Parse a natural time expression and backfill window for multiple subnets (async)."""
+    try:
+        pr = _parse_time_window.invoke({"expr": time_expr}) if hasattr(_parse_time_window, 'invoke') else _parse_time_window(time_expr)
+        if not pr or not pr.get("success"):
+            return {"success": False, "error": (pr or {}).get("error", "parse_failed")}
+        s = int(pr["start_unix"])
+        e = int(pr["end_unix"])
+        return upsert_multi_subnet_ohlc_window_to_db_async(
+            netuids=netuids,
+            start_unix=s,
+            end_unix=e,
+            res=res,
+            db_path=db_path,
+            window_seconds=window_seconds,
+            parallelism=parallelism,
+        )
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@log_tool_wrapper("handle_ohlc_request")
+def handle_ohlc_request(
+    request: str,
+    default_res: str = "1h",
+    db_path: Optional[str] = None,
+    async_op: bool = True,
+) -> Dict[str, Any]:
+    """Parse a natural-language OHLC request and execute DB-first upserts or previews.
+
+    Attempts to extract:
+      - subnets (IDs or names)
+      - time window (via parse_time_window)
+      - resolution (1m/5m/15m/1h/1d), default 1h
+      - intent: save/import/upsert to database vs preview
+
+    Returns a structured result or a 'need_additional_info' with missing fields.
+    """
+    try:
+        if not request or not str(request).strip():
+            return {"success": False, "error": "empty_request"}
+        txt = request.strip()
+        low = txt.lower()
+
+        # 1) Determine resolution
+        import re as _re
+        mres = _re.search(r"\b(1m|5m|15m|1h|1d)\b", low)
+        res = mres.group(1).lower() if mres else default_res
+        if not mres:
+            # wordy hints
+            if any(w in low for w in ["minute", "minutely", "per minute", "by the minute", "1 minute"]):
+                res = "1m"
+            elif any(w in low for w in ["hour", "hourly", "by the hour", "1 hour"]):
+                res = "1h"
+            elif any(w in low for w in ["day", "daily"]):
+                res = "1d"
+
+        # 2) Extract subnet identifiers
+        # Prefer explicit numbers anywhere
+        ids = [int(n) for n in _re.findall(r"\b(\d{1,4})\b", low)]
+        netuids: List[int] = []
+        # Also look after 'subnet(s)' keyword for possible names or IDs
+        msubs = _re.search(r"subnets?\s+([A-Za-z0-9_,\s\-and]+)", txt, _re.IGNORECASE)
+        candidates: List[str] = []
+        if msubs:
+            blob = msubs.group(1)
+            # split on commas and 'and'
+            for part in _re.split(r",|\band\b", blob, flags=_re.IGNORECASE):
+                part = part.strip()
+                if not part:
+                    continue
+                candidates.append(part)
+        # Merge numeric ids
+        netuids.extend(ids)
+        # Resolve any non-numeric identifiers via subnetTools.resolve_subnet_identifier
+        for c in candidates:
+            try:
+                if _re.fullmatch(r"\d{1,4}", c):
+                    n = int(c)
+                    if n not in netuids:
+                        netuids.append(n)
+                else:
+                    r = st.resolve_subnet_identifier(c)
+                    if isinstance(r, dict) and r.get("success"):
+                        n = int(r.get("netuid"))
+                        if n not in netuids:
+                            netuids.append(n)
+            except Exception:
+                continue
+
+        # Deduplicate
+        netuids = list(dict.fromkeys(netuids))
+
+        # 3) Parse time window
+        pr = _parse_time_window.invoke({"expr": txt}) if hasattr(_parse_time_window, 'invoke') else _parse_time_window(txt)
+        time_ok = bool(pr and pr.get("success"))
+
+        # 4) Determine DB intent
+        wants_db = any(k in low for k in ["save", "import", "upsert", "db", "datab"])  # 'datab' catches typos like 'databse'
+
+        missing = []
+        if not netuids:
+            missing.append("subnets")
+        if not time_ok:
+            missing.append("time_expr")
+        if res not in {"1m","5m","15m","1h","1d"}:
+            missing.append("resolution")
+
+        if missing:
+            return {
+                "success": False,
+                "need_additional_info": True,
+                "missing": missing,
+                "hint": {
+                    "examples": [
+                        "1) last 24 hours 1h for subnets 83 and 62 (save)",
+                        "2) from 2024-09-01 to 2024-09-02 1m for subnet Clique AI (save)",
+                        "3) past week 1d for subnets 15, 14 (save)"
+                    ],
+                    "detected_resolution": res,
+                    "detected_subnets": netuids,
+                }
+            }
+
+        # 5) Execute
+        if wants_db:
+            # Use natural-time DB-first
+            time_expr_for_echo = request
+            if len(netuids) == 1 and not async_op:
+                return upsert_subnet_ohlc_natural_time_to_db.invoke({
+                    "netuid": netuids[0], "time_expr": time_expr_for_echo, "res": res, "db_path": db_path
+                })
+            else:
+                return upsert_multi_subnet_ohlc_natural_time_to_db_async.invoke({
+                    "netuids": netuids, "time_expr": time_expr_for_echo, "res": res, "db_path": db_path
+                })
+        else:
+            # Preview mode: compute window and fetch for each subnet
+            if not time_ok:
+                return {"success": False, "error": "time_not_parsed"}
+            s = int(pr["start_unix"])  # type: ignore[index]
+            e = int(pr["end_unix"])    # type: ignore[index]
+            res_sec = {"1m": "60", "5m": "300", "15m": "900", "1h": "3600", "1d": "86400"}.get(res, "3600")
+            previews = []
+            for n in netuids:
+                try:
+                    r = fetch_subnet_ohlc(netuid=int(n), start_unix=s, end_unix=e, res=res_sec)
+                except Exception as ex:
+                    r = {"success": False, "error": str(ex)}
+                previews.append({"netuid": n, "result": r})
+            return {
+                "success": True,
+                "mode": "preview",
+                "interval": res,
+                "window": {"start_unix": s, "end_unix": e},
+                "previews": previews,
+            }
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+@_lc_tool
 @log_tool_wrapper("calculate_unstake_quote")
 def calculate_unstake_quote(
     alpha_amount: float,
@@ -714,7 +1310,7 @@ def save_all_subnets_ohlc_data_async(
         task_name="ohlc_data_collection",
         task_description=f"Collecting OHLC data for {max_subnet_id} subnets ({res} resolution, {hours_from_end}h)"
     )
-    
+
     return {
         "success": True,
         "task_id": task_id,
@@ -764,6 +1360,137 @@ def save_all_subnets_ohlc_data(
         per_call_delay=per_call_delay,
         enable_retry_logic=enable_retry_logic
     )
+
+# New: Background task to backfill and import to DB per subnet
+@log_tool_wrapper("save_all_subnets_ohlc_data_and_import")
+def save_all_subnets_ohlc_data_and_import(
+    hours_from_end: int = 1,
+    res: str = "1m",
+    max_subnet_id: int = 128,
+    filename_prefix: str = "all_subnets",
+    per_call_delay: float = 0.1,
+    enable_retry_logic: bool = True,
+    db_path: str | None = None,
+) -> Dict[str, Any]:
+    """Start a background job that fetches OHLC CSVs for all subnets and imports each into the DB.
+
+    Args:
+      hours_from_end: trailing window size in hours
+      res: interval token ('1m','5m','15m','1h','1d')
+      max_subnet_id: highest subnet ID to include
+      filename_prefix: prefix for CSV filenames
+      per_call_delay: delay between calls (sec)
+      enable_retry_logic: if true, honor api rate manager delays
+      db_path: optional db path; defaults to configured OHLC DB
+    """
+    from tools.background_task_manager import run_background_task
+
+    task_id = run_background_task(
+        task_function=_save_all_subnets_ohlc_data_and_import_sync,
+        task_kwargs={
+            "hours_from_end": hours_from_end,
+            "res": res,
+            "max_subnet_id": max_subnet_id,
+            "filename_prefix": filename_prefix,
+            "per_call_delay": per_call_delay,
+            "enable_retry_logic": enable_retry_logic,
+            "db_path": db_path,
+        },
+        task_name="ohlc_backfill_import",
+        task_description=f"Backfill+Import OHLC for all subnets ({res}, {hours_from_end}h)",
+    )
+    return {
+        "success": True,
+        "task_id": task_id,
+        "status": "started",
+        "message": f"Backfill+Import started in background (Task ID: {task_id}).",
+        "parameters": {
+            "subnets": max_subnet_id,
+            "resolution": res,
+            "hours": hours_from_end,
+        }
+    }
+
+def _save_all_subnets_ohlc_data_and_import_sync(
+    hours_from_end: int = 1,
+    res: str = "1m",
+    max_subnet_id: int = 128,
+    filename_prefix: str = "all_subnets",
+    per_call_delay: float = 0.1,
+    enable_retry_logic: bool = True,
+    db_path: str | None = None,
+) -> Dict[str, Any]:
+    """Synchronous implementation for the background job.
+    For each subnet, fetch CSV then import into DB table mapped by res.
+    """
+    import time as _time
+    from datetime import datetime
+    from tools.tools_ohlc_db import ohlc_import_csvs
+
+    results: List[Dict[str, Any]] = []
+    failures: List[Dict[str, Any]] = []
+    start_time = _time.time()
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M")
+
+    # Rate manager optional
+    rm = None
+    if enable_retry_logic:
+        try:
+            from tools.api_rate_manager import rate_manager as rm  # type: ignore
+        except Exception:
+            rm = None
+
+    end_unix = int(_time.time())
+    start_unix = end_unix - (hours_from_end * 3600)
+
+    def _fname(subnet_id: int) -> str:
+        return f"{filename_prefix}_subnet_{subnet_id}_ohlc_{res}_{hours_from_end}h_{timestamp}.csv"
+
+    for subnet_id in range(1, int(max_subnet_id) + 1):
+        try:
+            # Rate limiting
+            if rm is not None:
+                limits_status = rm.check_rate_limits()
+                if not limits_status["can_proceed"]:
+                    _time.sleep(limits_status["wait_time"])
+                subnet_delay = rm.get_subnet_delay(subnet_id)
+                _time.sleep(subnet_delay)
+
+            # Export to CSV
+            rows_written = st.fetch_subnet_ohlc_windowed_to_csv(
+                netuid=subnet_id,
+                start_unix=start_unix,
+                end_unix=end_unix,
+                res=res,
+                window_seconds=hours_from_end * 3600,
+                out_name=_fname(subnet_id),
+            )
+
+            # Import into DB if rows exist
+            if rows_written > 0:
+                csv_path = f"data/subnetOHLC/{_fname(subnet_id)}"
+                payload = {"db_path": db_path, "interval": res, "csv_files": [csv_path]}
+                ohlc_import_csvs(**payload)
+                results.append({"netuid": subnet_id, "rows": rows_written, "file": csv_path})
+            else:
+                results.append({"netuid": subnet_id, "rows": 0})
+
+            if per_call_delay and per_call_delay > 0:
+                _time.sleep(per_call_delay)
+        except Exception as e:
+            failures.append({"netuid": subnet_id, "error": str(e)})
+            continue
+
+    duration = _time.time() - start_time
+    return {
+        "success": len(failures) == 0,
+        "duration_sec": round(duration, 2),
+        "completed": len(results),
+        "failed": failures,
+        "imported": sum(1 for r in results if r.get("rows", 0) > 0),
+        "results": results,
+        "message": f"Backfill+Import completed for {len(results)} subnets (res={res}, last {hours_from_end}h)",
+    }
 
 def _save_all_subnets_ohlc_data_sync(
     hours_from_end: int = 1,

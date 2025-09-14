@@ -62,6 +62,34 @@ class AnomalyDetectorService:
         except Exception:
             return {}
 
+    # ---- Config accessors for hot-apply ----
+    def get_config(self) -> Dict[str, Any]:
+        try:
+            return {
+                "interval_seconds": int(self.interval_seconds),
+                "threshold": float(self.threshold),
+            }
+        except Exception:
+            return {"interval_seconds": int(self.interval_seconds or 900), "threshold": float(self.threshold or 2.5)}
+
+    def update_config(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            if cfg is None:
+                cfg = {}
+            if "interval_seconds" in cfg:
+                try:
+                    self.interval_seconds = max(60, int(cfg["interval_seconds"]))
+                except Exception:
+                    pass
+            if "threshold" in cfg:
+                try:
+                    self.threshold = float(cfg["threshold"])
+                except Exception:
+                    pass
+            return {"success": True, "config": self.get_config()}
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
     def run_now(self) -> Dict[str, Any]:
         try:
             return self._cycle()

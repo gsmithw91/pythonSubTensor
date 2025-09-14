@@ -504,11 +504,15 @@ def get_orchestrator_system_template(agents_docs_dir: str = None) -> str:
     # Load service registry knowledge
     service_knowledge = _load_service_registry_knowledge()
     
-    # Get all available agents
-    available_agents = loader.list_available_agents()
+    # Optional compact mode to minimize prompt size and latency
+    import os as _os
+    compact = (_os.getenv('ORCHESTRATOR_COMPACT', '').lower() in ('1','true','yes'))
+
+    # Get all available agents unless compact mode is enabled
+    available_agents = loader.list_available_agents() if not compact else []
     
     # Remove orchestrator from the list to avoid recursion
-    if 'orchestrator_agent' in available_agents:
+    if not compact and 'orchestrator_agent' in available_agents:
         available_agents.remove('orchestrator_agent')
     
     # Build comprehensive agent knowledge base
@@ -557,7 +561,7 @@ def get_orchestrator_system_template(agents_docs_dir: str = None) -> str:
 
 # COMPREHENSIVE AGENT ECOSYSTEM KNOWLEDGE
 
-You have deep knowledge of all {len(agent_knowledge)} specialized agents in the Bittensor ecosystem. Use this knowledge to:
+You have deep knowledge of {len(agent_knowledge)} specialized agents in the Bittensor ecosystem. Use this knowledge to:
 - Route requests to the most appropriate agent(s)
 - Understand agent capabilities and limitations
 - Design efficient multi-agent workflows

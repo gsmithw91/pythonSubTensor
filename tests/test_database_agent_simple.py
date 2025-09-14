@@ -74,13 +74,13 @@ def test_database_agent():
         print("   ✅ SQLite connections functional")
         print("   ✅ Ready for orchestrator integration")
         
-        return True
+        assert True
         
     except Exception as e:
         print(f"\n❌ Database Agent Test Failed: {e}")
         import traceback
         traceback.print_exc()
-        return False
+        assert False, "Database Agent basic test failed"
 
 def test_orchestrator_integration():
     """Test orchestrator integration"""
@@ -97,7 +97,7 @@ def test_orchestrator_integration():
             print(f"   🔧 Module: {db_agent_info['module']}")
         else:
             print("   ❌ Database agent not found in registry")
-            return False
+            assert False, "Database agent not found in registry"
         
         # Test direct execution function
         test_result = _execute_database_agent_direct(
@@ -111,11 +111,11 @@ def test_orchestrator_integration():
             print(f"   ⚠️  Direct execution returned: {test_result}")
         
         print("   ✅ Orchestrator integration functional")
-        return True
+        assert True
         
     except Exception as e:
         print(f"   ❌ Orchestrator integration failed: {e}")
-        return False
+        assert False, "Orchestrator integration failed"
 
 if __name__ == "__main__":
     print("🗄️ Database Agent Comprehensive Test\n")

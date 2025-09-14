@@ -13,7 +13,24 @@ from typing import Any, Dict, List, Optional
 from datetime import datetime
 import json
 
-from services.core.generic_db_service import get_generic_db_service
+try:
+    from services.core.generic_db_service import get_generic_db_service
+except Exception:
+    # Ensure repo root is on sys.path and retry import
+    try:
+        import sys
+        from pathlib import Path
+        root = str(Path(__file__).resolve().parents[1])
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        # Evict any shadowed module loaded from elsewhere
+        modname = 'services.core.generic_db_service'
+        if modname in sys.modules:
+            del sys.modules[modname]
+        from services.core.generic_db_service import get_generic_db_service  # type: ignore
+    except Exception as _e:  # pragma: no cover
+        raise
+from tools.tools_subnet import fetch_subnets_live as _fetch_subnets_live
 
 
 def _ensure_tables() -> None:
@@ -35,10 +52,17 @@ def _ensure_tables() -> None:
     db.create_index("subnet_registry", ["name"], if_not_exists=True)
 
 
-def upsert_subnet_rows(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Upsert parsed btcli subnet list rows into subnet_registry.
+def upsert_subnet_rows(rows: List[Dict[str, Any]], *, export_csv: bool = False, csv_path: Optional[str] = None) -> Dict[str, Any]:
+    """Upsert subnet metadata rows into the `subnet_registry` table.
 
-    Accepts rows with keys like Netuid/Name and normalized numeric fields.
+    Args:
+        rows: List of dicts with at least `netuid`/`Netuid` and optional `name`,
+              `price_tau_per_alpha`, `emission_tau`, `market_cap_tau`.
+        export_csv: If True, also write a compact CSV snapshot to `data/subnet_registry.csv`.
+        csv_path: Optional explicit CSV path to write instead of default.
+
+    Returns:
+        Dict with `success`, `upserted`, and optional `csv_path` on success.
     """
     _ensure_tables()
     db = get_generic_db_service()
@@ -68,11 +92,31 @@ def upsert_subnet_rows(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     if not to_upsert:
         return {"success": True, "upserted": 0}
     res = db.upsert_rows("subnet_registry", to_upsert, key_columns=["netuid"]) or {}
-    return {"success": bool(res.get("success", True)), "upserted": res.get("upserted", len(to_upsert))}
+    out = {"success": bool(res.get("success", True)), "upserted": res.get("upserted", len(to_upsert))}
+    # Optional CSV export
+    try:
+        if export_csv or csv_path:
+            import os
+            import csv
+            dest = csv_path or os.path.join("data", "subnet_registry.csv")
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, "w", newline="", encoding="utf-8") as f:
+                w = csv.DictWriter(f, fieldnames=["netuid","name","price_tau_per_alpha","emission_tau","market_cap_tau","updated_at"])
+                w.writeheader()
+                for r in to_upsert:
+                    w.writerow({k: r.get(k) for k in w.fieldnames})
+            out["csv_path"] = dest
+    except Exception:
+        pass
+    return out
 
 
 def get_subnet_registry() -> Dict[str, Any]:
-    """Return all rows from subnet_registry."""
+    """Fetch all rows from `subnet_registry` ordered by `netuid`.
+
+    Returns:
+        Dict with `success` (bool) and `rows` (list of records).
+    """
     _ensure_tables()
     db = get_generic_db_service()
     sql = "SELECT netuid, name, price_tau_per_alpha, emission_tau, market_cap_tau, updated_at FROM subnet_registry ORDER BY netuid"
@@ -80,6 +124,14 @@ def get_subnet_registry() -> Dict[str, Any]:
 
 
 def get_subnet_by_netuid(netuid: int) -> Dict[str, Any]:
+    """Fetch a single subnet record by `netuid` from `subnet_registry`.
+
+    Args:
+        netuid: Subnet id to look up.
+
+    Returns:
+        Dict with `success` (bool) and `rows` (list with 0 or 1 record).
+    """
     _ensure_tables()
     db = get_generic_db_service()
     sql = "SELECT netuid, name, price_tau_per_alpha, emission_tau, market_cap_tau, updated_at FROM subnet_registry WHERE netuid=?"
@@ -87,12 +139,35 @@ def get_subnet_by_netuid(netuid: int) -> Dict[str, Any]:
 
 
 def get_subnet_name_map() -> Dict[str, Any]:
-    """Return { netuid: name } mapping."""
+    """Return a { netuid: name } mapping derived from `subnet_registry`.
+
+    Returns:
+        Dict with `success` (bool), `mapping` (dict[str,str]) and `count`.
+    """
     res = get_subnet_registry()
     mapping: Dict[str, str] = {}
     for row in res.get("rows", []) or []:
         mapping[str(row.get("netuid"))] = row.get("name") or f"Subnet {row.get('netuid')}"
     return {"success": True, "mapping": mapping, "count": len(mapping)}
+
+
+def refresh_subnet_registry_from_live(export_csv: bool = False) -> Dict[str, Any]:
+    """Fetch live subnet data and upsert into the registry table.
+
+    Uses tools_subnet.fetch_subnets_live() normalized rows and writes them into
+    `subnet_registry`. Optionally exports a compact CSV snapshot.
+
+    Args:
+        export_csv: Whether to also write `data/subnet_registry.csv`.
+
+    Returns:
+        Dict with `success` and `upserted` row count.
+    """
+    try:
+        rows = _fetch_subnets_live.invoke({}) if hasattr(_fetch_subnets_live, 'invoke') else _fetch_subnets_live()
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+    return upsert_subnet_rows(rows, export_csv=export_csv)
 
 
 def _to_float(x: Any) -> Optional[float]:
@@ -106,4 +181,3 @@ def _to_float(x: Any) -> Optional[float]:
             return float(s)
         except Exception:
             return None
-

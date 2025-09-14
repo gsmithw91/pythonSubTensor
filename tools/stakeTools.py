@@ -8,6 +8,26 @@ import time
 from typing import List, Optional, Dict, Any, Tuple
 from logs.logger import log_command_execution
 
+# YAML-first config helpers
+def __cfg():
+    try:
+        from tools.config_utils import load_cfg
+        return load_cfg()
+    except Exception:
+        return {}
+
+def __cfg_get_str(path: str, env: str, default: str = "") -> str:
+    try:
+        from tools.config_utils import get_str
+        return get_str(__cfg(), path, env_name=env, default=default)
+    except Exception:
+        import os as _os
+        return _os.getenv(env, default)
+
+def __default_wallet_name() -> str:
+    # Prefer YAML wallet.coldkey_name, fallback env COLDKEY_WALLET_NAME, then TestWallet
+    return __cfg_get_str("wallet.coldkey_name", "COLDKEY_WALLET_NAME", "TestWallet")
+
 # Get the btcli path from the virtual environment
 BTCLI_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), '.venv', 'bin', 'btcli')
 
@@ -415,6 +435,8 @@ def wallet_balance(wallet_name: Optional[str] = None) -> int:
     cmd = ["btcli", "wallet", "balance"]
     if wallet_name:
         cmd += ["--wallet_name", wallet_name]
+    else:
+        cmd += ["--wallet_name", __default_wallet_name()]
     return _run_interactive(cmd)
 
 
@@ -425,8 +447,8 @@ def wallet_balance_json(wallet_name: Optional[str] = None) -> Dict[str, Any]:
     # Mock path for tests/safe runs
     if os.getenv("MOCK_STAKE_EXEC", "0") in ("1", "true", "True"):
         rows = [{
-            "wallet": wallet_name or os.getenv("COLDKEY_WALLET_NAME", "TestWallet"),
-            "coldkey": os.getenv("COLDKEY_WALLET_NAME", "TestWallet"),
+            "wallet": wallet_name or __default_wallet_name(),
+            "coldkey": __default_wallet_name(),
             "free_tao": 10.0,
             "staked_tao": 0.0,
             "total_tao": 10.0,
@@ -437,6 +459,8 @@ def wallet_balance_json(wallet_name: Optional[str] = None) -> Dict[str, Any]:
     cmd = ["btcli", "wallet", "balance", "--json-output"]
     if wallet_name:
         cmd += ["--wallet.name", wallet_name]
+    else:
+        cmd += ["--wallet.name", __default_wallet_name()]
     code, out, err = _run_capture(cmd)
     if code != 0:
         raise RuntimeError(err or out or f"wallet balance failed: {code}")
@@ -599,6 +623,8 @@ def stake_list(wallet_name: Optional[str] = None) -> int:
     cmd = ["btcli", "stake", "list"]
     if wallet_name:
         cmd += ["--wallet_name", wallet_name]
+    else:
+        cmd += ["--wallet_name", __default_wallet_name()]
     return _run_interactive(cmd)
 
 
@@ -620,6 +646,8 @@ def stake_list_json(
     base = ["btcli", "stake", "list", "--json-output"]
     if wallet_name:
         base += ["--wallet.name", wallet_name]
+    else:
+        base += ["--wallet.name", __default_wallet_name()]
     if wallet_hotkey:
         base += ["--wallet.hotkey", wallet_hotkey]
     if extra_args:
@@ -662,6 +690,8 @@ def stake_list_exec(
     base = ["btcli", "stake", "list"]
     if wallet_name:
         base += ["--wallet.name", wallet_name]
+    else:
+        base += ["--wallet.name", __default_wallet_name()]
     if wallet_hotkey:
         base += ["--wallet.hotkey", wallet_hotkey]
     if extra_args:
@@ -687,6 +717,9 @@ def stake_add(
         cmd += ["-n", netuids_csv]
     if amount:
         cmd += ["--amount", str(amount)]
+    # Ensure a default wallet is provided interactively as well
+    if __default_wallet_name():
+        cmd += ["--wallet_name", __default_wallet_name()]
     return _run_interactive(cmd)
 
 
@@ -834,7 +867,10 @@ def stake_transfer() -> int:
     Run `btcli stake transfer` interactively (choose source, amount, and destination).
     This operation changes the ownership of stake to another coldkey.
     """
-    return _run_interactive(["btcli", "stake", "transfer"])
+    cmd = ["btcli", "stake", "transfer"]
+    if __default_wallet_name():
+        cmd += ["--wallet_name", __default_wallet_name()]
+    return _run_interactive(cmd)
 
 
 def stake_transfer_exec(
@@ -890,7 +926,10 @@ def stake_move() -> int:
     Run `btcli stake move` interactively to move stake between validators/subnets
     without changing ownership.
     """
-    return _run_interactive(["btcli", "stake", "move"])
+    cmd = ["btcli", "stake", "move"]
+    if __default_wallet_name():
+        cmd += ["--wallet_name", __default_wallet_name()]
+    return _run_interactive(cmd)
 
 
 def stake_move_exec(

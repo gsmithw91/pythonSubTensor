@@ -14,11 +14,9 @@ from typing import Dict, Any, List, Optional, Iterable
 
 import pandas as pd
 
-try:
-    from langchain_core.tools import tool as _lc_tool
-except Exception:  # optional dependency
-    def _lc_tool(func):
-        return func
+# Always keep these functions directly callable in tests and scripts.
+def _lc_tool(func):
+    return func
 
 from config.logging_config import get_logger
 from logs.logger import setup_logger
@@ -83,21 +81,44 @@ def _normalize_df_columns(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-@_lc_tool
-def ohlc_create_schema(db_path: str, drop_existing: bool = False) -> Dict[str, Any]:
-    """Create per-interval OHLC tables with composite primary keys.
+from tools.config_utils import load_cfg, get_str
 
-    Tables: ohlc_1m, ohlc_5m, ohlc_15m, ohlc_1h, ohlc_1d
-    Columns: netuid INTEGER, timestamp_unix INTEGER, open REAL, high REAL, low REAL, close REAL, volume REAL NULL
+
+def _default_ohlc_db() -> str:
+    cfg = load_cfg()
+    return get_str(cfg, "database.ohlc_db_path", env_name="OHLC_DB_PATH", default="data/market_data.db")
+
+
+@_lc_tool
+def ohlc_create_schema(db_path: Optional[str] = None, drop_existing: bool = False) -> Dict[str, Any]:
+    """Create/upgrade per-interval OHLC tables, indexes, triggers, and views.
+
+    Tables (per-interval): ohlc_1m, ohlc_5m, ohlc_15m, ohlc_1h, ohlc_1d
+    Columns: netuid, timestamp_unix, open, high, low, close, volume (NULL), source (TEXT NULL), created_at (INTEGER), updated_at (INTEGER)
     PK: (netuid, timestamp_unix)
+
+    Views:
+      - v_latest_ohlc_<interval>: latest candle per subnet
+      - v_ohlc_all: union of all interval tables with an 'interval' column
     """
     try:
+        db_path = db_path or _default_ohlc_db()
         _ensure_dir(db_path)
         with sqlite3.connect(db_path) as conn:
             cur = conn.cursor()
-            def mk(table: str):
+
+            def _table_has_column(table: str, col: str) -> bool:
+                cur.execute(f"PRAGMA table_info({table})")
+                info = cur.fetchall()
+                for _, name, *_ in info:
+                    if str(name).lower() == col.lower():
+                        return True
+                return False
+
+            def _ensure_table(table: str):
                 if drop_existing:
                     cur.execute(f"DROP TABLE IF EXISTS {table}")
+                # Base table
                 cur.execute(
                     f"""
                     CREATE TABLE IF NOT EXISTS {table} (
@@ -108,26 +129,106 @@ def ohlc_create_schema(db_path: str, drop_existing: bool = False) -> Dict[str, A
                         low REAL NOT NULL,
                         close REAL NOT NULL,
                         volume REAL,
+                        source TEXT,
+                        created_at INTEGER,
+                        updated_at INTEGER,
                         PRIMARY KEY (netuid, timestamp_unix)
                     )
                     """
                 )
-            for t in ("ohlc_1m","ohlc_5m","ohlc_15m","ohlc_1h","ohlc_1d"):
-                mk(t)
+                # Add missing columns if upgrading existing schema
+                for col, ddl in (
+                    ("source", f"ALTER TABLE {table} ADD COLUMN source TEXT"),
+                    ("created_at", f"ALTER TABLE {table} ADD COLUMN created_at INTEGER"),
+                    ("updated_at", f"ALTER TABLE {table} ADD COLUMN updated_at INTEGER"),
+                ):
+                    try:
+                        if not _table_has_column(table, col):
+                            cur.execute(ddl)
+                    except Exception:
+                        pass
+
+                # Indexes
+                cur.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_netuid_ts ON {table} (netuid, timestamp_unix)")
+                cur.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_ts ON {table} (timestamp_unix)")
+
+                # Triggers to maintain created_at/updated_at
+                cur.execute(
+                    f"""
+                    CREATE TRIGGER IF NOT EXISTS trg_{table}_insert
+                    AFTER INSERT ON {table}
+                    BEGIN
+                        UPDATE {table}
+                        SET created_at = COALESCE(created_at, strftime('%s','now')),
+                            updated_at = strftime('%s','now')
+                        WHERE netuid = NEW.netuid AND timestamp_unix = NEW.timestamp_unix;
+                    END;
+                    """
+                )
+                cur.execute(
+                    f"""
+                    CREATE TRIGGER IF NOT EXISTS trg_{table}_update
+                    AFTER UPDATE ON {table}
+                    BEGIN
+                        UPDATE {table}
+                        SET updated_at = strftime('%s','now')
+                        WHERE netuid = NEW.netuid AND timestamp_unix = NEW.timestamp_unix;
+                    END;
+                    """
+                )
+
+            intervals = ("ohlc_1m","ohlc_5m","ohlc_15m","ohlc_1h","ohlc_1d")
+            for t in intervals:
+                _ensure_table(t)
+
+            # Latest-per-subnet views
+            for t in intervals:
+                cur.execute(
+                    f"""
+                    CREATE VIEW IF NOT EXISTS v_latest_{t} AS
+                    SELECT t.* FROM {t} t
+                    JOIN (
+                        SELECT netuid, MAX(timestamp_unix) AS max_ts
+                        FROM {t}
+                        GROUP BY netuid
+                    ) m
+                    ON t.netuid = m.netuid AND t.timestamp_unix = m.max_ts
+                    """
+                )
+
+            # Union view across all intervals
+            cur.execute(
+                """
+                CREATE VIEW IF NOT EXISTS v_ohlc_all AS
+                SELECT '1m' AS interval, * FROM ohlc_1m
+                UNION ALL SELECT '5m', * FROM ohlc_5m
+                UNION ALL SELECT '15m', * FROM ohlc_15m
+                UNION ALL SELECT '1h', * FROM ohlc_1h
+                UNION ALL SELECT '1d', * FROM ohlc_1d
+                """
+            )
+
             conn.commit()
+
         logger.info(f"OHLC schema ready at {db_path}")
-        return {"success": True, "database": db_path, "tables": ["ohlc_1m","ohlc_5m","ohlc_15m","ohlc_1h","ohlc_1d"]}
+        return {
+            "success": True,
+            "database": db_path,
+            "tables": list(intervals),
+            "views": [f"v_latest_{t}" for t in intervals] + ["v_ohlc_all"],
+        }
     except Exception as e:
         return {"success": False, "error": str(e)}
 
 
 @_lc_tool
-def ohlc_upsert_rows(db_path: str, interval: str, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+def ohlc_upsert_rows(db_path: Optional[str], interval: str, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Upsert OHLC rows for an interval. Rows must include netuid, timestamp_unix, open, high, low, close, volume?"""
     try:
         if not rows:
             return {"success": True, "inserted": 0}
         table = _sanitize_interval(interval)
+        db_path = db_path or _default_ohlc_db()
         _ensure_dir(db_path)
         with sqlite3.connect(db_path) as conn:
             cur = conn.cursor()
@@ -160,10 +261,11 @@ def ohlc_upsert_rows(db_path: str, interval: str, rows: List[Dict[str, Any]]) ->
 
 
 @_lc_tool
-def ohlc_import_csvs(db_path: str, interval: str, csv_files: List[str], infer_netuid_from_filename: bool = True) -> Dict[str, Any]:
+def ohlc_import_csvs(db_path: Optional[str], interval: str, csv_files: List[str], infer_netuid_from_filename: bool = True) -> Dict[str, Any]:
     """Import CSV files to an interval table. Accepts normalized columns; attempts to infer netuid if missing."""
     try:
         table = _sanitize_interval(interval)
+        db_path = db_path or _default_ohlc_db()
         _ensure_dir(db_path)
         total = 0
         with sqlite3.connect(db_path) as conn:
@@ -214,7 +316,7 @@ def ohlc_import_csvs(db_path: str, interval: str, csv_files: List[str], infer_ne
 
 @_lc_tool
 def ohlc_query(
-    db_path: str,
+    db_path: Optional[str],
     interval: str,
     netuids: Optional[List[int]] = None,
     start_unix: Optional[int] = None,
@@ -224,6 +326,7 @@ def ohlc_query(
     """Query OHLC rows by interval with optional filters."""
     try:
         table = _sanitize_interval(interval)
+        db_path = db_path or _default_ohlc_db()
         clauses: List[str] = []
         params: List[Any] = []
         if netuids:

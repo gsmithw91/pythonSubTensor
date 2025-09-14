@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from __future__ import annotations
 """
 Discord Chat Handler
 
@@ -20,6 +21,8 @@ from config.logging_config import get_logger
 discord_chat_logger = get_logger("discord_chat_handler", extra={"service":"discord"})
 
 from config.logging_config import get_logger as _get_logger
+from config.services_config_loader import get_services_config_int
+from logs.logger import log_discord_conversation
 logger = _get_logger("discord_chat", extra={"service":"discord"})
 
 
@@ -103,19 +106,43 @@ class ChatHandler:
         except Exception as e:
             logger.debug(f"Failed to update status message: {e}")
     
-    async def send_orchestrator_request(self, content: str, session_id: str) -> Dict[str, Any]:
+    async def send_orchestrator_request(self, content: str, session_id: str, capabilities: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Send request to orchestrator backend."""
         def _make_request():
             url = f"{self.config.backend_base_url}/api/chat"
             # Allow extra read timeout buffer beyond orchestrator chat timeout
             try:
-                buffer = int(os.getenv("DISCORD_CHAT_READ_TIMEOUT_BUFFER", "60"))
+                buffer = int(get_services_config_int("discord.chat_read_timeout_buffer", "DISCORD_CHAT_READ_TIMEOUT_BUFFER", 60))
             except Exception:
                 buffer = 60
             read_timeout = max(30, self.config.chat_timeout_seconds + buffer)
+            # Compose supplemental Discord context to help orchestrator route intent and permissions
+            default_caps = {"admin_only": True, "can_execute_stake": False}
+            discord_context: Dict[str, Any] = {}
+            try:
+                # Best-effort import to avoid circulars
+                from .discord_bot_config import DiscordBotConfig  # type: ignore
+                # We can’t access the user ID here directly; include session-only context.
+                # Downstream, the backend will fetch per-session history and can ask clarifying questions.
+                discord_context = {
+                    "source": "discord",
+                    "capabilities": (capabilities if capabilities is not None else default_caps),
+                }
+            except Exception:
+                # Even if imports fail, include default capabilities for consistent behavior
+                discord_context = {
+                    "source": "discord",
+                    "capabilities": (capabilities if capabilities is not None else default_caps),
+                }
+
+            payload = {
+                "message": content,
+                "session_id": session_id,
+                "context": discord_context,
+            }
             response = requests.post(
                 url,
-                json={"message": content, "session_id": session_id},
+                json=payload,
                 timeout=(10, read_timeout),
             )
             response.raise_for_status()
@@ -184,9 +211,47 @@ class ChatHandler:
                     session_id = self.thread_manager.session_manager.get_session_id(channel_id)
                     
                     logger.info(f"Processing chat message in {'thread' if hasattr(target_channel, 'parent') else 'channel'} {channel_id}, session: {session_id}")
+                    # Structured inbound log
+                    if getattr(self.config, 'conversation_logging_enabled', True):
+                        try:
+                            trunc = int(getattr(self.config, 'conversation_log_truncate_chars', 800) or 800)
+                            log_discord_conversation(
+                                event="inbound",
+                                user_id=int(message.author.id) if getattr(message, 'author', None) else None,
+                                username=getattr(message.author, 'name', None),
+                                guild_id=int(message.guild.id) if message.guild is not None else None,
+                                channel_id=int(getattr(target_channel, 'id', 0)) or str(getattr(target_channel, 'id', '')),
+                                channel_type=("dm" if message.guild is None else ("thread" if hasattr(target_channel, 'parent') else "channel")),
+                                thread_id=int(getattr(target_channel, 'id', 0)) if hasattr(target_channel, 'parent') else None,
+                                message_id=int(getattr(message, 'id', 0)) or None,
+                                session_id=session_id,
+                                is_admin=bool(self.config.admin_user_ids and int(message.author.id) in self.config.admin_user_ids),
+                                is_dm=(message.guild is None),
+                                content=(content[:trunc] if isinstance(content, str) else content),
+                                success=True,
+                            )
+                        except Exception:
+                            pass
                     
-                    # Send request to orchestrator
-                    response = await self.send_orchestrator_request(content, session_id)
+                    # Determine capability flags for orchestrator
+                    is_admin = False
+                    can_write = False
+                    try:
+                        # self.config is DiscordBotConfig
+                        is_admin = bool(self.config.admin_user_ids and int(message.author.id) in self.config.admin_user_ids)
+                        can_write = bool(self.config.stake_write_admin_ids and int(message.author.id) in self.config.stake_write_admin_ids)
+                    except Exception:
+                        is_admin = False
+                        can_write = False
+
+                    caps = {
+                        "is_admin": is_admin,
+                        "can_execute_stake": can_write,
+                        "dm": (message.guild is None),
+                    }
+
+                    # Send request to orchestrator with capabilities
+                    response = await self.send_orchestrator_request(content, session_id, caps)
                     
                     # Calculate elapsed time
                     elapsed = (time.monotonic() - start_time) if hasattr(time, 'monotonic') else 0
@@ -206,6 +271,28 @@ class ChatHandler:
                     self.metrics["commands"] += 1
                     
                     logger.info(f"Chat response sent successfully in {elapsed:.2f}s")
+                    # Structured outbound log
+                    if getattr(self.config, 'conversation_logging_enabled', True):
+                        try:
+                            trunc = int(getattr(self.config, 'conversation_log_truncate_chars', 800) or 800)
+                            log_discord_conversation(
+                                event="outbound",
+                                user_id=int(message.author.id) if getattr(message, 'author', None) else None,
+                                username=getattr(message.author, 'name', None),
+                                guild_id=int(message.guild.id) if message.guild is not None else None,
+                                channel_id=int(getattr(target_channel, 'id', 0)) or str(getattr(target_channel, 'id', '')),
+                                channel_type=("dm" if message.guild is None else ("thread" if hasattr(target_channel, 'parent') else "channel")),
+                                thread_id=int(getattr(target_channel, 'id', 0)) if hasattr(target_channel, 'parent') else None,
+                                message_id=int(getattr(message, 'id', 0)) or None,
+                                session_id=session_id,
+                                is_admin=is_admin,
+                                is_dm=(message.guild is None),
+                                response=(response_text[:trunc] if isinstance(response_text, str) else response_text),
+                                success=True,
+                                latency_ms=int(elapsed * 1000) if elapsed else None,
+                            )
+                        except Exception:
+                            pass
                     
                 except Exception as e:
                     import requests as _requests
@@ -249,6 +336,29 @@ class ChatHandler:
                             pass
                         try:
                             await target_channel.send(f"Error: {e}")
+                        except Exception:
+                            pass
+                    # Structured error log
+                    if getattr(self.config, 'conversation_logging_enabled', True):
+                        try:
+                            trunc = int(getattr(self.config, 'conversation_log_truncate_chars', 800) or 800)
+                            log_discord_conversation(
+                                event="error",
+                                user_id=int(message.author.id) if getattr(message, 'author', None) else None,
+                                username=getattr(message.author, 'name', None),
+                                guild_id=int(message.guild.id) if message.guild is not None else None,
+                                channel_id=int(getattr(target_channel, 'id', 0)) or str(getattr(target_channel, 'id', '')),
+                                channel_type=("dm" if message.guild is None else ("thread" if hasattr(target_channel, 'parent') else "channel")),
+                                thread_id=int(getattr(target_channel, 'id', 0)) if hasattr(target_channel, 'parent') else None,
+                                message_id=int(getattr(message, 'id', 0)) or None,
+                                session_id=session_id,
+                                is_admin=is_admin,
+                                is_dm=(message.guild is None),
+                                content=(content[:trunc] if isinstance(content, str) else content),
+                                reason=str(e),
+                                success=False,
+                                latency_ms=int(elapsed * 1000) if elapsed else None,
+                            )
                         except Exception:
                             pass
                     # Update metrics

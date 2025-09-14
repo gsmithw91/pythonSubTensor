@@ -83,11 +83,27 @@ def get_logger(name: str, extra: Optional[Dict[str, str]] = None) -> Logger:
 
 
 def setup_logging() -> None:
-    level = _level_from_env(os.getenv("LOG_LEVEL"), logging.INFO)
-    fmt = (os.getenv("LOG_FORMAT") or "console").lower()
-    log_file = os.getenv("LOG_FILE")
+    # Prefer YAML config when available, with env var overrides for compatibility
+    cfg = {}
+    try:
+        from config.loader import load_config as _load_cfg
+        cfg = _load_cfg()
+    except Exception:
+        cfg = {}
+
+    level_name = os.getenv("LOG_LEVEL") or ((cfg.get("logging") or {}).get("level") if isinstance(cfg.get("logging"), dict) else None)
+    level = _level_from_env(level_name, logging.INFO)
+    fmt = (os.getenv("LOG_FORMAT") or ((cfg.get("logging") or {}).get("format") if isinstance(cfg.get("logging"), dict) else None) or "console").lower()
+    log_file = os.getenv("LOG_FILE") or ((cfg.get("logging") or {}).get("file") if isinstance(cfg.get("logging"), dict) else None)
     stake_exec_file = os.getenv("STAKE_EXEC_LOG_FILE", "logs/stake_exec.log")
-    module_levels = os.getenv("LOG_MODULE_LEVELS", "")
+    # Dedicated conversation log for Discord (YAML-supported)
+    convo_cfg = {}
+    try:
+        convo_cfg = ((cfg.get("logging") or {}).get("discord_conversation") or {}) if isinstance(cfg.get("logging"), dict) else {}
+    except Exception:
+        convo_cfg = {}
+    discord_convo_file = os.getenv("DISCORD_CONVO_LOG_FILE") or (convo_cfg.get("file") if isinstance(convo_cfg, dict) else None) or "logs/discord_conversation.log"
+    module_levels = os.getenv("LOG_MODULE_LEVELS") or ((cfg.get("logging") or {}).get("module_levels") if isinstance(cfg.get("logging"), dict) else "")
 
     root = logging.getLogger()
     root.handlers.clear()
@@ -111,6 +127,27 @@ def setup_logging() -> None:
         file_handler.setLevel(level)
         file_handler.setFormatter(JsonFormatter())
         root.addHandler(file_handler)
+
+    # Optional dedicated Discord conversation log file for structured transcripts
+    # Captures records only from the 'discord_conversation' logger
+    try:
+        if discord_convo_file:
+            os.makedirs(os.path.dirname(discord_convo_file), exist_ok=True)
+
+            class _DiscordConvoOnly(logging.Filter):
+                def filter(self, record: LogRecord) -> bool:  # type: ignore[override]
+                    return (record.name or "").startswith("discord_conversation")
+
+            convo_handler = RotatingFileHandler(discord_convo_file, maxBytes=5_000_000, backupCount=5)
+            convo_level_name = os.getenv("DISCORD_CONVO_LOG_LEVEL") or (convo_cfg.get("level") if isinstance(convo_cfg, dict) else None)
+            convo_handler.setLevel(_level_from_env(convo_level_name, logging.INFO))
+            # Use JSON for easier downstream analysis
+            convo_handler.setFormatter(JsonFormatter())
+            convo_handler.addFilter(_DiscordConvoOnly())
+            root.addHandler(convo_handler)
+    except Exception:
+        # Non-fatal; continue with base logging
+        pass
 
     # Optional dedicated stake execution log file for high-signal tracing
     # Captures records from stake/btcli tooling to a separate rotating file
@@ -153,7 +190,7 @@ def setup_logging() -> None:
                 _MODULE_LEVELS[mod.strip()] = resolved
 
     # Optional SQLA echo passthrough
-    if os.getenv("LOG_SQLA_ECHO") in ("1", "true", "True"):
+    if (os.getenv("LOG_SQLA_ECHO") or str(((cfg.get("logging") or {}).get("sqla_echo") if isinstance(cfg.get("logging"), dict) else 0))).lower() in ("1", "true", "True"):
         logging.getLogger("sqlalchemy.engine").setLevel(logging.INFO)
 
 

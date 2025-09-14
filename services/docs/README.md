@@ -237,6 +237,19 @@ Each service accepts configuration parameters during initialization, allowing fo
 ## 🆕 Notable Recent Changes
 - Standardized BaseService interface: `name`, `version`, `status()`, `health_check()`, `get_metrics()` added to core/data/alerts/notify/discord/execution services.
 - `discord_bot_service_enhanced.py`: added `bot` property and backward-compatible alias `DiscordBotService = EnhancedDiscordBotService`.
+
+### Discord Conversation Logging
+
+- Structured conversation logs are emitted to `logs/discord_conversation.log` (JSON format).
+- Configure via environment variables:
+  - `DISCORD_CONVO_LOG_FILE` (default: `logs/discord_conversation.log`)
+  - `DISCORD_CONVO_LOG_LEVEL` (default: `INFO`)
+  - `DISCORD_CONVERSATION_LOG_ENABLED` (default: `true`)
+  - `DISCORD_CONVERSATION_LOG_TO_CHANNEL` (default: `false`)
+  - `DISCORD_CONVERSATION_LOG_TRUNCATE_CHARS` (default: `800`)
+- Events captured:
+  - `inbound` (user -> bot), `outbound` (bot -> user), `blocked` (rejected by policy), `error` (processing errors)
+- Fields include: `user_id`, `username`, `guild_id`, `channel_id`, `session_id`, `is_admin`, `is_dm`, `content/response` (truncated), `latency_ms`.
 - `email_notifier.py`, `slack_notifier.py`: added `enabled`-aware `status()`/`health_check()`/`get_metrics()`.
 - `price_snapshot_service.py`: added `PriceSnapshotService` class wrapper; optional background loop in server via `ENABLE_PRICE_SNAPSHOT_SERVICE`.
 - `rebalance_execution_service.py`, `subnet_docs_service.py`, `generic_db_service.py`, `ohlc_db_service.py`, and `execution/retry_processor.py`: now expose standardized health/metrics.

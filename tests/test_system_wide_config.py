@@ -141,7 +141,8 @@ def test_configuration_consistency():
         print(f"   ❌ Consistency test failed: {e}")
         results['consistency'] = False
     
-    return results
+    # Ensure all checks passed
+    assert all(results.values()), f"Failed components: {[k for k,v in results.items() if not v]}"
 
 def test_environment_variable_loading():
     """Test environment variable loading from .env file."""
@@ -168,12 +169,11 @@ def test_environment_variable_loading():
         
         success = len(missing_vars) == 0
         print(f"   📊 Summary: {len(loaded_vars)}/{len(required_vars)} required variables loaded")
-        
-        return success
+        assert success, f"Missing required vars: {missing_vars}"
         
     except Exception as e:
         print(f"   ❌ Environment loading test failed: {e}")
-        return False
+        assert False, f"Environment loading test failed: {e}"
 
 if __name__ == "__main__":
     # Run configuration consistency tests

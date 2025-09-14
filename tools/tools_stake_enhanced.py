@@ -208,9 +208,13 @@ def batch_stake_operations(
             # In case filtering fails for unexpected shapes, proceed with original list
             pass
         
-        # Resolve max_concurrent from env if provided
+        # Resolve max_concurrent from YAML (fallback env) if provided
         try:
-            _mc_env = int(os.getenv("MAX_CONCURRENT_STAKE_OPS", str(max_concurrent)))
+            try:
+                _cfg = load_cfg()
+                _mc_env = int(get_int(_cfg, "stake.max_concurrent_ops", env_name="MAX_CONCURRENT_STAKE_OPS", default=max_concurrent))
+            except Exception:
+                _mc_env = int(os.getenv("MAX_CONCURRENT_STAKE_OPS", str(max_concurrent)))
             if _mc_env > 0:
                 max_concurrent = _mc_env
         except Exception:
@@ -446,6 +450,234 @@ def batch_stake_operations(
         return {"success": False, "error": str(e)}
 
 
+# ---------------------------------------------
+# Name/ID aware convenience tools (add/remove)
+# ---------------------------------------------
+
+def _resolve_identifier_to_netuid(identifier: Any) -> Dict[str, Any]:
+    try:
+        # Numeric fast-path
+        try:
+            n = int(identifier)  # type: ignore[arg-type]
+            return {"success": True, "netuid": n, "name": None}
+        except Exception:
+            pass
+        # Resolve by name using subnetTools
+        from tools.subnetTools import resolve_subnet_identifier
+        res = resolve_subnet_identifier(identifier)
+        return res if isinstance(res, dict) else {"success": False}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@stake_logger_wrapper("stake_add_by_identifier")
+def stake_add_by_identifier(
+    identifier: Any,
+    tao_amount: float,
+    wallet_name: Optional[str] = None,
+    wallet_hotkey: Optional[str] = None,
+    auto_confirm: bool = True,
+) -> Dict[str, Any]:
+    """Stake TAO to a subnet using a human-friendly identifier (name or netuid)."""
+    try:
+        res = _resolve_identifier_to_netuid(identifier)
+        if not res.get("success"):
+            return {"success": False, "error": "identifier_ambiguous", "matches": res.get("matches")}
+        netuid = int(res.get("netuid"))
+
+        # Normalize wallet defaults
+        from config.config import get_default_wallet_config
+        cfg = get_default_wallet_config()
+        wallet_name = wallet_name or cfg.get("default_wallet_name")
+        wallet_hotkey = wallet_hotkey or cfg.get("default_wallet_hotkey")
+
+        # Execute add via btcli tool
+        _inv = getattr(btcli_stake_add, 'invoke', None)
+        exec_res = _inv({
+            "netuid": netuid,
+            "amount": str(tao_amount),
+            "wallet_name": wallet_name,
+            "wallet_hotkey": wallet_hotkey,
+            "auto_confirm": auto_confirm,
+        }) if callable(_inv) else btcli_stake_add(
+            netuid=netuid,
+            amount=str(tao_amount),
+            wallet_name=wallet_name,
+            wallet_hotkey=wallet_hotkey,
+            auto_confirm=auto_confirm,
+        )
+
+        ok = bool((exec_res or {}).get('returncode', 1) == 0)
+        return ResponseFormatter.format_stake_response(
+            operation="stake_add_by_identifier",
+            success=ok,
+            data={"netuid": netuid, "identifier": identifier, "amount_tao": float(tao_amount), "exec": exec_res},
+            message=("Stake added" if ok else (exec_res or {}).get('stderr', 'Stake add failed')),
+        ).to_dict()
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def _find_alpha_for_netuid(stake_info: Dict[str, Any], netuid: int) -> Optional[float]:
+    """Best-effort extraction of alpha (stake_value/alpha_amount) for a given netuid from btcli_stake_list output."""
+    try:
+        # Common structure: {"stake_info": { hotkey_addr: [ {"netuid": N, "stake_value": a, ...}, ... ] } }
+        data = stake_info.get("stake_info") if isinstance(stake_info, dict) else None
+        if isinstance(data, dict):
+            for _, stakes in data.items():
+                for s in stakes or []:
+                    try:
+                        if int(s.get("netuid")) == int(netuid):
+                            # prefer explicit alpha field names
+                            if s.get("alpha_amount") is not None:
+                                return float(s.get("alpha_amount") or 0.0)
+                            return float(s.get("stake_value") or 0.0)
+                    except Exception:
+                        continue
+        # Alternate shapes (list of stakes)
+        if isinstance(stake_info, list):
+            for s in stake_info:
+                try:
+                    if int(s.get("netuid")) == int(netuid):
+                        return float(s.get("stake_value") or s.get("alpha_amount") or 0.0)
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    return None
+
+
+@_lc_tool
+@stake_logger_wrapper("stake_remove_by_identifier")
+def stake_remove_by_identifier(
+    identifier: Any,
+    alpha_amount: Optional[float] = None,
+    percent: Optional[float] = None,
+    wallet_name: Optional[str] = None,
+    wallet_hotkey: Optional[str] = None,
+    auto_confirm: bool = True,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """
+    Remove (unstake) using a name or netuid. Provide either absolute alpha_amount (ᚦ) or percent in [0,1].
+    When percent is provided, fetch current alpha and compute round(alpha*percent, 3). Enforce a minimum
+    alpha step (env STAKE_MIN_ALPHA_STEP, default 0.005) to avoid AmountTooLow.
+    """
+    try:
+        res = _resolve_identifier_to_netuid(identifier)
+        if not res.get("success"):
+            return {"success": False, "error": "identifier_ambiguous", "matches": res.get("matches")}
+        netuid = int(res.get("netuid"))
+
+        # Normalize wallet defaults
+        from config.config import get_default_wallet_config
+        cfg = get_default_wallet_config()
+        wallet_name = wallet_name or cfg.get("default_wallet_name")
+        wallet_hotkey = wallet_hotkey or cfg.get("default_wallet_hotkey")
+
+        # Normalize percent/alpha inputs
+        def _parse_percent(val: Any) -> Optional[float]:
+            try:
+                if val is None:
+                    return None
+                if isinstance(val, str):
+                    v = val.strip().lower()
+                    # Accept markers like %, $, words
+                    v = v.replace("percent", "").replace("pct", "").replace(" ", "")
+                    if v.endswith("%") or v.endswith("$"):
+                        v = v[:-1]
+                    f = float(v)
+                else:
+                    f = float(val)
+                # If user provided 10 -> 10% => 0.10; if 0.1 keep as fraction
+                return (f / 100.0) if f > 1 else f
+            except Exception:
+                return None
+
+        # If alpha_amount is a string with percent markers, treat it as percent input
+        if percent is None and isinstance(alpha_amount, str):
+            _p = _parse_percent(alpha_amount)
+            if _p is not None:
+                percent = _p
+                alpha_amount = None
+
+        # If percent provided, normalize it
+        if percent is not None:
+            percent = _parse_percent(percent)
+
+        # Determine alpha to remove
+        alpha_to_remove: Optional[float] = None
+        if percent is not None:
+            _inv = getattr(btcli_stake_list, 'invoke', None)
+            stake_info = _inv({"wallet_name": wallet_name}) if callable(_inv) else btcli_stake_list(wallet_name=wallet_name)
+            current_alpha = _find_alpha_for_netuid(stake_info, netuid)
+            if current_alpha is None:
+                return {"success": False, "error": "position_not_found", "netuid": netuid}
+            alpha_to_remove = round(float(current_alpha) * float(percent), 3)
+        else:
+            try:
+                alpha_to_remove = float(alpha_amount or 0.0)
+            except Exception:
+                alpha_to_remove = 0.0
+
+        if not alpha_to_remove or alpha_to_remove <= 0:
+            return {"success": False, "error": "invalid_alpha_amount"}
+
+        # Minimum step guard
+        try:
+            MIN_ALPHA_STEP = float(os.getenv("STAKE_MIN_ALPHA_STEP", "0.005"))
+        except Exception:
+            MIN_ALPHA_STEP = 0.005
+        if alpha_to_remove < MIN_ALPHA_STEP:
+            alpha_to_remove = MIN_ALPHA_STEP
+
+        if dry_run:
+            return {
+                "success": True,
+                "plan": {
+                    "netuid": netuid,
+                    "identifier": identifier,
+                    "alpha": float(alpha_to_remove),
+                    **({"percent": float(percent)} if percent is not None else {}),
+                }
+            }
+
+        # Execute removal via btcli tool
+        _inv2 = getattr(btcli_stake_remove, 'invoke', None)
+        exec_res = _inv2({
+            "netuid": netuid,
+            "amount": str(alpha_to_remove),
+            "wallet_name": wallet_name,
+            "wallet_hotkey": wallet_hotkey,
+            "auto_confirm": auto_confirm,
+            "get_stake_info_first": False,
+        }) if callable(_inv2) else btcli_stake_remove(
+            netuid=netuid,
+            amount=str(alpha_to_remove),
+            wallet_name=wallet_name,
+            wallet_hotkey=wallet_hotkey,
+            auto_confirm=auto_confirm,
+            get_stake_info_first=False,
+        )
+
+        ok = bool((exec_res or {}).get('returncode', 1) == 0)
+        return ResponseFormatter.format_stake_response(
+            operation="stake_remove_by_identifier",
+            success=ok,
+            data={
+                "netuid": netuid,
+                "identifier": identifier,
+                "alpha": float(alpha_to_remove),
+                **({"percent": float(percent)} if percent is not None else {}),
+                "exec": exec_res
+            },
+            message=("Stake removed" if ok else (exec_res or {}).get('stderr', 'Stake remove failed')),
+        ).to_dict()
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
 @_lc_tool
 @stake_logger_wrapper("batch_stake_remove")
 def batch_stake_remove(
@@ -480,8 +712,46 @@ def batch_stake_remove(
             "total_alpha": 0.0,
         }
         for i, op in enumerate(operations):
-            netuid = int(op.get("netuid", 0))
+            netuid = op.get("netuid")
+            if not netuid:
+                subnet_name = op.get("subnet_name")
+                if subnet_name:
+                    netuid = resolve_subnet_name(subnet_name)
+                    if not netuid:
+                        results["failed"] += 1
+                        results["operations"].append({
+                            "operation_index": i,
+                            "netuid": None,
+                            "alpha": None,
+                            "success": False,
+                            "error": f"Failed to resolve subnet name '{subnet_name}'"
+                        })
+                        continue
+                else:
+                    results["failed"] += 1
+                    results["operations"].append({
+                        "operation_index": i,
+                        "netuid": None,
+                        "alpha": None,
+                        "success": False,
+                        "error": "Missing 'netuid' and 'subnet_name'"
+                    })
+                    continue
             alpha = op.get("alpha") or op.get("alpha_amount") or op.get("amount")
+            if isinstance(alpha, str) and alpha.endswith("%"):
+                alpha_value = float(alpha[:-1])
+                alpha_amount = get_alpha_amount(netuid, alpha_value)
+                if alpha_amount is None:
+                    results["failed"] += 1
+                    results["operations"].append({
+                        "operation_index": i,
+                        "netuid": netuid,
+                        "alpha": alpha,
+                        "success": False,
+                        "error": f"Failed to get alpha amount for subnet {netuid}"
+                    })
+                    continue
+                alpha = str(alpha_amount)
             try:
                 alpha_f = float(alpha)
             except Exception:
@@ -587,13 +857,15 @@ def get_portfolio_status(
         if not wallet_name:
             wallet_name = get_default_wallet_name()
         
-        # Get current stakes using LangChain invoke
-        stakes_result = btcli_stake_list.invoke({"wallet_name": wallet_name})
+        # Get current stakes (support both LangChain .invoke and direct call)
+        _inv = getattr(btcli_stake_list, 'invoke', None)
+        stakes_result = _inv({"wallet_name": wallet_name}) if callable(_inv) else btcli_stake_list(wallet_name=wallet_name)
         if not stakes_result.get("success", True):
             return {"success": False, "error": "Failed to get stake list"}
         
-        # Get wallet balance using LangChain invoke (now guaranteed to have wallet_name)
-        balance_result = btcli_wallet_balance.invoke({"wallet_name": wallet_name})
+        # Get wallet balance (support both LangChain .invoke and direct call)
+        _inv2 = getattr(btcli_wallet_balance, 'invoke', None)
+        balance_result = _inv2({"wallet_name": wallet_name}) if callable(_inv2) else btcli_wallet_balance(wallet_name=wallet_name)
         if not balance_result.get("success", True):
             return {"success": False, "error": "Failed to get wallet balance"}
         

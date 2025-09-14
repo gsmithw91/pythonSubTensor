@@ -17,6 +17,7 @@ import WorkflowManager from './WorkflowManager';
 import RealtimeProgress from './RealtimeProgress';
 import DataFolderViewer from './DataFolderViewer';
 import DocsPanel from './DocsPanel';
+import DatabaseExplorer from './DatabaseExplorer';
 import SubnetRegistryPanel from './SubnetRegistryPanel';
 import AgentDirectoryPanel from './AgentDirectoryPanel';
 import DocsViewer from './DocsViewer';
@@ -40,6 +41,7 @@ import BacktestsPanel from './BacktestsPanel';
 import RiskProfilesPanel from './RiskProfilesPanel';
 import SystemStatus from './SystemStatus';
 import { Bot, Send } from 'lucide-react';
+import OrchestratorChat from './OrchestratorChat';
 
 // Automation form component
 const AutomationForm = ({ onRun }) => {
@@ -476,6 +478,13 @@ const TabRouter = (props) => {
         </LoggedView>
       );
 
+    case 'databases':
+      return (
+        <LoggedView name="DatabaseExplorer">
+          <DatabaseExplorer />
+        </LoggedView>
+      );
+
     case 'subnet_docs':
       return (
         <LoggedView name="DocsPanel">
@@ -512,7 +521,20 @@ const TabRouter = (props) => {
       );
 
     case 'chat':
-      return renderChatInterface();
+      return (
+        <div
+          className="h-full flex"
+          style={{
+            /* Fill remaining viewport below the header; avoid page scroll */
+            height: 'calc(100vh - 112px)',
+            width: '100%',
+            flex: 1,
+            overflow: 'hidden'
+          }}
+        >
+          <OrchestratorChat />
+        </div>
+      );
 
     default:
       return <PortfolioDashboard orchestratorApi={orchestratorApi} />;

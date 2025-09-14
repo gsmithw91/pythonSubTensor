@@ -1,14 +1,11 @@
 """
 Execution and Trading Services
 
-This package contains services responsible for trading execution,
-portfolio rebalancing, and strategy execution for the Bittensor system.
-
-Services:
-- RebalanceExecutionService: Portfolio rebalancing execution service
-- BacktestSchedulerService: Automated strategy backtesting scheduler
+Lightweight initializer — import concrete modules directly when needed, e.g.:
+    from services.execution.rebalance_execution_service import RebalanceExecutionService
 """
 
-from .rebalance_execution_service import RebalanceExecutionService
-
-__all__ = ['RebalanceExecutionService']
+__all__ = [
+    'rebalance_execution_service',
+    'retry_processor',
+]

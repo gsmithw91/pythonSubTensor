@@ -19,6 +19,7 @@ from functools import wraps
 from pathlib import Path
 import random
 from config.logging_config import get_logger
+from tools.config_utils import load_cfg, get_str
 logger = get_logger(__name__, extra={"service": "api_rate"})
 
 
@@ -52,10 +53,10 @@ def retry(max_retries: int = 3, base_delay: float = 0.5, max_delay: float = 5.0)
 
 class APIRateManager:
     def __init__(self, db_path: str = None):
-        # Prefer explicit arg, then env var, then default under repo data/
+        # Prefer explicit arg, then YAML config, then env var, then default under repo data/
         if db_path is None:
-            import os
-            db_path = os.getenv("API_RATE_DB_PATH", "data/api_rate_manager.db")
+            cfg = load_cfg()
+            db_path = get_str(cfg, "database.api_rate_db_path", env_name="API_RATE_DB_PATH", default="data/api_rate_manager.db")
         self.db_path = db_path
         self.init_database()
         

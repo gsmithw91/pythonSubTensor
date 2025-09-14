@@ -42,11 +42,11 @@ def test_service_registry():
         startup_order = registry.get_startup_order()
         print(f"✅ Startup order resolved: {len(startup_order)} services")
         
-        return True
+        assert True
         
     except Exception as e:
         print(f"❌ Service Registry test failed: {e}")
-        return False
+        assert False, "Service Registry test failed"
 
 def test_service_registry_tools():
     """Test service registry tools for orchestrator"""
@@ -67,7 +67,7 @@ def test_service_registry_tools():
             print(f"✅ get_service_registry_info: {result['total_services']} services")
         else:
             print(f"❌ get_service_registry_info failed: {result.get('error')}")
-            return False
+            assert False, "get_service_registry_info failed"
         
         # Test status summary
         result = get_service_status_summary.invoke({})
@@ -76,7 +76,7 @@ def test_service_registry_tools():
             print(f"✅ get_service_status_summary: {summary['total_services']} services")
         else:
             print(f"❌ get_service_status_summary failed: {result.get('error')}")
-            return False
+            assert False, "get_service_status_summary failed"
         
         # Test categories
         result = list_service_categories.invoke({})
@@ -84,7 +84,7 @@ def test_service_registry_tools():
             print(f"✅ list_service_categories: {result['total_categories']} categories")
         else:
             print(f"❌ list_service_categories failed: {result.get('error')}")
-            return False
+            assert False, "list_service_categories failed"
         
         # Test services by category
         result = get_services_by_category.invoke({"category": "alerts"})
@@ -92,7 +92,7 @@ def test_service_registry_tools():
             print(f"✅ get_services_by_category(alerts): {result['count']} services")
         else:
             print(f"❌ get_services_by_category failed: {result.get('error')}")
-            return False
+            assert False, "get_services_by_category failed"
         
         # Test specific service info
         result = get_service_info.invoke({"service_name": "price_alert_service"})
@@ -101,13 +101,13 @@ def test_service_registry_tools():
             print(f"✅ get_service_info(price_alert_service): {service['category']} service")
         else:
             print(f"❌ get_service_info failed: {result.get('error')}")
-            return False
+            assert False, "get_service_info failed"
         
-        return True
+        assert True
         
     except Exception as e:
         print(f"❌ Service Registry Tools test failed: {e}")
-        return False
+        assert False, "Service Registry Tools test failed"
 
 def test_orchestrator_agent_integration():
     """Test orchestrator agent service integration"""
@@ -124,13 +124,13 @@ def test_orchestrator_agent_integration():
             print("✅ Orchestrator system template includes service knowledge")
         else:
             print("❌ Orchestrator system template missing service knowledge")
-            return False
+            assert False, "Missing service knowledge section"
         
         if "SERVICE MANAGEMENT CAPABILITIES" in system_template:
             print("✅ Orchestrator system template includes service management capabilities")
         else:
             print("❌ Orchestrator system template missing service management capabilities")
-            return False
+            assert False, "Missing service management capabilities section"
         
         # Test orchestrator agent building
         try:
@@ -138,13 +138,13 @@ def test_orchestrator_agent_integration():
             print("✅ Orchestrator agent builds successfully with service tools")
         except Exception as e:
             print(f"❌ Orchestrator agent build failed: {e}")
-            return False
+            assert False, "Orchestrator agent build failed"
         
-        return True
+        assert True
         
     except Exception as e:
         print(f"❌ Orchestrator Agent Integration test failed: {e}")
-        return False
+        assert False, "Orchestrator Agent Integration test failed"
 
 def test_server_service_imports():
     """Test server service imports"""
@@ -166,11 +166,11 @@ def test_server_service_imports():
         from services.service_registry import get_service_registry, ServiceStatus
         print("✅ Service registry imports successful")
         
-        return True
+        assert True
         
     except Exception as e:
         print(f"❌ Server Service Imports test failed: {e}")
-        return False
+        assert False, "Server Service Imports test failed"
 
 def test_service_api_endpoints():
     """Test that service API endpoints are accessible"""
@@ -206,11 +206,11 @@ def test_service_api_endpoints():
         
         print(f"✅ Expected service management endpoints: {len(expected_endpoints)}")
         
-        return True
+        assert True
         
     except Exception as e:
         print(f"❌ Service API Endpoints test failed: {e}")
-        return False
+        assert False, "Service API Endpoints test failed"
 
 def main():
     """Run all service integration tests"""

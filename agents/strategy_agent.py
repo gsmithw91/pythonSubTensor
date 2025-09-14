@@ -131,60 +131,10 @@ def build_strategy_agent():
     model_with_tools = llm.bind_tools(tools)
 
     def call_model(state: StrategyState):
-        # Initialize state fields if missing (for orchestrator compatibility)
-        if "workflow_context" not in state:
-            state["workflow_context"] = {}
-        if "strategy_results" not in state:
-            state["strategy_results"] = {}
-        if "execution_history" not in state:
-            state["execution_history"] = []
-        if "active_workflow_id" not in state:
-            state["active_workflow_id"] = None
-        
+        # Keep the agent thin: provide the system prompt and delegate to tools
         messages: List[Dict[str, Any]] = [{"role": "system", "content": SYSTEM}] + state["messages"]
-        
-        # Enhanced logging for strategy agent operations
         strategy_logger.info("Strategy Agent processing request")
-        
-        # Add workflow context awareness to the system message if active workflow
-        if state.get("active_workflow_id"):
-            workflow_info = f"\nACTIVE WORKFLOW: {state['active_workflow_id']}\n"
-            workflow_info += f"WORKFLOW CONTEXT: {state.get('workflow_context', {})}\n"
-            messages[0]["content"] += workflow_info
-        
         resp = model_with_tools.invoke(messages)
-        
-        # Enhanced tool call logging with workflow context
-        if hasattr(resp, 'tool_calls') and resp.tool_calls:
-            for tool_call in resp.tool_calls:
-                tool_name = tool_call['name']
-                tool_args = tool_call['args']
-                
-                strategy_logger.info(f"Strategy Agent calling tool: {tool_name}")
-                strategy_logger.debug(f"Tool args: {tool_args}")
-                
-                # Log strategy-specific operations
-                if 'strategy' in tool_name.lower():
-                    strategy_type = tool_args.get('strategy_type', 'unknown')
-                    strategy_logger.info(f"Strategy operation: {tool_name}, type={strategy_type}")
-                elif 'analysis' in tool_name.lower():
-                    analysis_file = tool_args.get('analysis_file', 'unknown')
-                    strategy_logger.info(f"Analysis operation: {tool_name}, file={analysis_file}")
-                elif 'backtest' in tool_name.lower():
-                    strategy_file = tool_args.get('strategy_file', 'unknown')
-                    strategy_logger.info(f"Backtest operation: {tool_name}, strategy={strategy_file}")
-                
-                # Track execution history for orchestrator
-                if state.get("active_workflow_id"):
-                    from datetime import datetime
-                    execution_entry = {
-                        "workflow_id": state["active_workflow_id"],
-                        "tool_name": tool_name,
-                        "tool_args": tool_args,
-                        "timestamp": datetime.now().isoformat()
-                    }
-                    state["execution_history"].append(execution_entry)
-        
         return {"messages": [resp]}
 
     def should_continue(state: StrategyState):
@@ -199,7 +149,8 @@ def build_strategy_agent():
     workflow.add_conditional_edges("agent", should_continue, {"tools": "tools", "end": END})
     workflow.add_edge("tools", "agent")
 
-    return workflow.compile(), {"recursion_limit": 50}  # Support for complex orchestrator workflows
+    # Return compiled agent (single object) for orchestrator compatibility
+    return workflow.compile()
 
 
 def run_strategy_agent():
@@ -214,7 +165,7 @@ def run_strategy_agent():
     print("=" * 60)
     print()
     
-    app, config = build_strategy_agent()
+    app = build_strategy_agent()
     state: StrategyState = {
         "messages": [],
         "workflow_context": {},
@@ -259,7 +210,7 @@ def run_strategy_agent():
                 max_retries = 3
                 for attempt in range(max_retries):
                     try:
-                        result = app.invoke(state, config=config)
+                        result = app.invoke(state)
                         state = result  # Update state with results
                         break
                     except Exception as e:

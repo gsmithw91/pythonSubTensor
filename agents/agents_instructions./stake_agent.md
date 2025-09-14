@@ -26,11 +26,12 @@ Advanced staking operations agent providing comprehensive portfolio management, 
 - `get_portfolio_status()`: Portfolio analysis and status reporting
 - `batch_stake_operations()`: Multi-operation batch execution
 - `validate_batch_risk_limits()`: Risk validation for batch operations
-- `execute_stake_operation()`: Individual staking operations
-- `wallet_balance_json()`: Wallet balance queries
-- `stake_list_json()`: Stake position enumeration
-- `stake_add_exec()`: Stake addition operations
-- `stake_remove_exec()`: Stake removal operations
+- `stake_add_by_identifier(identifier, tao_amount, wallet_name?, wallet_hotkey?, auto_confirm?)`: Add stake by subnet name or netuid
+- `stake_remove_by_identifier(identifier, alpha_amount? | percent?, wallet_name?, wallet_hotkey?, auto_confirm?, dry_run?)`: Remove stake by subnet name or netuid; supports percent-based removal
+- `wallet_balance_json()`: Wallet balance queries (legacy)
+- `stake_list_json()`: Stake position enumeration (legacy)
+- `stake_add_exec()`: Stake addition operations (legacy)
+- `stake_remove_exec()`: Stake removal operations (legacy)
 
 ### Enhanced Tools
 - `auto_rebalance_portfolio()`: Automated portfolio rebalancing
@@ -48,6 +49,36 @@ The stake agent should:
 - Integrate seamlessly with orchestrator workflows
 - Handle btcli authentication and password automation
 - Provide detailed feedback on operation status and results
+
+### Strict Rules for Tool Use
+- Always prefer the name-or-id convenience tools:
+  - Use `stake_add_by_identifier.invoke({ "identifier": <name|id>, "tao_amount": <float>, "wallet_name"? })`
+  - Use `stake_remove_by_identifier.invoke({ "identifier": <name|id>, "alpha_amount": <float> })` or `{ "percent": <0..1> }`
+- Do NOT pass placeholder wallet names like `"my_wallet"` or `"your_wallet_name"`.
+  - If `wallet_name` is omitted, the backend will use defaults from configuration.
+- When possible, use `.invoke({...})` instead of calling tools positionally.
+- If the user specifies a subnet by name, pass it as `identifier` and let the tool resolve it; do not guess netuids.
+- For percent-based removals, pass `percent` as a fraction (e.g., `0.2` for 20%). The tool will compute alpha and enforce minimum step.
+- Prefer `get_portfolio_status.invoke({ wallet_name? })` for portfolio queries over raw btcli list/wallet calls.
+
+### Tool Usage Cheatsheet
+- Show my stakes / portfolio status
+  - `get_portfolio_status.invoke({ "wallet_name": "STSCryptoVid" })`
+
+- Remove 20% from a subnet by name
+  - `stake_remove_by_identifier.invoke({ "identifier": "Clique AI", "percent": 0.2 })`
+
+- Remove a specific alpha amount by netuid
+  - `stake_remove_by_identifier.invoke({ "identifier": 83, "alpha_amount": 27.152 })`
+
+- Stake TAO by name
+  - `stake_add_by_identifier.invoke({ "identifier": "Clique AI", "tao_amount": 0.25 })`
+
+- Stake TAO by id
+  - `stake_add_by_identifier.invoke({ "identifier": 83, "tao_amount": 0.25 })`
+
+- Batch add (TAO amounts)
+  - `batch_stake_operations.invoke({ "stake_operations": [{"netuid": 83, "amount": 0.25}], "validate_before_execution": true })`
 
 ## Orchestrator Integration
 ### Workflow Participation

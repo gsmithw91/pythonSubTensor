@@ -66,7 +66,8 @@ class BackgroundTaskManager:
             "progress": 0,
             "result": None,
             "error": None,
-            "estimated_completion": None
+            "estimated_completion": None,
+            "cancel_requested": False
         }
         
         self.active_tasks[task_id] = task_info
@@ -97,10 +98,13 @@ class BackgroundTaskManager:
             
             # Execute the actual task
             start_time = time.time()
-            result = task_function(*task_args, **task_kwargs)
+            # Inject task_id into kwargs so tasks can check cancellation
+            task_kwargs_with_id = dict(task_kwargs or {})
+            task_kwargs_with_id.setdefault("task_id", task_id)
+            result = task_function(*task_args, **task_kwargs_with_id)
             execution_time = time.time() - start_time
             
-            # Task completed successfully
+            # Task completed successfully (note: cooperative cancellation not enforced here)
             task_info = self.active_tasks.pop(task_id)
             task_info.update({
                 "status": "completed",
@@ -151,6 +155,22 @@ class BackgroundTaskManager:
             return self.completed_tasks[task_id].copy()
         else:
             return None
+
+    def request_cancel(self, task_id: str) -> bool:
+        """Request cancellation of a running task. Cooperative; task must check the flag.
+        Returns True if the task existed and the flag was set.
+        """
+        ti = self.active_tasks.get(task_id)
+        if not ti:
+            return False
+        ti["cancel_requested"] = True
+        return True
+
+    def is_cancel_requested(self, task_id: str) -> bool:
+        ti = self.active_tasks.get(task_id)
+        if not ti:
+            return False
+        return bool(ti.get("cancel_requested"))
     
     def list_active_tasks(self) -> Dict[str, Dict[str, Any]]:
         """Get all currently active tasks."""
@@ -224,3 +244,11 @@ def list_active_tasks() -> Dict[str, Dict[str, Any]]:
 def list_recent_tasks(limit: int = 10) -> Dict[str, Dict[str, Any]]:
     """List recently completed background tasks."""
     return task_manager.list_recent_tasks(limit)
+
+def cancel_task(task_id: str) -> bool:
+    """Request cancellation of a running task (best-effort)."""
+    return task_manager.request_cancel(task_id)
+
+def is_cancel_requested(task_id: str) -> bool:
+    """Check if a cancellation was requested for a task."""
+    return task_manager.is_cancel_requested(task_id)

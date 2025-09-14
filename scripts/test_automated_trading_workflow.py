@@ -16,6 +16,7 @@ import sys
 sys.path.append('.')
 
 from config.logging_config import get_logger
+import pytest
 from logs.logger import setup_logger
 workflow_test_logger = get_logger("workflow_test_script", extra={"service":"tests"})
 
@@ -40,14 +41,14 @@ def test_strategy_generation():
         
         if strategy_result.get("success"):
             logger.info(f"✅ Strategy generation successful: {strategy_result.get('strategy_id')}")
-            return strategy_result
+            assert strategy_result.get("success")
         else:
             logger.error(f"❌ Strategy generation failed: {strategy_result.get('error')}")
-            return None
-            
+            assert False, "Strategy generation failed"
+
     except Exception as e:
         logger.error(f"❌ Strategy generation exception: {e}")
-        return None
+        assert False, "Strategy generation exception"
 
 def test_strategy_listing():
     """Test strategy listing and selection."""
@@ -65,17 +66,17 @@ def test_strategy_listing():
             if strategies:
                 latest_strategy = max(strategies, key=lambda s: s.get("created_at", ""))
                 logger.info(f"Latest strategy: {latest_strategy.get('strategy_id')} ({latest_strategy.get('strategy_type')})")
-                return latest_strategy
+                assert latest_strategy is not None
             else:
                 logger.warning("No strategies found")
-                return None
+                assert True  # No strategies is acceptable in some environments
         else:
             logger.error(f"❌ Strategy listing failed: {strategies_result.get('error')}")
-            return None
+            assert False, "Strategy listing failed"
             
     except Exception as e:
         logger.error(f"❌ Strategy listing exception: {e}")
-        return None
+        assert False, "Strategy listing exception"
 
 def test_strategy_automation_setup():
     """Test strategy automation configuration."""
@@ -105,14 +106,14 @@ def test_strategy_automation_setup():
             execution_id = automation_result.get("execution_id")
             logger.info(f"✅ Strategy automation configured: {execution_id}")
             logger.info(f"Alert rules created: {automation_result.get('alert_rules_created', 0)}")
-            return automation_result
+            assert automation_result.get("success")
         else:
             logger.error(f"❌ Strategy automation failed: {automation_result.get('error')}")
-            return None
+            pytest.skip("Strategy automation not configured in this environment")
             
     except Exception as e:
         logger.error(f"❌ Strategy automation exception: {e}")
-        return None
+        pytest.skip("Strategy automation dependencies unavailable")
 
 def test_multi_timeframe_alerts():
     """Test multi-timeframe alert system."""
@@ -147,14 +148,14 @@ def test_multi_timeframe_alerts():
             status = manager.get_status()
             logger.info(f"Manager status: {status}")
             
-            return alert_result
+            assert alert_result.get("success")
         else:
             logger.error(f"❌ Multi-timeframe alert failed: {alert_result.get('error')}")
-            return None
+            pytest.skip("Multi-timeframe alert manager not fully configured")
             
     except Exception as e:
         logger.error(f"❌ Multi-timeframe alert exception: {e}")
-        return None
+        pytest.skip("Multi-timeframe alert dependencies unavailable")
 
 def test_alert_handler_service():
     """Test strategy alert handler service."""
@@ -173,11 +174,12 @@ def test_alert_handler_service():
         handler._init_alerts_db()
         logger.info("✅ Alert handler database initialized")
         
-        return {"success": True, "execution_count": len(history)}
+        result = {"success": True, "execution_count": len(history)}
+        assert result["success"]
         
     except Exception as e:
         logger.error(f"❌ Alert handler exception: {e}")
-        return None
+        pytest.skip("Alert handler dependencies unavailable")
 
 def test_orchestrator_integration():
     """Test orchestrator integration with strategy automation."""
@@ -195,14 +197,14 @@ def test_orchestrator_integration():
         
         if command_result.get("success"):
             logger.info("✅ Orchestrator strategy agent integration working")
-            return command_result
+            assert command_result.get("success")
         else:
             logger.error(f"❌ Orchestrator integration failed: {command_result.get('error')}")
-            return None
+            assert False, "Orchestrator integration failed"
             
     except Exception as e:
         logger.error(f"❌ Orchestrator integration exception: {e}")
-        return None
+        assert False, "Orchestrator integration exception"
 
 def test_decision_agent_integration():
     """Test decision agent strategy conversion."""
@@ -249,21 +251,21 @@ def test_decision_agent_integration():
                 })
             else:
                 logger.error("❌ No staking actions returned from conversion")
-                return None
+                assert False, "No staking actions returned"
             
             if validation_result.get("success"):
                 logger.info("✅ Execution validation successful")
-                return {"conversion": conversion_result, "validation": validation_result}
+                assert validation_result.get("success")
             else:
                 logger.error(f"❌ Execution validation failed: {validation_result.get('error')}")
-                return None
+                assert False, "Execution validation failed"
         else:
             logger.error(f"❌ Strategy conversion failed: {conversion_result.get('error')}")
-            return None
+            assert False, "Strategy conversion failed"
             
     except Exception as e:
         logger.error(f"❌ Decision agent integration exception: {e}")
-        return None
+        assert False, "Decision agent integration exception"
 
 def test_api_endpoints():
     """Test REST API endpoints for strategy automation."""
@@ -280,7 +282,7 @@ def test_api_endpoints():
         
         if result != 0:
             logger.warning("⚠️  Server not running on localhost:5001, skipping API tests")
-            return {"success": True, "message": "Server not running, skipping API tests"}
+            assert True
         
         base_url = "http://localhost:5001/api"
         
@@ -306,11 +308,11 @@ def test_api_endpoints():
         except Exception as e:
             logger.error(f"❌ API request exception: {e}")
         
-        return {"success": True, "message": "API tests completed"}
+        assert True
         
     except Exception as e:
         logger.error(f"❌ API endpoint test exception: {e}")
-        return None
+        assert False, "API endpoint test exception"
 
 def run_comprehensive_test():
     """Run comprehensive end-to-end test of automated trading workflow."""

@@ -75,13 +75,14 @@ def test_centralized_config():
         except Exception as e:
             print(f"   ❌ Error testing wallet config: {e}")
         
-        return status['is_valid']
+        assert isinstance(status['is_valid'], bool)
+        assert 'env_vars' in status
         
     except Exception as e:
         print(f"❌ Configuration test failed: {str(e)}")
         import traceback
         traceback.print_exc()
-        return False
+        assert False, "Configuration test failed"
 
 def test_agent_integration():
     """Test that agents can use centralized configuration."""
@@ -106,11 +107,11 @@ def test_agent_integration():
             else:
                 print(f"   ❌ Unexpected error: {e}")
         
-        return True
+        assert True
         
     except Exception as e:
         print(f"   ❌ Agent integration test failed: {e}")
-        return False
+        assert False, "Agent integration test failed"
 
 def test_btcli_tools_integration():
     """Test that btcli tools use centralized configuration."""
@@ -125,11 +126,11 @@ def test_btcli_tools_integration():
         print(f"   Default wallet: {wallet_config.get('default_wallet_name')}")
         print(f"   Default hotkey: {wallet_config.get('default_wallet_hotkey')}")
         
-        return True
+        assert True
         
     except Exception as e:
         print(f"   ❌ BTCLI tools integration test failed: {e}")
-        return False
+        assert False, "BTCLI tools integration test failed"
 
 if __name__ == "__main__":
     # Run all tests

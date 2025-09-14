@@ -36,6 +36,9 @@ from .discord_slash_handlers import (
     FileHandler, ServiceHandler, BackfillHandler, ReturnsHandler,
     DatabaseHandler, MonitoringHandler, LogsHandler
 )
+from .discord_security_manager import DiscordSecurityManager
+from .discord_portfolio_commands import PortfolioRebalanceCommands
+from logs.logger import log_discord_conversation
 
 logger = get_logger("discord_bot_enhanced", extra={"service":"discord"})
 
@@ -71,6 +74,9 @@ class EnhancedDiscordBotService:
         # Metrics tracking
         self._metrics: Dict[str, int] = {"commands": 0, "errors": 0, "backfills": 0}
         
+        # Initialize security manager
+        self.security_manager = DiscordSecurityManager()
+        
         # Initialize modular components
         self.session_manager = ThreadSessionManager(self.config.session_file_path)
         self.thread_manager = ThreadManager(self.config, self.session_manager)
@@ -91,8 +97,10 @@ class EnhancedDiscordBotService:
         self.logs_handler = LogsHandler(self.config, self._metrics, self._make_card)
         from .discord_slash_handlers import RebalanceHandler as _RebalanceHandler
         self.rebalance_handler = _RebalanceHandler(self.config, self._metrics, self._make_card)
-        # Ensure TradingCommands gets a bot reference even if not yet built
+        
+        # Initialize secure trading and portfolio commands
         self.trading_handler = TradingCommands(self.bot)
+        self.portfolio_rebalance_handler = None  # Will be initialized after bot creation
 
     # Expose bot for consumers expecting 'bot' attribute
     @property
@@ -207,6 +215,24 @@ class EnhancedDiscordBotService:
             # Validate message with friendly feedback
             allowed, reason = self.message_validator.evaluate_message(message)
             if not allowed:
+                # Structured blocked log
+                if getattr(self.config, 'conversation_logging_enabled', True):
+                    try:
+                        log_discord_conversation(
+                            event="blocked",
+                            user_id=int(message.author.id) if getattr(message, 'author', None) else None,
+                            username=getattr(message.author, 'name', None),
+                            guild_id=int(message.guild.id) if message.guild is not None else None,
+                            channel_id=int(getattr(message.channel, 'id', 0)) or None,
+                            channel_type=("dm" if message.guild is None else "channel"),
+                            message_id=int(getattr(message, 'id', 0)) or None,
+                            is_dm=(message.guild is None),
+                            content=message.content if hasattr(message, 'content') else None,
+                            success=False,
+                            reason=reason,
+                        )
+                    except Exception:
+                        pass
                 try:
                     if reason == 'admin':
                         await message.channel.send("Sorry, I’m restricted to approved admins here. Ask an admin to add your ID to DISCORD_ADMIN_USER_IDS.")
@@ -224,6 +250,13 @@ class EnhancedDiscordBotService:
         
         # Register traditional commands
         self._register_traditional_commands(bot)
+        
+        # Initialize secure portfolio rebalancing commands with orchestrator
+        self.portfolio_rebalance_handler = PortfolioRebalanceCommands(
+            bot, 
+            self.orchestrator, 
+            getattr(self, 'orchestrator_config', {})
+        )
         
         self._bot = bot
 
@@ -445,6 +478,194 @@ class EnhancedDiscordBotService:
         )
         async def returns_slash(interaction: discord.Interaction, scope: str = "all", res_hint: str = "auto", top_n: int = 10, mode: str = "summary"):
             await self.returns_handler.returns_command(interaction, scope, res_hint, top_n, mode)
+
+        # ----------------------
+        # Admin-only DM commands
+        # ----------------------
+        def _is_admin_dm(interaction: discord.Interaction) -> bool:
+            try:
+                # Must be a DM and user must be admin
+                if interaction.guild is not None:
+                    return False
+                return self.config.is_admin_user(int(interaction.user.id))
+            except Exception:
+                return False
+
+        async def _post_orchestrator(path: str, payload: Dict[str, Any], timeout: int = 180) -> Dict[str, Any]:
+            backend = self.config.backend_base_url or "http://127.0.0.1:5001"
+            def _do():
+                r = requests.post(f"{backend}{path}", json=payload, timeout=timeout)
+                r.raise_for_status()
+                return r.json()
+            return await asyncio.to_thread(_do)
+
+        def _unwrap(resp: Dict[str, Any]) -> Dict[str, Any]:
+            try:
+                if isinstance(resp, dict):
+                    data = resp.get("data")
+                    if isinstance(data, dict):
+                        raw = data.get("raw_result")
+                        if isinstance(raw, dict):
+                            return raw
+            except Exception:
+                pass
+            return resp or {}
+
+        @bot.tree.command(name="admin_balance", description="[ADMIN DM] Show current portfolio balances via orchestrator")
+        async def admin_balance_slash(interaction: discord.Interaction):
+            await interaction.response.defer(ephemeral=True)
+            if not _is_admin_dm(interaction):
+                await interaction.followup.send("Not authorized. Admin DM only.", ephemeral=True)
+                return
+            try:
+                resp = await _post_orchestrator(
+                    "/api/orchestrator/agent/execute",
+                    {"agent_name": "stake_agent", "command": "get_portfolio_status", "parameters": {"include_performance": True}},
+                )
+                data = _unwrap(resp)
+                port = data.get("portfolio") or data.get("data", {}).get("portfolio") or {}
+                summary = port.get("portfolio_summary") or {}
+                avail = float(summary.get("available_balance", 0.0) or 0.0)
+                staked = float(summary.get("total_staked", 0.0) or 0.0)
+                total = float(summary.get("total_value", avail + staked) or 0.0)
+                fields = [
+                    {"name": "Available TAO", "value": f"{avail:.6f}", "inline": True},
+                    {"name": "Total Staked", "value": f"{staked:.6f}", "inline": True},
+                    {"name": "Portfolio Total", "value": f"{total:.6f}", "inline": True},
+                ]
+                embed, view = self._make_card(
+                    title="Admin Portfolio Balances",
+                    description="Current portfolio summary (admin DM)",
+                    color=0x2563EB,
+                    fields=fields,
+                )
+                await self._safe_send_message(interaction, embed, view=view, ephemeral=True)
+            except Exception as e:
+                await interaction.followup.send(f"❌ Error: {e}", ephemeral=True)
+
+        @bot.tree.command(name="admin_staking", description="[ADMIN DM] Show current staking positions")
+        async def admin_staking_slash(interaction: discord.Interaction):
+            await interaction.response.defer(ephemeral=True)
+            if not _is_admin_dm(interaction):
+                await interaction.followup.send("Not authorized. Admin DM only.", ephemeral=True)
+                return
+            try:
+                resp = await _post_orchestrator(
+                    "/api/orchestrator/agent/execute",
+                    {"agent_name": "stake_agent", "command": "get_portfolio_status", "parameters": {"include_positions": True}},
+                )
+                data = _unwrap(resp)
+                port = data.get("portfolio") or data.get("data", {}).get("portfolio") or {}
+                positions = (port.get("positions") or [])
+                if not positions:
+                    await interaction.followup.send("No staking positions found.", ephemeral=True)
+                    return
+                # Show top 10 positions
+                lines = []
+                for p in positions[:10]:
+                    try:
+                        lines.append(f"• Subnet {p.get('netuid')}: {float(p.get('staked_alpha', 0.0)):.6f} α")
+                    except Exception:
+                        continue
+                embed, view = self._make_card(
+                    title="Admin Staking Positions",
+                    description="\n".join(lines)[:1900],
+                    color=0x1f2937,
+                )
+                await self._safe_send_message(interaction, embed, view=view, ephemeral=True)
+            except Exception as e:
+                await interaction.followup.send(f"❌ Error: {e}", ephemeral=True)
+
+        @bot.tree.command(name="admin_rebalance_suggest", description="[ADMIN DM] Generate rebalancing suggestion (no execution)")
+        @app_commands.describe(amount="Target TAO to deploy (optional)", timeframe="Target timeframe (e.g., 24h)", top_n="Top N subnets")
+        async def admin_rebalance_suggest_slash(interaction: discord.Interaction, amount: float = 0.0, timeframe: str = "24h", top_n: int = 6):
+            await interaction.response.defer(ephemeral=True)
+            if not _is_admin_dm(interaction):
+                await interaction.followup.send("Not authorized. Admin DM only.", ephemeral=True)
+                return
+            try:
+                # Create workflow and execute a few steps for a dry suggestion
+                wf = await _post_orchestrator(
+                    "/api/orchestrator/agent/execute",
+                    {
+                        "agent_name": "orchestrator",
+                        "command": "create_workflow_state_enhanced",
+                        "parameters": {
+                            "workflow_name": "llm_research_validate_only",
+                            "parameters": {
+                                "investment_amount": float(amount) if amount > 0 else 0.0,
+                                "risk_tolerance": "moderate",
+                                "target_timeframe": timeframe,
+                                "top_n": int(top_n),
+                            },
+                            "output_format": "json",
+                        },
+                    },
+                )
+                wf_raw = _unwrap(wf)
+                workflow_id = (wf_raw or {}).get("workflow_id")
+                if not workflow_id:
+                    await interaction.followup.send("Failed to create workflow", ephemeral=True)
+                    return
+                # Execute first three steps best-effort
+                for step in range(1, 4):
+                    try:
+                        await _post_orchestrator(
+                            "/api/orchestrator/agent/execute",
+                            {"agent_name": "orchestrator", "command": "execute_workflow_step_enhanced", "parameters": {"workflow_id": workflow_id, "step_number": step}},
+                            timeout=240,
+                        )
+                    except Exception:
+                        break
+                status_wrapped = await _post_orchestrator(
+                    "/api/orchestrator/agent/execute",
+                    {"agent_name": "orchestrator", "command": "get_workflow_status_enhanced", "parameters": {"workflow_id": workflow_id}},
+                )
+                status = _unwrap(status_wrapped)
+                sc = (status or {}).get("shared_context", {}) or {}
+                recs = sc.get("recommendations") or sc.get("strategy_agent_results") or {}
+                text = str(recs) if isinstance(recs, (dict, list)) else (status.get("message") or "No recommendations available yet.")
+                # Trim text for Discord
+                if len(text) > 1800:
+                    text = text[:1800] + "…"
+                embed, view = self._make_card(
+                    title="Admin Rebalance Suggestion",
+                    description=f"Workflow: {workflow_id}\n```{text}```",
+                    color=0xE67E22,
+                )
+                await self._safe_send_message(interaction, embed, view=view, ephemeral=True)
+            except Exception as e:
+                await interaction.followup.send(f"❌ Error: {e}", ephemeral=True)
+
+        @bot.tree.command(name="admin_live_subnets", description="[ADMIN DM] Show top live subnet performers")
+        @app_commands.describe(top_n="Number of top performers to show")
+        async def admin_live_subnets_slash(interaction: discord.Interaction, top_n: int = 10):
+            await interaction.response.defer(ephemeral=True)
+            if not _is_admin_dm(interaction):
+                await interaction.followup.send("Not authorized. Admin DM only.", ephemeral=True)
+                return
+            try:
+                # Reuse returns endpoint via orchestrator pre-routing
+                resp = await _post_orchestrator(
+                    "/api/orchestrator/agent/execute",
+                    {
+                        "agent_name": "orchestrator",
+                        "command": "returns_quick_summary",
+                        "parameters": {"scope": "top", "res_hint": "auto", "top_n": int(top_n), "mode": "summary"},
+                    },
+                )
+                data = _unwrap(resp)
+                summary = data.get("summary") or data.get("text") or str(data)
+                if len(summary) > 1800:
+                    summary = summary[:1800] + "…"
+                embed, view = self._make_card(
+                    title="Admin Live Subnets",
+                    description=f"```{summary}```",
+                    color=0x22c55e,
+                )
+                await self._safe_send_message(interaction, embed, view=view, ephemeral=True)
+            except Exception as e:
+                await interaction.followup.send(f"❌ Error: {e}", ephemeral=True)
 
         # One-shot: Backfill → LLM plan → dry-run validate, then post results
         @bot.tree.command(name="invest_plan_dry", description="Backfill → LLM plan (amount) → dry-run validate and post results")
@@ -1359,12 +1580,18 @@ class EnhancedDiscordBotService:
         """
         try:
             import os
-            enable = os.getenv('AUTO_REBALANCE_ENABLE', '0') in ('1','true','True')
+            try:
+                from config.loader import load_config as _load_cfg
+                cfg = _load_cfg()
+                ar = (cfg.get('auto_rebalance') or {}) if isinstance(cfg.get('auto_rebalance'), dict) else {}
+            except Exception:
+                ar = {}
+            enable = (str(ar.get('enable', '')).lower() in ('1','true','yes','on')) or (os.getenv('AUTO_REBALANCE_ENABLE', '0') in ('1','true','True'))
             if not enable:
                 return
-            delay_s = int(os.getenv('AUTO_REBALANCE_DELAY_SECONDS', '300'))
-            threshold = float(os.getenv('AUTO_REBALANCE_MIN_DELTA_PCT', '2.0'))
-            do_execute = os.getenv('AUTO_REBALANCE_EXECUTE', '0') in ('1','true','True')
+            delay_s = int(ar.get('delay_seconds') or os.getenv('AUTO_REBALANCE_DELAY_SECONDS', '300'))
+            threshold = float(ar.get('min_delta_pct') or os.getenv('AUTO_REBALANCE_MIN_DELTA_PCT', '2.0'))
+            do_execute = (str(ar.get('execute', '')).lower() in ('1','true','yes','on')) or (os.getenv('AUTO_REBALANCE_EXECUTE', '0') in ('1','true','True'))
             backend = self.config.backend_base_url or "http://127.0.0.1:5001"
 
             await asyncio.sleep(max(0, delay_s))

@@ -4,16 +4,13 @@ from typing import Optional, Dict, Any, List
 import os
 from functools import wraps
 
-# Optional LangChain tool decorator support; fall back to plain functions.
-try:
-    from langchain_core.tools import tool as _lc_tool
-except Exception:  # pragma: no cover - optional
-    def _lc_tool(fn=None, *, return_direct: bool = False):  # type: ignore
-        if fn is None:
-            def wrapper(f):
-                return f
-            return wrapper
-        return fn
+# Always use a no-op tool decorator for callability in tests and scripts
+def _lc_tool(fn=None, *_, **__):  # type: ignore
+    if fn is None:
+        def wrapper(f):
+            return f
+        return wrapper
+    return fn
 
 from . import stakeTools as st
 from logs.logger import log_tool_call, log_stake_operation
@@ -25,14 +22,14 @@ def log_tool_wrapper(tool_name: str):
 
 Documentation: tools_btcli.md
 """
-# Function Documentation Guidelines:
-# - Clear parameter descriptions with btcli command syntax and options
-# - Return value specifications with parsed output and status codes
-# - Usage examples for different btcli operations and scenarios
-# - Error handling for command failures and network issues
-# - Security considerations for credential and password handling
-# - Performance optimization for batch operations
-# - Network connectivity and timeout management
+    # Function Documentation Guidelines:
+    # - Clear parameter descriptions with btcli command syntax and options
+    # - Return value specifications with parsed output and status codes
+    # - Usage examples for different btcli operations and scenarios
+    # - Error handling for command failures and network issues
+    # - Security considerations for credential and password handling
+    # - Performance optimization for batch operations
+    # - Network connectivity and timeout management
 
     def decorator(func):
         @wraps(func)
@@ -40,7 +37,6 @@ Documentation: tools_btcli.md
             try:
                 result = func(*args, **kwargs)
                 log_tool_call(tool_name, kwargs, result, success=True)
-                
                 # Special logging for stake operations
                 if "stake" in tool_name and isinstance(result, dict):
                     log_stake_operation(
@@ -48,9 +44,8 @@ Documentation: tools_btcli.md
                         wallet_name=kwargs.get("wallet_name"),
                         netuid=kwargs.get("netuid"),
                         amount=kwargs.get("amount"),
-                        result=result
+                        result=result,
                     )
-                
                 return result
             except Exception as e:
                 log_tool_call(tool_name, kwargs, None, success=False, error=str(e))
@@ -77,8 +72,8 @@ def _mock_result(op: str, **kwargs) -> Dict[str, Any]:
 @log_tool_wrapper("btcli_wallet_balance")
 def btcli_wallet_balance(wallet_name: Optional[str] = None) -> Dict[str, Any]:
     """Get wallet balance parsed as JSON-like dict. Args: wallet_name (optional)."""
-    # Use configured wallet name if none provided
-    if wallet_name is None:
+    # Normalize wallet name using centralized config with YAML/env fallback
+    if not wallet_name or str(wallet_name).strip() in {"", "your_wallet_name", "YOUR_WALLET_NAME", "my_wallet"}:
         from config.config import get_default_wallet_name
         wallet_name = get_default_wallet_name()
     return st.wallet_balance_json(wallet_name=wallet_name)
@@ -111,12 +106,10 @@ def btcli_subnet_show(netuid: int) -> Dict[str, Any]:
 @log_tool_wrapper("btcli_stake_list")
 def btcli_stake_list(wallet_name: Optional[str] = None) -> Dict[str, Any]:
     """List current stakes showing both TAO values and alpha amounts. For removal, use the alpha amounts shown. Args: wallet_name (optional)."""
-    # Load default config if wallet name not provided
-    from config.config import get_default_wallet_config
-    config = get_default_wallet_config()
-    
-    if not wallet_name:
-        wallet_name = config.get('default_wallet_name')
+    # Normalize wallet name using centralized config with YAML/env fallback
+    if not wallet_name or str(wallet_name).strip() in {"", "your_wallet_name", "YOUR_WALLET_NAME", "my_wallet"}:
+        from config.config import get_default_wallet_name
+        wallet_name = get_default_wallet_name()
     
     # Get the JSON data
     stake_data = st.stake_list_json(wallet_name=wallet_name)
@@ -174,6 +167,13 @@ def btcli_stake_transfer(
     extra_args: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Non-interactive stake transfer. Args: wallet_name, dest_wallet_or_coldkey, netuid, amount ('all' allowed)."""
+    # Normalize placeholders and fill defaults
+    if not wallet_name or str(wallet_name).strip() in {"", "your_wallet_name", "YOUR_WALLET_NAME", "my_wallet"}:
+        from config.config import get_default_wallet_config
+        cfg = get_default_wallet_config()
+        wallet_name = cfg.get('default_wallet_name')
+        if not wallet_hotkey:
+            wallet_hotkey = cfg.get('default_wallet_hotkey')
     if _mock_enabled():
         result = _mock_result("stake_transfer", wallet_name=wallet_name, dest=dest_wallet_or_coldkey, netuid=netuid, amount=amount)
     else:
@@ -223,6 +223,13 @@ def btcli_stake_move(
     extra_args: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Non-interactive stake move between validators/subnets. Args: wallet_name, origin_netuid, dest_netuid, amount."""
+    # Normalize placeholders and fill defaults
+    if not wallet_name or str(wallet_name).strip() in {"", "your_wallet_name", "YOUR_WALLET_NAME", "my_wallet"}:
+        from config.config import get_default_wallet_config
+        cfg = get_default_wallet_config()
+        wallet_name = cfg.get('default_wallet_name')
+        if not wallet_hotkey:
+            wallet_hotkey = cfg.get('default_wallet_hotkey')
     if _mock_enabled():
         result = _mock_result("stake_move", wallet_name=wallet_name, origin_netuid=origin_netuid, dest_netuid=dest_netuid, amount=amount)
     else:

@@ -1,0 +1,3 @@
+wallet:
+  coldkey_name: YAMLCold
+  hotkey_name: YAMLHot

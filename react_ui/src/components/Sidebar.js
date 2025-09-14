@@ -36,7 +36,7 @@ const Sidebar = ({
   // Core navigation items that are always available
   const coreNavigationItems = [
     { id: 'dashboard', label: 'Portfolio Dashboard', icon: <PieChart className="w-5 h-5" />, color: 'blue', category: 'core' },
-    { id: 'services', label: 'Services Monitor', icon: <Layers className="w-5 h-5" />, color: 'indigo', category: 'core', enhanced: true },
+    { id: 'services', label: 'Services', icon: <Layers className="w-5 h-5" />, color: 'indigo', category: 'core', enhanced: true },
     { id: 'chat', label: 'AI Assistant', icon: <Bot className="w-5 h-5" />, color: 'orange', category: 'core' },
   ];
 
@@ -45,7 +45,6 @@ const Sidebar = ({
     'agents': { icon: <Bot className="w-5 h-5" />, color: 'purple', priority: 1 },
     'workflows': { icon: <PlayCircle className="w-5 h-5" />, color: 'green', priority: 2 },
     'data': { icon: <Database className="w-5 h-5" />, color: 'indigo', priority: 3 },
-    'monitoring': { icon: <Activity className="w-5 h-5" />, color: 'purple', priority: 4 },
     'alerts': { icon: <Bell className="w-5 h-5" />, color: 'orange', priority: 5 },
     'analysis': { icon: <TrendingUp className="w-5 h-5" />, color: 'teal', priority: 6 },
     'trading': { icon: <BarChart3 className="w-5 h-5" />, color: 'green', priority: 7 },
@@ -66,6 +65,7 @@ const Sidebar = ({
     { id: 'automation', label: 'Strategy Automation', icon: <Zap className="w-5 h-5" />, color: 'orange', category: 'static' },
     { id: 'progress', label: 'Real-time Progress', icon: <Activity className="w-5 h-5" />, color: 'purple', category: 'static' },
     { id: 'data', label: 'Data Files', icon: <Database className="w-5 h-5" />, color: 'indigo', category: 'static' },
+    { id: 'databases', label: 'Databases', icon: <Database className="w-5 h-5" />, color: 'indigo', category: 'static' },
     { id: 'subnet_docs', label: 'Subnet Docs', icon: <BarChart3 className="w-5 h-5" />, color: 'cyan', category: 'static' },
     { id: 'registry', label: 'Subnet Registry', icon: <Server className="w-5 h-5" />, color: 'blue', category: 'static' },
     { id: 'agents', label: 'Agent Directory', icon: <Bot className="w-5 h-5" />, color: 'purple', category: 'static' },
@@ -210,7 +210,7 @@ const Sidebar = ({
   };
 
   return (
-    <div className={`${isOpen ? 'w-64' : 'w-16'} bg-white shadow-lg transition-all duration-300 flex flex-col`}>
+    <div className={`${isOpen ? 'w-64' : 'w-16'} bg-white shadow-lg transition-all duration-300 flex flex-col h-screen overflow-hidden`}>
       {/* Sidebar Header */}
       <div className="p-4 border-b">
         <div className="flex items-center justify-between">

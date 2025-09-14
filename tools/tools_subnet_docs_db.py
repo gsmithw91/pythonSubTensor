@@ -21,7 +21,22 @@ from __future__ import annotations
 from typing import Any, Dict, Optional
 from datetime import datetime
 
-from services.core.generic_db_service import get_generic_db_service
+try:
+    from services.core.generic_db_service import get_generic_db_service
+except Exception:
+    # Ensure repo root is on sys.path and retry import
+    try:
+        import sys
+        from pathlib import Path
+        root = str(Path(__file__).resolve().parents[1])
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        modname = 'services.core.generic_db_service'
+        if modname in sys.modules:
+            del sys.modules[modname]
+        from services.core.generic_db_service import get_generic_db_service  # type: ignore
+    except Exception as _e:  # pragma: no cover
+        raise
 
 
 def _ensure_tables() -> None:

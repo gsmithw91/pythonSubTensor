@@ -43,7 +43,7 @@ def build_portfolio_insights_agent():
         graph.add_edge("START", "model")
         graph.add_conditional_edges("model", should_continue, {"tools": "tools", "end": END})
         graph.add_edge("tools", "model")
-        return graph.compile(), {"recursion_limit": 5}
+        return graph.compile()
     except Exception:
         def shim(state: Dict[str, Any], _config: Optional[Dict[str, Any]] = None):
             return {"messages": ["Portfolio Insights fallback: use orchestrator direct commands"]}

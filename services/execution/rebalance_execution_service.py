@@ -83,6 +83,28 @@ class RebalanceExecutionService:
         except Exception:
             return {}
 
+    # ---- Config accessors for hot-apply ----
+    def get_config(self) -> Dict[str, Any]:
+        try:
+            return {
+                "interval_seconds": int(self.interval_seconds),
+            }
+        except Exception:
+            return {"interval_seconds": int(self.interval_seconds or 1800)}
+
+    def update_config(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            if cfg is None:
+                cfg = {}
+            if "interval_seconds" in cfg:
+                try:
+                    self.interval_seconds = max(60, int(cfg["interval_seconds"]))
+                except Exception:
+                    pass
+            return {"success": True, "config": self.get_config()}
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
     def run_now(self, override_execute: Optional[bool] = None, override_dry_run: Optional[bool] = None) -> Dict[str, Any]:
         try:
             # _cycle now increments cycles itself; just pass through and mark manual

@@ -80,59 +80,10 @@ def build_decision_agent():
     model_with_tools = llm.bind_tools(tools)
 
     def call_model(state: DecisionState):
-        # Initialize state fields if missing (for orchestrator compatibility)
-        if "workflow_context" not in state:
-            state["workflow_context"] = {}
-        if "decision_results" not in state:
-            state["decision_results"] = {}
-        if "execution_history" not in state:
-            state["execution_history"] = []
-        if "active_workflow_id" not in state:
-            state["active_workflow_id"] = None
-        
+        # Keep the agent thin: provide the system prompt and delegate to tools
         messages: List[Dict[str, Any]] = [{"role": "system", "content": SYSTEM}] + state["messages"]
-        
-        # Enhanced logging for decision agent operations
         decision_logger.info("Decision Agent processing request")
-        
-        # Add workflow context awareness to the system message if active workflow
-        if state.get("active_workflow_id"):
-            workflow_info = f"\nACTIVE WORKFLOW: {state['active_workflow_id']}\n"
-            workflow_info += f"WORKFLOW CONTEXT: {state.get('workflow_context', {})}\n"
-            messages[0]["content"] += workflow_info
-        
         resp = model_with_tools.invoke(messages)
-        
-        # Enhanced tool call logging with workflow context
-        if hasattr(resp, 'tool_calls') and resp.tool_calls:
-            for tool_call in resp.tool_calls:
-                tool_name = tool_call['name']
-                tool_args = tool_call['args']
-                
-                decision_logger.info(f"Decision Agent calling tool: {tool_name}")
-                decision_logger.debug(f"Tool args: {tool_args}")
-                
-                # Log decision-specific operations
-                if 'strategy' in tool_name.lower():
-                    strategy_file = tool_args.get('strategy_file_path', 'unknown')
-                    decision_logger.info(f"Strategy operation: {tool_name}, file={strategy_file}")
-                elif 'portfolio' in tool_name.lower():
-                    decision_logger.info(f"Portfolio operation: {tool_name}")
-                elif 'execution' in tool_name.lower():
-                    plan_name = tool_args.get('plan_name', 'unknown')
-                    decision_logger.info(f"Execution operation: {tool_name}, plan={plan_name}")
-                
-                # Track execution history for orchestrator
-                if state.get("active_workflow_id"):
-                    from datetime import datetime
-                    execution_entry = {
-                        "workflow_id": state["active_workflow_id"],
-                        "tool_name": tool_name,
-                        "tool_args": tool_args,
-                        "timestamp": datetime.now().isoformat()
-                    }
-                    state["execution_history"].append(execution_entry)
-        
         return {"messages": [resp]}
 
     def should_continue(state: DecisionState):
@@ -147,7 +98,8 @@ def build_decision_agent():
     workflow.add_conditional_edges("agent", should_continue, {"tools": "tools", "end": END})
     workflow.add_edge("tools", "agent")
 
-    return workflow.compile(), {"recursion_limit": 50}  # Support for complex orchestrator workflows
+    # Return compiled agent (single object) to align with orchestrator expectations
+    return workflow.compile()
 
 
 def run_decision_agent():
@@ -162,7 +114,7 @@ def run_decision_agent():
     print("=" * 60)
     print()
     
-    app, config = build_decision_agent()
+    app = build_decision_agent()
     state: DecisionState = {
         "messages": [],
         "workflow_context": {},
@@ -212,7 +164,7 @@ def run_decision_agent():
                 max_retries = 3
                 for attempt in range(max_retries):
                     try:
-                        result = app.invoke(state, config=config)
+                        result = app.invoke(state)
                         state = result  # Update state with results
                         break
                     except Exception as e:

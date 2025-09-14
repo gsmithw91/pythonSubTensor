@@ -7,6 +7,8 @@ import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 if __name__ == "__main__":
+    # Ensure a sane default for the shared Generic DB used by registry upserts
+    os.environ.setdefault("GENERIC_DB_PATH", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "system.db"))
     try:
         from agents.subnet_data_agent import run_cli
     except Exception as e:

@@ -60,6 +60,7 @@ import shutil
 from datetime import datetime, timedelta
 from typing import Dict, Any, List, Optional, Union, Tuple
 from pathlib import Path
+from tools.config_utils import load_cfg, get_str
 from langchain_core.tools import tool as _lc_tool
 
 from logs.logger import setup_logger
@@ -95,11 +96,12 @@ def _sanitize_identifier(name: str) -> str:
 
 
 def _generic_db_path(default: Optional[str] = None) -> str:
-    """Resolve the generic database path from env or fallback.
+    """Resolve the generic database path from YAML (fallback env/default).
 
-    Defaults to data/system.db when not configured.
+    Prefers config.database.generic_db_path; falls back to env GENERIC_DB_PATH; then default/data/system.db.
     """
-    p = os.getenv("GENERIC_DB_PATH") or default or "data/system.db"
+    cfg = load_cfg()
+    p = get_str(cfg, "database.generic_db_path", env_name="GENERIC_DB_PATH", default=default or "data/system.db")
     Path(os.path.dirname(p)).mkdir(parents=True, exist_ok=True)
     return p
 
@@ -630,9 +632,12 @@ def list_rebalance_rules(wallet_name: Optional[str] = None, snapshot_id: Optiona
 def create_database_table(
     db_path: str,
     table_name: str,
-    schema: Dict[str, str],
     description: Optional[str] = None,
-    drop_if_exists: bool = False
+    drop_if_exists: bool = False,
+    table_schema: Dict[str, str] | None = None,
+    # Explicit alias for backward compatibility so LangChain tool schema includes it
+    schema: Dict[str, str] | None = None,
+    **kwargs,
 ) -> Dict[str, Any]:
     """
     Create a new database table with specified schema.
@@ -640,14 +645,26 @@ def create_database_table(
     Args:
         db_path: Path to the database file
         table_name: Name of the table to create
-        schema: Dictionary mapping column names to SQL types
+        table_schema: Dictionary mapping column names to SQL types (preferred)
         description: Optional description of the table
         drop_if_exists: Whether to drop existing table first
+
+    Notes:
+        For backward compatibility, a 'schema' keyword argument is also accepted and
+        mapped to 'table_schema'. This avoids using a parameter literally named
+        'schema' which triggers a Pydantic field shadowing warning when wrapped as a tool.
     
     Returns:
         Dict with success status and table creation details
     """
     try:
+        # Backward-compat: accept alias 'schema' (explicit param preferred by LC Tool)
+        if table_schema is None and isinstance(schema, dict):
+            table_schema = schema
+        if table_schema is None and 'schema' in kwargs and isinstance(kwargs.get('schema'), dict):
+            table_schema = kwargs.get('schema')
+        if not isinstance(table_schema, dict) or not table_schema:
+            return {"success": False, "error": "table_schema required"}
         # Ensure database directory exists
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
         
@@ -661,7 +678,7 @@ def create_database_table(
             
             # Build CREATE TABLE statement
             columns = []
-            for col_name, col_type in schema.items():
+            for col_name, col_type in table_schema.items():
                 columns.append(f"{col_name} {col_type}")
             
             create_sql = f"CREATE TABLE IF NOT EXISTS {safe_table} ({', '.join(columns)})"
@@ -689,10 +706,10 @@ def create_database_table(
             "success": True,
             "table_name": safe_table,
             "database": db_path,
-            "columns": list(schema.keys()),
-            "schema": schema,
+            "columns": list(table_schema.keys()),
+            "schema": table_schema,
             "description": description,
-            "message": f"Successfully created table '{safe_table}' with {len(schema)} columns"
+            "message": f"Successfully created table '{safe_table}' with {len(table_schema)} columns"
         }
         
     except Exception as e:
@@ -701,6 +718,33 @@ def create_database_table(
             "error": str(e),
             "message": f"Failed to create table '{table_name}': {str(e)}"
         }
+
+
+# Convenience wrapper: plain Python function with regular signature.
+# This avoids passing kwargs into LangChain Tool.__call__ and ensures
+# developers can call it directly without .invoke.
+def create_database_table_py(
+    db_path: str,
+    table_name: str,
+    table_schema: Dict[str, str],
+    description: Optional[str] = None,
+    drop_if_exists: bool = False,
+) -> Dict[str, Any]:
+    try:
+        payload = {
+            "db_path": db_path,
+            "table_name": table_name,
+            "table_schema": table_schema,
+            "description": description,
+            "drop_if_exists": drop_if_exists,
+        }
+        inv = getattr(create_database_table, 'invoke', None)
+        if callable(inv):
+            return inv(payload)
+        # Fallback: call through Tool.__call__ with a single dict
+        return create_database_table(payload)  # type: ignore[misc]
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 @_lc_tool

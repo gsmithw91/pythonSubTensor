@@ -5,6 +5,7 @@ import ServiceHealthCard from './ServiceHealthCard';
 import orchestratorApi from '../services/orchestratorApi';
 import ServicesStatusCard from './ServicesStatusCard';
 import useComponentLogger from '../hooks/useComponentLogger';
+import ServiceConfigModal from './ServiceConfigModal';
 
 // Fallback service registry - will be replaced by backend data
 const FALLBACK_SERVICE_REGISTRY = {
@@ -111,7 +112,7 @@ const FALLBACK_SERVICE_REGISTRY = {
 
 export default function ServicesDashboard() {
   const logger = useComponentLogger('ServicesDashboard');
-  const [activeCategory, setActiveCategory] = useState('alerts');
+  const [activeCategory, setActiveCategory] = useState('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [serviceRegistry, setServiceRegistry] = useState({});
   const [healthData, setHealthData] = useState({});
@@ -121,6 +122,17 @@ export default function ServicesDashboard() {
   const [loading, setLoading] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(null);
   const [managingService, setManagingService] = useState(null);
+  const [configService, setConfigService] = useState(null);
+  const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(true);
+  const [refreshIntervalMs, setRefreshIntervalMs] = useState(10000);
+  const [statusFilter, setStatusFilter] = useState('all'); // all | ok | degraded | error
+  const [runningFilter, setRunningFilter] = useState('all'); // all | running | stopped
+  const [toast, setToast] = useState({ open: false, message: '', kind: 'info' });
+  const [lateFilter, setLateFilter] = useState('all'); // all | late | ontime
+  const showToast = (message, kind='info', ms=2500) => {
+    setToast({ open: true, message, kind });
+    setTimeout(() => setToast({ open: false, message: '', kind: 'info' }), ms);
+  };
 
   // Get current service registry (from backend or fallback)
   const currentRegistry = useMemo(() => {
@@ -128,11 +140,51 @@ export default function ServicesDashboard() {
   }, [serviceRegistry]);
 
   // Filter services by category and search term
+  const getHeartbeatInfo = (service) => {
+    try {
+      const hbMap = servicesStatus?.heartbeats || {};
+      const hb = hbMap[service.name] || {};
+      const now = Date.now();
+      let lastTs = null;
+      // Prefer numeric epoch ms from heartbeats
+      if (typeof hb.last_ts === 'number') lastTs = hb.last_ts;
+      // Try iso in health details
+      if (!lastTs) {
+        const iso = healthData[service.name]?.details?.last_cycle;
+        if (iso && typeof iso === 'string') {
+          const t = Date.parse(iso);
+          if (!Number.isNaN(t)) lastTs = t;
+        }
+      }
+      const intervalSec = Number(healthData[service.name]?.details?.interval_seconds || hb.interval_seconds || 0) || 0;
+      const agoSec = lastTs ? Math.max(0, Math.round((now - lastTs) / 1000)) : null;
+      const late = agoSec != null && intervalSec > 0 ? (agoSec > intervalSec * 2) : false;
+      return { lastTs, agoSec, intervalSec, late };
+    } catch (_) {
+      return { lastTs: null, agoSec: null, intervalSec: 0, late: false };
+    }
+  };
+
   const filteredServices = useMemo(() => {
     let services = Object.values(currentRegistry);
     
     if (activeCategory !== 'all') {
       services = services.filter(service => service.category === activeCategory);
+    }
+    if (statusFilter !== 'all') {
+      services = services.filter(service => (healthData[service.name]?.status || 'unknown') === statusFilter);
+    }
+    if (runningFilter !== 'all') {
+      services = services.filter(service => {
+        const running = healthData[service.name]?.details?.running === true;
+        return runningFilter === 'running' ? running : !running;
+      });
+    }
+    if (lateFilter !== 'all') {
+      services = services.filter(service => {
+        const info = getHeartbeatInfo(service);
+        return lateFilter === 'late' ? info.late : !info.late;
+      });
     }
     
     if (searchTerm) {
@@ -144,7 +196,7 @@ export default function ServicesDashboard() {
     }
     
     return services;
-  }, [currentRegistry, activeCategory, searchTerm]);
+  }, [currentRegistry, activeCategory, statusFilter, runningFilter, lateFilter, searchTerm, healthData, servicesStatus]);
 
   // Count services by category
   const serviceCounts = useMemo(() => {
@@ -224,9 +276,10 @@ export default function ServicesDashboard() {
 
   // Auto-refresh every 10 seconds
   useEffect(() => {
-    const interval = setInterval(fetchServiceData, 10000);
+    if (!autoRefreshEnabled) return;
+    const interval = setInterval(fetchServiceData, refreshIntervalMs);
     return () => clearInterval(interval);
-  }, []);
+  }, [autoRefreshEnabled, refreshIntervalMs]);
 
   // Calculate overall status
   const overallStatus = useMemo(() => {
@@ -267,11 +320,14 @@ export default function ServicesDashboard() {
         logger.apiResponse(`/api/services/${service.name}/${action}`, true, response);
         // Refresh data after action
         setTimeout(fetchServiceData, 1000);
+        showToast(`${service.name}: ${action} sent`, 'success');
       } else {
         logger.error(`Service ${action} failed`, response);
+        showToast(`${service.name}: ${action} failed${response?.error ? ` - ${response.error}` : ''}`, 'error');
       }
     } catch (error) {
       logger.error(`Failed to ${action} service ${service.name}`, error);
+      showToast(`${service.name}: ${action} error`, 'error');
     } finally {
       setManagingService(null);
     }
@@ -279,33 +335,35 @@ export default function ServicesDashboard() {
 
   const handleServiceManage = (service) => {
     setManagingService(service.name);
-    // For now, just show available actions
-    const actions = [
-      { id: 'start', label: 'Start', icon: Play, color: 'text-green-600' },
-      { id: 'stop', label: 'Stop', icon: Square, color: 'text-red-600' },
-      { id: 'restart', label: 'Restart', icon: RotateCcw, color: 'text-blue-600' },
-      { id: 'configure', label: 'Configure', icon: Settings, color: 'text-gray-600' }
-    ];
-    
-    // Simple action selection for now - in a real app this would be a modal
-    const selectedAction = prompt(`Select action for ${service.name}:\n${actions.map((a, i) => `${i + 1}. ${a.label}`).join('\n')}\n\nEnter number (1-${actions.length}):`);
-    
-    if (selectedAction) {
-      const actionIndex = parseInt(selectedAction, 10) - 1;
-      if (actionIndex >= 0 && actionIndex < actions.length) {
-        handleServiceAction(service, actions[actionIndex].id);
-      }
+    const supports = service?.supports || {};
+    if (supports.config_get || supports.config_update) {
+      setConfigService(service);
     } else {
-      setManagingService(null);
+      // fallback: no config support, keep previous prompt for actions
+      const actions = [
+        { id: 'start', label: 'Start' },
+        { id: 'stop', label: 'Stop' },
+        { id: 'restart', label: 'Restart' }
+      ];
+      const selectedAction = prompt(`Select action for ${service.name}:\n${actions.map((a, i) => `${i + 1}. ${a.label}`).join('\n')}\n\nEnter number (1-${actions.length}):`);
+      if (selectedAction) {
+        const actionIndex = parseInt(selectedAction, 10) - 1;
+        if (actionIndex >= 0 && actionIndex < actions.length) {
+          handleServiceAction(service, actions[actionIndex].id);
+        }
+      } else {
+        setManagingService(null);
+      }
     }
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 space-y-4">
+      {/* Header (sticky) */}
+      <div className="sticky top-0 z-10 bg-white/95 backdrop-blur border-b border-slate-200 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 py-2">
+        <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">Services Dashboard</h1>
+          <h1 className="text-2xl font-bold text-gray-900">Services</h1>
           <p className="text-sm text-gray-600 mt-1">
             Monitor and manage {Object.keys(currentRegistry).length} backend services
           </p>
@@ -326,6 +384,29 @@ export default function ServicesDashboard() {
             <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </button>
+
+          {/* Auto-refresh controls */}
+          <div className="flex items-center space-x-2">
+            <label className="text-xs text-gray-600">Auto</label>
+            <input
+              type="checkbox"
+              checked={autoRefreshEnabled}
+              onChange={(e) => setAutoRefreshEnabled(e.target.checked)}
+              className="h-4 w-4"
+            />
+            <select
+              value={String(refreshIntervalMs)}
+              onChange={(e) => setRefreshIntervalMs(parseInt(e.target.value, 10))}
+              disabled={!autoRefreshEnabled}
+              className="text-xs border rounded px-2 py-1 text-gray-700"
+            >
+              <option value="5000">5s</option>
+              <option value="10000">10s</option>
+              <option value="30000">30s</option>
+              <option value="60000">60s</option>
+            </select>
+          </div>
+        </div>
         </div>
       </div>
 
@@ -360,8 +441,8 @@ export default function ServicesDashboard() {
       />
 
       {/* Search and Filters */}
-      <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-4">
-        <div className="flex items-center space-x-4">
+      <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-3">
+        <div className="flex items-center flex-wrap gap-3">
           <div className="flex-1 relative">
             <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
             <input
@@ -369,11 +450,53 @@ export default function ServicesDashboard() {
               placeholder="Search services..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+              className="w-full pl-10 pr-3 py-1.5 border border-gray-300 rounded-md focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
             />
           </div>
           
-          <div className="flex items-center text-sm text-gray-600">
+          {/* Status filter chips */}
+          <div className="flex items-center gap-2 text-xs">
+            <span className="text-gray-500 flex items-center"><Filter className="h-4 w-4 mr-1" />Status:</span>
+            {['all','ok','degraded','error'].map(s => (
+              <button
+                key={s}
+                onClick={() => setStatusFilter(s)}
+                className={`px-2 py-1 rounded-full border text-xs ${statusFilter===s ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'}`}
+              >
+                {s.charAt(0).toUpperCase() + s.slice(1)}
+              </button>
+            ))}
+          </div>
+
+          {/* Running filter chips */}
+          <div className="flex items-center gap-2 text-xs">
+            <span className="text-gray-500 flex items-center"><Filter className="h-4 w-4 mr-1" />Running:</span>
+            {['all','running','stopped'].map(s => (
+              <button
+                key={s}
+                onClick={() => setRunningFilter(s)}
+                className={`px-2 py-1 rounded-full border text-xs ${runningFilter===s ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'}`}
+              >
+                {s.charAt(0).toUpperCase() + s.slice(1)}
+              </button>
+            ))}
+          </div>
+
+          {/* Late filter chips */}
+          <div className="flex items-center gap-2 text-xs">
+            <span className="text-gray-500 flex items-center"><Filter className="h-4 w-4 mr-1" />Late:</span>
+            {['all','late','ontime'].map(s => (
+              <button
+                key={s}
+                onClick={() => setLateFilter(s)}
+                className={`px-2 py-1 rounded-full border text-xs ${lateFilter===s ? 'bg-amber-600 text-white border-amber-600' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'}`}
+              >
+                {s.charAt(0).toUpperCase() + s.slice(1)}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center text-sm text-gray-600 ml-auto">
             <Filter className="h-4 w-4 mr-1" />
             {filteredServices.length} services
           </div>
@@ -384,11 +507,13 @@ export default function ServicesDashboard() {
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 md:gap-6">
         {filteredServices.map((service) => (
           <ServiceHealthCard
-            key={service.name}
+            key={`${service.category || 'uncat'}:${service.name}`}
             service={service}
             healthData={healthData[service.name] || {}}
             metricsData={metricsData[service.name] || {}}
+            heartbeatInfo={getHeartbeatInfo(service)}
             onManage={handleServiceManage}
+            onAction={(svc, action) => handleServiceAction(svc, action)}
             isManaging={managingService === service.name}
             environmentData={environmentData}
           />
@@ -408,6 +533,22 @@ export default function ServicesDashboard() {
               : `No services available in the ${CATEGORY_CONFIG[activeCategory]?.label || activeCategory} category.`
             }
           </p>
+        </div>
+      )}
+
+      {/* Config Modal */}
+      {configService && (
+        <ServiceConfigModal
+          service={configService}
+          onClose={() => { setConfigService(null); setManagingService(null); }}
+          onSaved={() => { setConfigService(null); setManagingService(null); fetchServiceData(); }}
+        />
+      )}
+
+      {/* Toast */}
+      {toast.open && (
+        <div className={`fixed bottom-4 right-4 z-50 px-4 py-2 rounded shadow text-sm ${toast.kind==='success' ? 'bg-green-600 text-white' : toast.kind==='error' ? 'bg-red-600 text-white' : 'bg-gray-800 text-white'}`}>
+          {toast.message}
         </div>
       )}
     </div>

@@ -5,9 +5,24 @@ import yaml
 
 
 def _load_yaml(path: str) -> Dict[str, Any]:
-    if not os.path.exists(path):
+    """Load YAML from absolute or project-relative path.
+
+    If the provided path is relative and not found from the current working
+    directory, also try resolving it relative to the repository root based on
+    this file's location.
+    """
+    candidate = path
+    if not os.path.isabs(candidate) and not os.path.exists(candidate):
+        try:
+            from pathlib import Path
+            repo_root = Path(__file__).resolve().parent.parent  # .../config -> repo root
+            alt = repo_root / candidate
+            candidate = str(alt)
+        except Exception:
+            pass
+    if not os.path.exists(candidate):
         return {}
-    with open(path, "r", encoding="utf-8") as f:
+    with open(candidate, "r", encoding="utf-8") as f:
         return yaml.safe_load(f) or {}
 
 
@@ -124,6 +139,26 @@ def _override_with_env(config: Dict[str, Any]) -> Dict[str, Any]:
         "server.socketio.ping_interval_ms": "SOCKETIO_PING_INTERVAL_MS",
         # returns quick config
         "returns.use_csv_baseline_for_live": "RETURNS_USE_CSV_BASELINE_FOR_LIVE",
+        # wallet configuration
+        "wallet.coldkey_name": "COLDKEY_WALLET_NAME",
+        "wallet.hotkey_name": "HOTKEY_WALLET_NAME",
+        # taostats
+        "taostats.base_url": "TAOSTATS_BASE_URL",
+        "taostats.subnet_base_url": "TAOSTATS_SUBNET_BASE_URL",
+        "taostats.subnet_chart_url_template": "TAOSTATS_SUBNET_CHART_URL_TEMPLATE",
+        # database paths
+        "database.generic_db_path": "GENERIC_DB_PATH",
+        "database.ohlc_db_path": "OHLC_DB_PATH",
+        "database.api_rate_db_path": "API_RATE_DB_PATH",
+        # urls
+        "urls.backend_base_url": "BACKEND_BASE_URL",
+        "urls.frontend_base_url": "FRONTEND_BASE_URL",
+        "urls.mcp_gateway_url": "MCP_GATEWAY_URL",
+        # models
+        "models.ollama_model": "OLLAMA_MODEL",
+        "models.ollama_model_simple": "OLLAMA_MODEL_SIMPLE",
+        "models.ollama_model_complex": "OLLAMA_MODEL_COMPLEX",
+        "models.ollama_vision_model": "OLLAMA_VISION_MODEL",
     }
 
     def set_by_path(d: Dict[str, Any], path: str, value: Any) -> None:

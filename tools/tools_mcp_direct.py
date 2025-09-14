@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 import os
+from tools.config_utils import load_cfg, get_str
 
 try:
     from mcp.client.sse import sse_client
@@ -28,7 +29,10 @@ def mcp_call_tool(tool_name: str, arguments: Optional[Dict[str, Any]] = None, ga
     """
     if sse_client is None or ClientSession is None:
         return {"success": False, "error": "mcp client not available"}
-    gw = gateway_url or os.getenv("MCP_GATEWAY_URL", "http://127.0.0.1:8010/sse")
+    if gateway_url is None:
+        cfg = load_cfg()
+        gateway_url = get_str(cfg, "urls.mcp_gateway_url", env_name="MCP_GATEWAY_URL", default="http://127.0.0.1:8010/sse")
+    gw = gateway_url
     args = dict(arguments or {})
     try:
         import asyncio
@@ -67,7 +71,10 @@ def mcp_list_tools(gateway_url: Optional[str] = None) -> Dict[str, Any]:
     """
     if sse_client is None or ClientSession is None:
         return {"success": False, "error": "mcp client not available"}
-    gw = gateway_url or os.getenv("MCP_GATEWAY_URL", "http://127.0.0.1:8010/sse")
+    if gateway_url is None:
+        cfg = load_cfg()
+        gateway_url = get_str(cfg, "urls.mcp_gateway_url", env_name="MCP_GATEWAY_URL", default="http://127.0.0.1:8010/sse")
+    gw = gateway_url
     try:
         import asyncio
 
@@ -93,4 +100,3 @@ def mcp_list_tools(gateway_url: Optional[str] = None) -> Dict[str, Any]:
             return {"success": False, "error": str(e2)}
     except Exception as e:
         return {"success": False, "error": str(e)}
-

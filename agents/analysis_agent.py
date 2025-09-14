@@ -113,61 +113,10 @@ def build_analysis_agent():
     model_with_tools = llm.bind_tools(tools)
 
     def call_model(state: AnalysisState):
-        # Initialize orchestrator state fields if not present
-        if "workflow_context" not in state:
-            state["workflow_context"] = {}
-        if "analysis_results" not in state:
-            state["analysis_results"] = {}
-        if "execution_history" not in state:
-            state["execution_history"] = []
-        if "active_workflow_id" not in state:
-            state["active_workflow_id"] = None
-        
+        # Keep the agent thin: provide the system prompt and delegate to tools
         messages: List[Dict[str, Any]] = [{"role": "system", "content": SYSTEM}] + state["messages"]
-        
-        # Enhanced logging for analysis agent operations
         analysis_logger.info("Analysis Agent processing request")
-        
-        # Add workflow context awareness to the system message if active workflow
-        if state.get("active_workflow_id"):
-            workflow_info = f"\nACTIVE WORKFLOW: {state['active_workflow_id']}\n"
-            workflow_info += f"WORKFLOW CONTEXT: {state.get('workflow_context', {})}\n"
-            messages[0]["content"] += workflow_info
-        
         resp = model_with_tools.invoke(messages)
-        
-        # Enhanced tool call logging with workflow context
-        if hasattr(resp, 'tool_calls') and resp.tool_calls:
-            for tool_call in resp.tool_calls:
-                tool_name = tool_call['name']
-                tool_args = tool_call['args']
-                
-                analysis_logger.info(f"Analysis Agent calling tool: {tool_name}")
-                analysis_logger.debug(f"Tool args: {tool_args}")
-                
-                # Log analysis-specific operations
-                if 'load_csv' in tool_name.lower():
-                    file_path = tool_args.get('file_path', 'unknown')
-                    analysis_logger.info(f"Data loading operation: {tool_name}, file={file_path}")
-                elif 'analysis' in tool_name.lower():
-                    analysis_logger.info(f"Analysis operation: {tool_name}")
-                elif 'chart' in tool_name.lower() or 'visualization' in tool_name.lower():
-                    analysis_logger.info(f"Visualization operation: {tool_name}")
-                elif 'recommendation' in tool_name.lower():
-                    risk_tolerance = tool_args.get('risk_tolerance', 'unknown')
-                    analysis_logger.info(f"Investment recommendation: {tool_name}, risk={risk_tolerance}")
-                
-                # Track execution history for orchestrator
-                if state.get("active_workflow_id"):
-                    from datetime import datetime
-                    execution_entry = {
-                        "workflow_id": state["active_workflow_id"],
-                        "tool_name": tool_name,
-                        "tool_args": tool_args,
-                        "timestamp": datetime.now().isoformat()
-                    }
-                    state["execution_history"].append(execution_entry)
-        
         return {"messages": [resp]}
 
     def should_continue(state: AnalysisState):
@@ -184,9 +133,8 @@ def build_analysis_agent():
     graph.add_conditional_edges("model", should_continue, {"tools": "tools", "end": END})
     graph.add_edge("tools", "model")
 
-    return graph.compile({
-        "recursion_limit": 50  # Support complex orchestrator workflows
-    })
+    # Return compiled agent (single object) to align with orchestrator expectations
+    return graph.compile()
 
 
 def run_cli():

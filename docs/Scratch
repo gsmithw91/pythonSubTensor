@@ -1,0 +1,56 @@
+ simplified the remaining agents and put together a concise repo outline to help you plan a fresh start.
+
+  Changes Applied
+
+  - Thinned agents (system + messages → tools, compiled return)
+      - knowledge_agent.py: Slim call_model, return graph.compile(), updated CLI.
+      - taostats_agent.py: Removed stray setup_logger, slim call_model, return compiled, updated CLI.
+      - risk_agent.py: Return compiled (or a minimal shim), no config tuple.
+      - portfolio_insights_agent.py: Return compiled, no config tuple.
+  - Already minimal or done earlier
+      - orchestrator_agent.py, subnet_data_agent.py, data_agent.py, stake_agent.py, strategy_agent.py, analysis_agent.py, decision_agent.py, alert_agent.py, backtest_agent.py (thin already).
+  - Tests: tests/test_agent_models.py still passes (same harmless warnings).
+
+  Why This Helps
+
+  - All agents now follow a consistent, orchestrator-friendly pattern.
+  - Orchestrator can delegate to agents or fast-path tools without surprises.
+  - CLIs still work but no longer depend on config tuples.
+
+  Current Code Structure (High-Level)
+
+  - server/ Flask API and routes, integrates orchestrator_agent for REST.
+  - agents/ Thin wrappers binding tools:
+      - Core: orchestrator, stake, subnet_data, data, decision, strategy, analysis.
+      - Utilities: alert, knowledge, taostats, risk, portfolio_insights, backtest, trading_advisor.
+  - tools/ Functional core (no LLM):
+      - Orchestration: tools_orchestrator, registry, workflow/state helpers.
+      - Data/markets: tools_subnet, tools_tao, tools_timeparse, tools_returns_quick.
+      - OHLC: tools_ohlc_manager, tools_ohlc_db.
+      - Stake/portfolio: tools_btcli, tools_stake_enhanced, tools_rebalance, tools_risk.
+      - Strategy/decision: tools_strategy*, tools_decision*, ML/sentiment stubs.
+      - Infra/util: tools_data_manager, tools_dataloader, tools_file_resolver, tools_retry_manager, tools_service_registry, etc.
+  - config/ Central config, loader, schema, environments (YAML), logging.
+  - services/ Discord bot and other integrations.
+  - scripts/ Agent runners and utilities.
+  - tests/ Quick agent config/import checks + others.
+  - docs/ Agent/tool references and setup guides.
+  - assets/, data/, logs/ Runtime files and outputs.
+
+  If Starting Fresh (Suggested Layout)
+
+  - app/:
+      - orchestrator/ thin orchestrator agent + registry spec.
+      - agents/ only bind tools + system prompts; no heuristics.
+      - tools/ all pure, IO at edges; stable signatures, docstrings validated.
+      - config/ loader, env, logging; YAML-first inputs.
+      - server/ minimal REST to orchestrator; health and a few direct endpoints.
+      - services/ optional Discord/UI glue.
+  - tests/: unit for tools, smoke for agent builds, a few orchestrator routes.
+  - scripts/: runners for orchestrator and select agents.
+  - docs/: short ops guide, tool catalog, config reference.
+
+  Want me to:
+
+  - Normalize tool docstrings (remove strict mismatches) so agents build cleanly in isolation, or
+  - Extract a “core toolkit” subset to bootstrap a new repo with only orchestrator + stake/data/strategy/decision tools?

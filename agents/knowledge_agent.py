@@ -47,7 +47,8 @@ class KnowledgeState(TypedDict):
 
 SYSTEM = get_system_template('knowledge_agent')
 
-logger = setup_logger("knowledge_agent", "logs/knowledge_agent.log")
+# Use the configured project logger; remove undefined setup_logger usage
+logger = knowledge_logger
 
 
 def build_knowledge_agent():
@@ -62,12 +63,7 @@ def build_knowledge_agent():
     model_with_tools = llm.bind_tools(tools)
 
     def call_model(state: KnowledgeState):
-        if "workflow_context" not in state:
-            state["workflow_context"] = {}
-        if "knowledge_results" not in state:
-            state["knowledge_results"] = {}
-        if "active_workflow_id" not in state:
-            state["active_workflow_id"] = None
+        # Thin agent: system + messages → tools
         messages: List[Dict[str, Any]] = [{"role": "system", "content": SYSTEM}] + state["messages"]
         resp = model_with_tools.invoke(messages)
         return {"messages": [resp]}
@@ -82,11 +78,11 @@ def build_knowledge_agent():
     graph.set_entry_point("agent")
     graph.add_conditional_edges("agent", should_continue, {"tools": "tools", "end": END})
     graph.add_edge("tools", "agent")
-    return graph.compile(), {"recursion_limit": 40}
+    return graph.compile()
 
 
 def run_knowledge_agent():
-    app, config = build_knowledge_agent()
+    app = build_knowledge_agent()
     state: KnowledgeState = {
         "messages": [],
         "workflow_context": {},
@@ -100,7 +96,7 @@ def run_knowledge_agent():
             if msg.lower() in {"exit", "quit"}:
                 break
             state["messages"] = state.get("messages", []) + [{"role": "user", "content": msg}]
-            result = app.invoke(state, config=config)
+            result = app.invoke(state)
             state = result
             final = state["messages"][-1]
             print("Assistant:", getattr(final, 'content', str(final)))

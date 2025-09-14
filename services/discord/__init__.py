@@ -1,17 +1,20 @@
 """
 Discord Bot Service Package
 
-This package contains all Discord bot related modules for the Bittensor system.
-
-Modules:
-- discord_bot_service: Main Discord bot service (legacy)
-- discord_bot_service_enhanced: Enhanced modular Discord bot service
-- discord_bot_config: Configuration management
-- discord_thread_manager: Thread creation and session management
-- discord_chat_handler: Chat message processing and orchestrator communication
-- discord_slash_handlers: Slash command handlers
+Lightweight initializer — import concrete modules directly when needed, e.g.:
+    from services.discord.discord_chat_handler import handle_chat_message
 """
 
-from .discord_bot_service_enhanced import DiscordBotService
-
-__all__ = ['DiscordBotService']
+# Expose module names for IDEs without importing heavy Discord deps here
+__all__ = [
+    'discord_bot_service',
+    'discord_bot_service_enhanced',
+    'discord_bot_config',
+    'discord_thread_manager',
+    'discord_chat_handler',
+    'discord_slash_handlers',
+    'discord_admin_commands',
+    'discord_trading_commands',
+    'discord_portfolio_commands',
+    'discord_security_manager',
+]

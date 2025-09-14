@@ -40,23 +40,109 @@ def _sanitize_identifier(name: str) -> str:
 
 
 @_lc_tool
-def db_create_table(db_path: str, table_name: str, schema: Dict[str, str], primary_key: Optional[List[str]] = None, if_not_exists: bool = True) -> Dict[str, Any]:
+def db_create_table(
+    db_path: str,
+    table_name: str,
+    table_schema: Dict[str, str] | None = None,
+    primary_key: Optional[List[str]] = None,
+    if_not_exists: bool = True,
+    **kwargs,
+) -> Dict[str, Any]:
     """Create a table with an optional composite primary key.
 
-    schema example: {"id": "INTEGER", "name": "TEXT", "ts": "INTEGER"}
+    table_schema example: {"id": "INTEGER", "name": "TEXT", "ts": "INTEGER"}
     primary_key: ["id","ts"]
+
+    Notes:
+        Backward-compat: also accepts a 'schema' kwarg which is mapped to 'table_schema'.
     """
     try:
+        # Backward-compat alias
+        if table_schema is None and 'schema' in kwargs and isinstance(kwargs.get('schema'), dict):
+            table_schema = kwargs.get('schema')
+        if not isinstance(table_schema, dict) or not table_schema:
+            return {"success": False, "error": "table_schema required"}
         _ensure_dir(db_path)
         t = _sanitize_identifier(table_name)
         cols = []
-        for k, v in schema.items():
+        for k, v in table_schema.items():
             cols.append(f"{_sanitize_identifier(k)} {v}")
         pk = f", PRIMARY KEY ({', '.join(_sanitize_identifier(c) for c in primary_key)})" if primary_key else ""
         ine = "IF NOT EXISTS " if if_not_exists else ""
         with sqlite3.connect(db_path) as conn:
             conn.execute(f"CREATE TABLE {ine}{t} ({', '.join(cols)}{pk})")
-        return {"success": True, "table": t, "database": db_path}
+        return {"success": True, "table": t, "database": db_path, "schema": table_schema}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+# --- Plain-Python convenience wrappers (direct-call friendly) ---
+
+def db_create_table_py(db_path: str, table_name: str, table_schema: Dict[str, Any], primary_key: Optional[List[str]] = None, if_not_exists: bool = True) -> Dict[str, Any]:
+    try:
+        payload = {
+            "db_path": db_path,
+            "table_name": table_name,
+            "table_schema": table_schema,
+            "primary_key": primary_key,
+            "if_not_exists": if_not_exists,
+        }
+        inv = getattr(db_create_table, 'invoke', None)
+        return inv(payload) if callable(inv) else db_create_table(payload)  # type: ignore[misc]
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def db_upsert_rows_py(db_path: str, table_name: str, rows: List[Dict[str, Any]], key_columns: List[str]) -> Dict[str, Any]:
+    try:
+        payload = {"db_path": db_path, "table_name": table_name, "rows": rows, "key_columns": key_columns}
+        inv = getattr(db_upsert_rows, 'invoke', None)
+        return inv(payload) if callable(inv) else db_upsert_rows(payload)  # type: ignore[misc]
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def db_insert_rows_py(db_path: str, table_name: str, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    try:
+        payload = {"db_path": db_path, "table_name": table_name, "rows": rows}
+        inv = getattr(db_insert_rows, 'invoke', None)
+        return inv(payload) if callable(inv) else db_insert_rows(payload)  # type: ignore[misc]
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def db_query_py(db_path: str, sql: str, params: Optional[List[Any]] = None, limit: Optional[int] = None) -> Dict[str, Any]:
+    try:
+        payload = {"db_path": db_path, "sql": sql, "params": params, "limit": limit}
+        inv = getattr(db_query, 'invoke', None)
+        return inv(payload) if callable(inv) else db_query(payload)  # type: ignore[misc]
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def db_list_tables_py(db_path: str) -> Dict[str, Any]:
+    try:
+        payload = {"db_path": db_path}
+        inv = getattr(db_list_tables, 'invoke', None)
+        return inv(payload) if callable(inv) else db_list_tables(payload)  # type: ignore[misc]
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def db_describe_table_py(db_path: str, table_name: str) -> Dict[str, Any]:
+    try:
+        payload = {"db_path": db_path, "table_name": table_name}
+        inv = getattr(db_describe_table, 'invoke', None)
+        return inv(payload) if callable(inv) else db_describe_table(payload)  # type: ignore[misc]
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def db_create_index_py(db_path: str, table_name: str, columns: List[str], unique: bool = False, index_name: Optional[str] = None, if_not_exists: bool = True) -> Dict[str, Any]:
+    try:
+        payload = {"db_path": db_path, "table_name": table_name, "columns": columns, "unique": unique, "index_name": index_name, "if_not_exists": if_not_exists}
+        inv = getattr(db_create_index, 'invoke', None)
+        return inv(payload) if callable(inv) else db_create_index(payload)  # type: ignore[misc]
     except Exception as e:
         return {"success": False, "error": str(e)}
 

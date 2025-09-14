@@ -26,16 +26,46 @@ class ServicesConfigLoader:
     
     @lru_cache(maxsize=1)
     def load_config(self) -> Dict[str, Any]:
-        """Load configuration from YAML file with caching."""
-        if not self.config_path.exists():
-            return {}
-        
+        """Load merged services + environment config with caching.
+
+        Order (low → high precedence):
+        1) config/services/services_config.yaml
+        2) config/environments/<APP_ENV>.yaml
+        (Environment variables are applied by individual getters when provided)
+        """
+        base: Dict[str, Any] = {}
+        env_cfg: Dict[str, Any] = {}
         try:
-            with open(self.config_path, 'r') as f:
-                return yaml.safe_load(f) or {}
+            if self.config_path.exists():
+                with open(self.config_path, 'r') as f:
+                    base = yaml.safe_load(f) or {}
         except Exception as e:
             print(f"Warning: Failed to load services config from {self.config_path}: {e}")
-            return {}
+
+        # Load environment-specific overlay if available
+        try:
+            app_env = (os.getenv("APP_ENV") or "development").lower()
+            env_path = Path(__file__).resolve().parent.parent / "config" / "environments" / f"{app_env}.yaml"
+            # The above resolves to repo_root/config/environments/<env>.yaml; guard existence
+            if not env_path.exists():
+                # Try relative to repo root directly
+                env_path = Path(__file__).resolve().parent.parent / "environments" / f"{app_env}.yaml"
+            if env_path.exists():
+                with open(env_path, 'r') as f:
+                    env_cfg = yaml.safe_load(f) or {}
+        except Exception as e:
+            print(f"Warning: Failed to load environment config: {e}")
+
+        def deep_merge(a: Dict[str, Any], b: Dict[str, Any]) -> Dict[str, Any]:
+            out = dict(a)
+            for k, v in (b or {}).items():
+                if isinstance(v, dict) and isinstance(out.get(k), dict):
+                    out[k] = deep_merge(out[k], v)
+                else:
+                    out[k] = v
+            return out
+
+        return deep_merge(base, env_cfg)
     
     def get(self, key_path: str, env_var: Optional[str] = None, default: Any = None, 
             value_type: type = str) -> Any:

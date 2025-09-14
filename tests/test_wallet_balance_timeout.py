@@ -26,10 +26,8 @@ def test_wallet_balance_timeout():
         print(f"\n🔍 Testing wallet balance for wallet: {wallet_name}")
         print("📋 This should use expect script to prevent password timeout...")
         
-        # Test wallet balance with expect script
-        result = btcli_wallet_balance.invoke({
-            "wallet_name": wallet_name
-        })
+        # Test wallet balance using direct function call
+        result = btcli_wallet_balance(wallet_name=wallet_name)
         
         print(f"✅ btcli_wallet_balance.invoke() completed successfully")
         print(f"📊 Result type: {type(result)}")
@@ -51,14 +49,12 @@ def test_wallet_balance_timeout():
                 print(f"📊 Totals - Free: {totals.get('free', 'N/A')}, Staked: {totals.get('staked', 'N/A')}, Total: {totals.get('total', 'N/A')}")
         else:
             print(f"❌ Wallet balance failed: {result.get('error', 'Unknown error')}")
-        
-        return True
-        
+
     except Exception as e:
         print(f"❌ Wallet balance timeout test failed: {str(e)}")
         import traceback
         traceback.print_exc()
-        return False
+        assert False, "Wallet balance timeout test failed"
 
 def test_direct_wallet_balance():
     """Test direct wallet balance function from stakeTools"""
@@ -80,13 +76,11 @@ def test_direct_wallet_balance():
         print(f"📊 Number of rows: {len(result.get('rows', []))}")
         print(f"📊 Totals: {result.get('totals', {})}")
         
-        return True
-        
     except Exception as e:
         print(f"❌ Direct wallet balance test failed: {str(e)}")
         import traceback
         traceback.print_exc()
-        return False
+        assert False, "Direct wallet balance test failed"
 
 if __name__ == "__main__":
     print("=" * 60)

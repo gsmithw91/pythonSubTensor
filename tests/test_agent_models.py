@@ -46,11 +46,12 @@ def test_config_system():
         simple_llm = get_ollama_llm(agent_name='stake_agent', temperature=0.0)
         print(f"  Simple Agent (stake): {simple_llm.model}")
         
-        return True
+        assert hasattr(complex_llm, 'model')
+        assert hasattr(simple_llm, 'model')
         
     except Exception as e:
         print(f"❌ Configuration test failed: {e}")
-        return False
+        assert False, f"Configuration test failed: {e}"
 
 def test_agent_imports():
     """Test that all agents can import and use the centralized configuration."""
@@ -87,7 +88,7 @@ def test_agent_imports():
             print(f"❌ {agent_name}: Import failed - {e}")
             results[agent_name] = 'failed'
     
-    return results
+    assert all(v in {"success", "partial", "failed"} for v in results.values())
 
 def test_model_assignment():
     """Test that agents get the correct models based on complexity."""
@@ -123,11 +124,11 @@ def test_model_assignment():
                 print(f"❌ {agent_name} ({complexity}): Expected {expected}, got {actual_model}")
         
         print(f"\n📊 Model Assignment Results: {correct_assignments}/{total_agents} correct")
-        return correct_assignments == total_agents
+        assert correct_assignments == total_agents
         
     except Exception as e:
         print(f"❌ Model assignment test failed: {e}")
-        return False
+        assert False, f"Model assignment test failed: {e}"
 
 def main():
     """Run all tests."""

@@ -36,6 +36,7 @@ alert_logger = _get_logger("alert", extra={"service": "alerts"})
 database_logger = _get_logger("database", extra={"service": "db"})
 mining_logger = _get_logger("mining", extra={"service": "mining"})
 ohlc_logger = _get_logger("ohlc_manager", extra={"service": "ohlc"})
+conversation_logger = _get_logger("discord_conversation", extra={"service": "discord"})
 
 # Logging function for tool calls (supports both decorator and direct call patterns)
 def log_tool_call(
@@ -224,6 +225,80 @@ def log_api_call(
         api_logger.info(message)
     else:
         api_logger.warning(message)
+
+
+def log_discord_conversation(
+    *,
+    event: str,
+    user_id: Optional[int] = None,
+    username: Optional[str] = None,
+    guild_id: Optional[int] = None,
+    channel_id: Optional[int | str] = None,
+    channel_type: Optional[str] = None,
+    thread_id: Optional[int | str] = None,
+    message_id: Optional[int | str] = None,
+    session_id: Optional[str] = None,
+    is_admin: Optional[bool] = None,
+    is_dm: Optional[bool] = None,
+    content: Optional[str] = None,
+    response: Optional[str] = None,
+    success: Optional[bool] = None,
+    latency_ms: Optional[int] = None,
+    reason: Optional[str] = None,
+    meta: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Log a structured Discord conversation event.
+
+    Args:
+        event: One of 'inbound', 'outbound', 'blocked', 'error'.
+        content/response: Truncated text payloads.
+        meta: Additional metadata to include.
+    """
+    # Truncate large fields to keep logs readable
+    def _truncate(s: Optional[str], n: int = 800) -> Optional[str]:
+        if s is None:
+            return None
+        s = str(s)
+        return s if len(s) <= n else s[:n] + "…"
+
+    payload: Dict[str, Any] = {
+        "event": event,
+        "user_id": user_id,
+        "username": username,
+        "guild_id": guild_id,
+        "channel_id": channel_id,
+        "channel_type": channel_type,
+        "thread_id": thread_id,
+        "message_id": message_id,
+        "session_id": session_id,
+        "is_admin": is_admin,
+        "is_dm": is_dm,
+        "success": success,
+        "latency_ms": latency_ms,
+        "reason": reason,
+    }
+    if content is not None:
+        payload["content"] = _truncate(content)
+    if response is not None:
+        payload["response"] = _truncate(response)
+    if meta:
+        try:
+            # Shallow merge; avoid overwriting core keys
+            for k, v in meta.items():
+                if k not in payload:
+                    payload[k] = v
+        except Exception:
+            pass
+
+    # Use JSON formatter via extra fields
+    try:
+        conversation_logger.info(
+            f"discord_conversation:{event}",
+            extra=payload,
+        )
+    except Exception:
+        # Avoid raising from logging
+        pass
 
 def log_data_export(
     data_type: str,

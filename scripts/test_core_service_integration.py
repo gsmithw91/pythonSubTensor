@@ -38,11 +38,11 @@ def test_service_registry_basic():
         startup_order = registry.get_startup_order()
         print(f"✅ Startup order resolved: {len(startup_order)} services")
         
-        return True
+        assert True
         
     except Exception as e:
         print(f"❌ Service Registry test failed: {e}")
-        return False
+        assert False, "Service Registry test failed"
 
 def test_service_registry_tools_basic():
     """Test basic service registry tools functionality"""
@@ -60,7 +60,7 @@ def test_service_registry_tools_basic():
             print(f"✅ get_service_registry_info: {result['total_services']} services")
         else:
             print(f"❌ get_service_registry_info failed: {result.get('error')}")
-            return False
+            assert False, "get_service_registry_info failed"
         
         # Test categories tool
         result = list_service_categories.invoke({})
@@ -68,13 +68,13 @@ def test_service_registry_tools_basic():
             print(f"✅ list_service_categories: {result['total_categories']} categories")
         else:
             print(f"❌ list_service_categories failed: {result.get('error')}")
-            return False
+            assert False, "list_service_categories failed"
         
-        return True
+        assert True
         
     except Exception as e:
         print(f"❌ Service Registry Tools test failed: {e}")
-        return False
+        assert False, "Service Registry Tools test failed"
 
 def test_orchestrator_service_integration():
     """Test orchestrator agent service integration"""
@@ -90,7 +90,7 @@ def test_orchestrator_service_integration():
             print("✅ Orchestrator system template includes service knowledge")
         else:
             print("❌ Orchestrator system template missing service knowledge")
-            return False
+            assert False, "Missing service knowledge in system template"
         
         if "SERVICE MANAGEMENT CAPABILITIES" in system_template:
             print("✅ Orchestrator system template includes service management capabilities")
@@ -104,13 +104,13 @@ def test_orchestrator_service_integration():
             print("✅ Orchestrator agent builds successfully with service tools")
         except Exception as e:
             print(f"❌ Orchestrator agent build failed: {e}")
-            return False
+            assert False, "Orchestrator agent build failed"
         
-        return True
+        assert True
         
     except Exception as e:
         print(f"❌ Orchestrator Service Integration test failed: {e}")
-        return False
+        assert False, "Orchestrator Service Integration test failed"
 
 def test_server_service_routes():
     """Test server service route definitions"""
@@ -134,13 +134,13 @@ def test_server_service_routes():
                 print(f"   - {route}")
         else:
             print("❌ No service management routes found")
-            return False
+            assert False, "No service management routes found"
         
-        return True
+        assert True
         
     except Exception as e:
         print(f"❌ Server Service Routes test failed: {e}")
-        return False
+        assert False, "Server Service Routes test failed"
 
 def main():
     """Run core service integration tests"""

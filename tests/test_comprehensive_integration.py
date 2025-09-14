@@ -26,7 +26,7 @@ def test_environment_loading():
             print(f"❌ {var}: Not found")
             missing_vars.append(var)
     
-    return len(missing_vars) == 0
+    assert len(missing_vars) == 0, f"Missing required vars: {missing_vars}"
 
 def test_enhanced_stake_tools():
     """Test enhanced stake tools with LangChain invocation"""
@@ -44,11 +44,11 @@ def test_enhanced_stake_tools():
         })
         
         print(f"✅ Enhanced stake tools working - Success: {result.get('success', True)}")
-        return True
+        assert result.get('success', True)
         
     except Exception as e:
         print(f"❌ Enhanced stake tools failed: {str(e)}")
-        return False
+        assert False, f"Enhanced stake tools failed: {str(e)}"
 
 def test_btcli_wallet_balance():
     """Test btcli wallet balance with expect script"""
@@ -64,11 +64,11 @@ def test_btcli_wallet_balance():
         })
         
         print(f"✅ Wallet balance working - Type: {type(result)}")
-        return True
+        assert result is not None
         
     except Exception as e:
         print(f"❌ Wallet balance failed: {str(e)}")
-        return False
+        assert False, f"Wallet balance failed: {str(e)}"
 
 def test_btcli_stake_list():
     """Test btcli stake list functionality"""
@@ -84,11 +84,11 @@ def test_btcli_stake_list():
         })
         
         print(f"✅ Stake list working - Type: {type(result)}")
-        return True
+        assert result is not None
         
     except Exception as e:
         print(f"❌ Stake list failed: {str(e)}")
-        return False
+        assert False, f"Stake list failed: {str(e)}"
 
 def test_orchestrator_integration():
     """Test orchestrator integration with stake agent"""
@@ -107,11 +107,11 @@ def test_orchestrator_integration():
         
         print(f"✅ Orchestrator integration working - Status: {result.get('status')}")
         print(f"📊 Agent: {result.get('agent')}, Message: {result.get('message')}")
-        return True
+        assert result is not None
         
     except Exception as e:
         print(f"❌ Orchestrator integration failed: {str(e)}")
-        return False
+        assert False, f"Orchestrator integration failed: {str(e)}"
 
 def test_stake_agent_direct():
     """Test stake agent direct functionality"""
@@ -133,11 +133,11 @@ def test_stake_agent_direct():
         from agents.stake_agent import get_portfolio_status, batch_stake_add
         print(f"✅ Stake agent tools imported successfully")
         
-        return True
+        assert True
         
     except Exception as e:
         print(f"❌ Stake agent direct test failed: {str(e)}")
-        return False
+        assert False, f"Stake agent direct test failed: {str(e)}"
 
 def test_logging_system():
     """Test logging system functionality"""
@@ -153,7 +153,7 @@ def test_logging_system():
         logger.info("Integration test - general logger working")
         
         print(f"✅ Logging system working")
-        return True
+        assert True
         
     except Exception as e:
         print(f"❌ Logging system failed: {str(e)}")

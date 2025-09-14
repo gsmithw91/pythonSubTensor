@@ -28,7 +28,7 @@ def test_api_rate_manager_db():
         print("✅ Database file exists")
     else:
         print("❌ Database file not found")
-        return False
+        assert False, "API rate manager DB file not found"
     
     # Connect and check tables
     conn = sqlite3.connect(db_path)
@@ -56,7 +56,7 @@ def test_api_rate_manager_db():
             print(f"  {col[1]} ({col[2]}) {'NOT NULL' if col[3] else 'NULL'}")
     
     conn.close()
-    return True
+    assert True
 
 def test_database_operations():
     """Test basic database operations"""
@@ -95,7 +95,8 @@ def test_database_operations():
     stats = rate_manager.get_api_stats(hours=1)
     print(f"✅ API stats retrieved: {len(stats)} endpoints")
     
-    return True
+    assert isinstance(retry_requests, list)
+    assert isinstance(stats, dict)
 
 def test_alert_database():
     """Test alert system database setup"""
@@ -113,7 +114,7 @@ def test_alert_database():
             print("✅ Alert database file exists")
         else:
             print("❌ Alert database file not found")
-            return False
+            assert False, "Alert DB file not found"
         
         # Connect and check tables
         conn = sqlite3.connect("data/alerts/alerts.db")
@@ -133,11 +134,11 @@ def test_alert_database():
                 print(f"❌ Table '{expected_table}' missing")
         
         conn.close()
-        return True
+        assert True
         
     except ImportError as e:
         print(f"❌ Could not import alert service: {e}")
-        return False
+        assert False, f"Could not import alert service: {e}"
 
 def show_database_contents():
     """Show current database contents"""
@@ -197,11 +198,11 @@ def create_sample_alert_rule():
         else:
             print(f"❌ Failed to create alert rule: {result['message']}")
         
-        return result["success"]
+        assert result["success"], f"Failed to create alert rule: {result}"
         
     except ImportError as e:
         print(f"❌ Could not import alert tools: {e}")
-        return False
+        assert False, f"Could not import alert tools: {e}"
 
 def main():
     """Main test function"""

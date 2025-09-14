@@ -46,8 +46,10 @@ export default function ServiceHealthCard({
   service, 
   healthData = {}, 
   metricsData = {},
+  heartbeatInfo = {},
   environmentData = {},
   onManage,
+  onAction, // (service, action) => void
   isManaging = false,
   className = ''
 }) {
@@ -65,6 +67,7 @@ export default function ServiceHealthCard({
       return acc;
     }, {}) : {};
   const details = healthData.details || {};
+  const running = details.running === true;
   const StatusIcon = STATUS_CONFIG[status]?.icon || XCircle;
   const statusConfig = STATUS_CONFIG[status] || STATUS_CONFIG.stopped;
   
@@ -76,25 +79,80 @@ export default function ServiceHealthCard({
   };
 
   return (
-    <div className={`bg-white rounded-lg border ${statusConfig.borderColor} shadow-sm ${className}`}>
+    <div className={`bg-white rounded-xl border ${statusConfig.borderColor} shadow-md ${className}`}>
       {/* Header */}
-      <div className="p-4">
+      <div className="p-5">
         <div className="flex items-center justify-between">
           <div className="flex items-center space-x-3">
-            <div className={`p-2 rounded-lg ${statusConfig.color}`}>
-              <StatusIcon className="h-4 w-4" />
+            <div className={`p-2.5 rounded-lg ${statusConfig.color}`}>
+              <StatusIcon className="h-5 w-5" />
             </div>
             <div>
-              <h3 className="text-sm font-semibold text-gray-900">{service.name}</h3>
-              <p className="text-xs text-gray-500">{service.description}</p>
+              <h3 className="text-base font-semibold text-gray-900">{service.name}</h3>
+              <p className="text-sm text-gray-500">{service.description}</p>
             </div>
           </div>
           
-          <div className="flex items-center space-x-2">
-            <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${statusConfig.color}`}>
+          <div className="flex items-center flex-wrap sm:flex-nowrap gap-1.5 sm:gap-3">
+            {/* Overall health status */}
+            <span className={`inline-flex items-center px-2.5 py-1.5 rounded-full text-sm font-medium ${statusConfig.color}`}>
               {status}
             </span>
-            
+            {/* Running state */}
+            <span className={`inline-flex items-center px-2.5 py-1.5 rounded-full text-sm font-medium ${running ? 'bg-green-50 text-green-700 border border-green-200' : 'bg-gray-50 text-gray-600 border border-gray-200'}`}
+                  title={running ? 'Service loop is running' : 'Service is stopped'}>
+              <span className={`w-2.5 h-2.5 rounded-full mr-1.5 ${running ? 'bg-green-500' : 'bg-gray-400'}`}></span>
+              {running ? 'running' : 'stopped'}
+            </span>
+            {/* Category chip */}
+            {service?.category && (
+              <span className="hidden sm:inline-flex items-center px-2.5 py-1.5 rounded-full text-sm font-medium bg-slate-50 text-slate-600 border border-slate-200" title="Category">
+                {service.category}
+              </span>
+            )}
+            {/* Heartbeat / next run */}
+            {heartbeatInfo && (heartbeatInfo.agoSec != null || heartbeatInfo.intervalSec > 0) && (
+              <span className="inline-flex items-center px-2.5 py-1.5 rounded-full text-xs font-medium bg-gray-50 text-gray-700 border border-gray-200" title="Heartbeat age">
+                {heartbeatInfo.agoSec != null ? `${heartbeatInfo.agoSec}s ago` : '—'}
+                {heartbeatInfo.intervalSec > 0 ? ` · next ~${Math.max(0, heartbeatInfo.intervalSec - (heartbeatInfo.agoSec||0))}s` : ''}
+              </span>
+            )}
+            {heartbeatInfo?.late && (
+              <span className="inline-flex items-center px-2.5 py-1.5 rounded-full text-xs font-medium bg-amber-50 text-amber-700 border border-amber-200" title="Late (last > 2× interval)">
+                late
+              </span>
+            )}
+            {/* Inline actions */}
+            {onAction && (
+              <div className="flex items-center space-x-1 mr-1">
+                {(() => {
+                  const sup = service?.supports; // may be undefined initially
+                  const isSupported = (v) => (v === false ? false : true); // default true if unknown
+                  const btn = (label, action, classes, enabledFlag) => (
+                    <button
+                      key={action}
+                      onClick={(e) => { e.stopPropagation(); if (enabledFlag) onAction(service, action); }}
+                      disabled={!enabledFlag}
+                      className={
+                        `text-sm px-3 py-1.5 rounded-md border ${classes} transition-colors ` +
+                        (enabledFlag ? '' : 'opacity-50 cursor-not-allowed')
+                      }
+                      title={enabledFlag ? label : `${label} not available in current state`}
+                    >
+                      {label}
+                    </button>
+                  );
+                  return (
+                    <>
+                      {btn('Start', 'start', 'bg-green-50 text-green-700 hover:bg-green-100 border-green-200', isSupported(sup?.start) && !running)}
+                      {btn('Stop', 'stop', 'bg-red-50 text-red-700 hover:bg-red-100 border-red-200', isSupported(sup?.stop) && running)}
+                      {btn('Restart', 'restart', 'bg-blue-50 text-blue-700 hover:bg-blue-100 border-blue-200', isSupported(sup?.restart))}
+                    </>
+                  );
+                })()}
+              </div>
+            )}
+
             {onManage && (
               <button
                 onClick={() => onManage && onManage(service)}
@@ -128,11 +186,11 @@ export default function ServiceHealthCard({
         </div>
 
         {/* Quick Stats */}
-        <div className="mt-3 grid grid-cols-2 gap-4">
+        <div className="mt-4 grid grid-cols-2 md:grid-cols-3 gap-4">
           {details.running !== undefined && (
             <div className="flex items-center space-x-2">
-              <Activity className="h-3 w-3 text-gray-400" />
-              <span className="text-xs text-gray-600">
+              <Activity className="h-4 w-4 text-gray-400" />
+              <span className="text-sm text-gray-600">
                 Running: <span className={details.running ? 'text-green-600' : 'text-red-600'}>
                   {details.running ? 'Yes' : 'No'}
                 </span>
@@ -141,13 +199,13 @@ export default function ServiceHealthCard({
           )}
           
           {details.interval_seconds && (
-            <div className="text-xs text-gray-600">
+            <div className="text-sm text-gray-600">
               Interval: {details.interval_seconds}s
             </div>
           )}
           
           {metricsData && Object.keys(metricsData).length > 0 && (
-            <div className="text-xs text-gray-600">
+            <div className="text-sm text-gray-600">
               Metrics: {Object.keys(metricsData).length} items
             </div>
           )}
@@ -157,14 +215,14 @@ export default function ServiceHealthCard({
       {/* Expanded Details */}
       {isExpanded && (
         <div className="border-t border-gray-100 bg-gray-50">
-          <div className="p-4 space-y-4">
+          <div className="p-5 space-y-5">
             {/* Health Details */}
             {details && Object.keys(details).length > 0 && (
               <div>
-                <h4 className="text-xs font-semibold text-gray-700 mb-2">Health Details</h4>
-                <div className="bg-white rounded border p-3 space-y-2">
+                <h4 className="text-sm font-semibold text-gray-700 mb-2">Health Details</h4>
+                <div className="bg-white rounded border p-4 grid grid-cols-1 md:grid-cols-2 gap-3">
                   {Object.entries(details).map(([key, value]) => (
-                    <div key={key} className="flex justify-between items-start text-xs">
+                    <div key={key} className="flex justify-between items-start text-sm">
                       <span className="text-gray-600 font-medium">{key}:</span>
                       <span className="text-gray-900 text-right max-w-xs break-words">
                         {formatValue(value)}
@@ -178,17 +236,17 @@ export default function ServiceHealthCard({
             {/* Metrics */}
             {Object.keys(metricsData).length > 0 && (
               <div className="space-y-2">
-                <h4 className="text-sm font-medium text-gray-900 flex items-center">
-                  <Activity className="h-4 w-4 mr-2" />
+                <h4 className="text-base font-medium text-gray-900 flex items-center">
+                  <Activity className="h-5 w-5 mr-2" />
                   Metrics
                 </h4>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
                   {Object.entries(metricsData).map(([key, value]) => (
-                    <div key={key} className="bg-gray-50 rounded p-2">
-                      <div className="text-xs font-medium text-gray-500 truncate" title={key}>
+                    <div key={key} className="bg-gray-50 rounded p-3">
+                      <div className="text-sm font-medium text-gray-500 truncate" title={key}>
                         {key}
                       </div>
-                      <div className="text-sm text-gray-900 truncate" title={String(value)}>
+                      <div className="text-base text-gray-900 truncate" title={String(value)}>
                         {String(value)}
                       </div>
                     </div>
