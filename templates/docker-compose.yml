@@ -1,0 +1,39 @@
+version: "3.9"
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: templates/Dockerfile.api
+    container_name: bittensor-starter-api
+    command: uvicorn services.fastapi_server:app --host 0.0.0.0 --port 5001 --reload
+    environment:
+      - APP_ENV=development
+      - CORS_ALLOW_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+      - PYTHONUNBUFFERED=1
+    ports:
+      - "5001:5001"
+    volumes:
+      - ./:/app
+      - ./data:/app/data
+      - ./logs:/app/logs
+
+  web:
+    build:
+      context: .
+      dockerfile: templates/Dockerfile.web
+    container_name: bittensor-starter-web
+    working_dir: /app/react_ui
+    environment:
+      - VITE_API_BASE=http://localhost:5001
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./:/app
+    depends_on:
+      - api
+
+networks:
+  default:
+    name: bittensor-starter-net
+

@@ -788,6 +788,11 @@ def calculate_stake_quote(
 ) -> Dict[str, Any]:
     """Calculate expected alpha output and slippage for staking TAO. Args: tao_amount, tao_reserve, alpha_reserve, fee (default 0.0)."""
     try:
+        # Basic input validation for safer UX
+        if tao_amount is None or float(tao_amount) <= 0:
+            return {"success": False, "error": "invalid_amount", "message": "tao_amount must be > 0"}
+        if float(tao_reserve) <= 0 or float(alpha_reserve) <= 0:
+            return {"success": False, "error": "invalid_reserves", "message": "reserves must be > 0"}
         alpha_out, slippage_pct = st.quote_from_reserves_stake(
             tao_in=tao_amount,
             T=tao_reserve,
@@ -1132,37 +1137,38 @@ def handle_ohlc_request(
                 res = "1d"
 
         # 2) Extract subnet identifiers
-        # Prefer explicit numbers anywhere
-        ids = [int(n) for n in _re.findall(r"\b(\d{1,4})\b", low)]
+        # Prefer explicit identifiers appearing after the word "subnet(s)" to avoid
+        # misinterpreting time quantities (e.g., "24" in "24 hours") as netuids.
+        # Fallback to any bare numeric tokens only if no explicit subnet clause.
+        any_numbers = [int(n) for n in _re.findall(r"\b(\d{1,4})\b", low)]
         netuids: List[int] = []
-        # Also look after 'subnet(s)' keyword for possible names or IDs
+        # Look after 'subnet(s)' keyword for possible names or IDs
         msubs = _re.search(r"subnets?\s+([A-Za-z0-9_,\s\-and]+)", txt, _re.IGNORECASE)
-        candidates: List[str] = []
         if msubs:
             blob = msubs.group(1)
             # split on commas and 'and'
-            for part in _re.split(r",|\band\b", blob, flags=_re.IGNORECASE):
-                part = part.strip()
-                if not part:
-                    continue
-                candidates.append(part)
-        # Merge numeric ids
-        netuids.extend(ids)
-        # Resolve any non-numeric identifiers via subnetTools.resolve_subnet_identifier
-        for c in candidates:
-            try:
-                if _re.fullmatch(r"\d{1,4}", c):
-                    n = int(c)
-                    if n not in netuids:
-                        netuids.append(n)
-                else:
-                    r = st.resolve_subnet_identifier(c)
+            parts = [_p.strip() for _p in _re.split(r",|\band\b", blob, flags=_re.IGNORECASE) if _p.strip()]
+            for part in parts:
+                try:
+                    mnum = _re.search(r"\b(\d{1,4})\b", part)
+                    if mnum:
+                        n = int(mnum.group(1))
+                        if n not in netuids:
+                            netuids.append(n)
+                        continue
+                    # Resolve any non-numeric identifiers via subnetTools.resolve_subnet_identifier
+                    r = st.resolve_subnet_identifier(part)
                     if isinstance(r, dict) and r.get("success"):
                         n = int(r.get("netuid"))
                         if n not in netuids:
                             netuids.append(n)
-            except Exception:
-                continue
+                except Exception:
+                    continue
+        else:
+            # No explicit subnet clause; use any bare numbers found in the text
+            for n in any_numbers:
+                if n not in netuids:
+                    netuids.append(n)
 
         # Deduplicate
         netuids = list(dict.fromkeys(netuids))
@@ -1172,7 +1178,8 @@ def handle_ohlc_request(
         time_ok = bool(pr and pr.get("success"))
 
         # 4) Determine DB intent
-        wants_db = any(k in low for k in ["save", "import", "upsert", "db", "datab"])  # 'datab' catches typos like 'databse'
+        # Include common synonyms like 'backfill' to imply DB write/import intent
+        wants_db = any(k in low for k in ["save", "import", "upsert", "db", "datab", "backfill"])  # 'datab' catches typos like 'databse'
 
         missing = []
         if not netuids:
@@ -1220,7 +1227,15 @@ def handle_ohlc_request(
             previews = []
             for n in netuids:
                 try:
-                    r = fetch_subnet_ohlc(netuid=int(n), start_unix=s, end_unix=e, res=res_sec)
+                    if hasattr(fetch_subnet_ohlc, 'invoke'):
+                        r = fetch_subnet_ohlc.invoke({
+                            "netuid": int(n),
+                            "start_unix": s,
+                            "end_unix": e,
+                            "res": res_sec,
+                        })
+                    else:
+                        r = fetch_subnet_ohlc(netuid=int(n), start_unix=s, end_unix=e, res=res_sec)
                 except Exception as ex:
                     r = {"success": False, "error": str(ex)}
                 previews.append({"netuid": n, "result": r})
@@ -1499,7 +1514,8 @@ def _save_all_subnets_ohlc_data_sync(
     filename_prefix: str = "all_subnets",
     batch_size: int = 20,
     per_call_delay: float = 0.1,
-    enable_retry_logic: bool = True
+    enable_retry_logic: bool = True,
+    task_id: str = None
 ) -> Dict[str, Any]:
     """
     Synchronous version of OHLC data collection - used by background task manager.
@@ -1901,3 +1917,141 @@ def save_all_subnets_live_comprehensive(
             "error": str(e),
             "message": f"Failed to collect comprehensive subnet data: {str(e)}"
         }
+
+# ---------------------------
+# Enhanced Multi-Subnet OHLC Backfill Tools
+# ---------------------------
+
+@_lc_tool
+def fetch_multi_subnet_ohlc_backfill_tool(
+    subnet_ids: str,
+    hours_back: int = 12,
+    resolution: str = "15m",
+    end_unix: Optional[int] = None,
+    individual_files: bool = True,
+    combined_file: Optional[str] = None,
+    create_csv: bool = False,
+) -> Dict[str, Any]:
+    """
+    Enhanced multi-subnet OHLC backfill function supporting multiple subnets, custom time ranges, and flexible resolutions.
+    
+    Args:
+        subnet_ids: Comma-separated list of subnet IDs (e.g., "15,18,25")
+        hours_back: Number of hours to go back from end_unix (default: 12)
+        resolution: Time resolution - supports '1m','5m','15m','30m','1h','4h','1d' (default: '15m')
+        end_unix: End timestamp (default: current time)
+        individual_files: Create individual CSV files per subnet (default: True)
+        combined_file: Optional filename for combined data across all subnets
+        create_csv: Whether to create CSV files (default: False)
+        
+    Returns:
+        Dict with results summary including files created, rows written, errors
+        
+    Example:
+        # Get 15m data for last 12 hours for subnets 15, 18, 25
+        result = fetch_multi_subnet_ohlc_backfill_tool("15,18,25", hours_back=12, resolution="15m")
+    """
+    try:
+        # Parse subnet IDs
+        subnet_list = [int(x.strip()) for x in subnet_ids.split(",")]
+        
+        # Call the underlying function
+        result = st.fetch_multi_subnet_ohlc_backfill(
+            subnet_ids=subnet_list,
+            hours_back=hours_back,
+            resolution=resolution,
+            end_unix=end_unix,
+            individual_files=individual_files,
+            combined_file=combined_file,
+            create_csv=create_csv
+        )
+        
+        log_tool_call("fetch_multi_subnet_ohlc_backfill_tool", {
+            "subnet_ids": subnet_ids,
+            "hours_back": hours_back,
+            "resolution": resolution,
+            "success": result.get("success", False),
+            "total_rows": result.get("total_rows", 0)
+        })
+        
+        return result
+        
+    except Exception as e:
+        error_result = {
+            "success": False,
+            "error": str(e),
+            "subnet_results": {},
+            "files_created": [],
+            "total_rows": 0,
+            "errors": [str(e)]
+        }
+        
+        log_tool_call("fetch_multi_subnet_ohlc_backfill_tool", {
+            "subnet_ids": subnet_ids,
+            "error": str(e)
+        })
+        
+        return error_result
+
+@_lc_tool
+def fetch_subnet_ohlc_time_range_tool(
+    netuid: int,
+    start_unix: int,
+    end_unix: int,
+    resolution: str = "15m",
+    output_file: Optional[str] = None,
+    create_csv: bool = False,
+) -> Dict[str, Any]:
+    """
+    Fetch OHLC data for a specific subnet within an exact time range.
+    
+    Args:
+        netuid: Subnet ID
+        start_unix: Start timestamp (Unix)
+        end_unix: End timestamp (Unix)
+        resolution: Time resolution (default: '15m')
+        output_file: Optional CSV filename
+        create_csv: Whether to create CSV file (default: False)
+        
+    Returns:
+        Dict with data and metadata
+    """
+    try:
+        result = st.fetch_subnet_ohlc_time_range(
+            netuid=netuid,
+            start_unix=start_unix,
+            end_unix=end_unix,
+            resolution=resolution,
+            output_file=output_file,
+            create_csv=create_csv
+        )
+        
+        log_tool_call("fetch_subnet_ohlc_time_range_tool", {
+            "netuid": netuid,
+            "start_unix": start_unix,
+            "end_unix": end_unix,
+            "resolution": resolution,
+            "success": result.get("success", False),
+            "rows": result.get("rows", 0)
+        })
+        
+        return result
+        
+    except Exception as e:
+        error_result = {
+            "success": False,
+            "netuid": netuid,
+            "rows": 0,
+            "error": str(e),
+            "time_range": {
+                "start_unix": start_unix,
+                "end_unix": end_unix
+            }
+        }
+        
+        log_tool_call("fetch_subnet_ohlc_time_range_tool", {
+            "netuid": netuid,
+            "error": str(e)
+        })
+        
+        return error_result

@@ -197,6 +197,7 @@ def log_api_call(
     status_code: Optional[int] = None,
     response_size: Optional[int] = None,
     error: Optional[str] = None,
+    success: Optional[bool] = None,
     **kwargs
 ):
     """Log API calls and responses."""
@@ -221,6 +222,8 @@ def log_api_call(
     
     if error:
         api_logger.error(f"{message} | Error: {error}")
+    elif success is True:
+        api_logger.info(message)
     elif status_code and 200 <= status_code < 300:
         api_logger.info(message)
     else:

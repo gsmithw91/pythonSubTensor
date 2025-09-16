@@ -57,6 +57,8 @@ from tools.tools_database import (
     list_profit_targets as _db_list_targets,
     get_alert_settings as _db_get_settings,
 )
+from tools.tools_ohlc_db import ohlc_query
+from datetime import datetime as _dt
 import sqlite3
 
 logger = get_logger("price_alert", extra={"service":"alerts"})
@@ -155,12 +157,20 @@ class PriceAlertService:
             return {}
     def get_config(self) -> Dict[str, Any]:
         return {
+            "enabled": bool(self._running),
             "interval_seconds": self.interval_seconds,
             "min_change_pct": self.min_change_pct,
             "alert_channel_id": self.alert_channel_id,
         }
     def update_config(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
         try:
+            # Handle enable/disable at runtime
+            if "enabled" in cfg:
+                want = bool(cfg.get("enabled"))
+                if want and not self._running:
+                    self.start()
+                elif not want and self._running:
+                    self.stop()
             if "interval_seconds" in cfg:
                 self.interval_seconds = max(60, int(cfg["interval_seconds"]))
             if "min_change_pct" in cfg:
@@ -295,6 +305,111 @@ class PriceAlertService:
             logger.error(f"Failed to fetch live subnets: {e}")
             return {}
 
+    # ---- DB coverage + returns helpers ----
+    def _interval_from_hint(self, hint: str) -> str:
+        m = (hint or "").lower()
+        if "15m" in m:
+            return "15m"
+        if "5m" in m:
+            return "5m"
+        if "1h" in m or "60m" in m:
+            return "1h"
+        if "1d" in m or "24h" in m:
+            return "1d"
+        return "15m"
+
+    def _seconds_from_timeframe(self, tf: str) -> int:
+        s = (tf or "1h").strip().lower()
+        try:
+            if s.endswith("m"):
+                return int(float(s[:-1]) * 60)
+            if s.endswith("h"):
+                return int(float(s[:-1]) * 3600)
+            if s.endswith("d"):
+                return int(float(s[:-1]) * 86400)
+            return int(float(s) * 3600)
+        except Exception:
+            return 3600
+
+    def _ensure_recent_ohlc(self, netuids: List[int], interval: str, lookback_seconds: int) -> None:
+        try:
+            if not netuids:
+                return
+            start_unix = int(_dt.utcnow().timestamp()) - int(lookback_seconds)
+            db_path = os.getenv("OHLC_DB_PATH") or get_services_config("database.ohlc_db_path", "OHLC_DB_PATH", "data/market_data.db")
+            missing: List[int] = []
+            res = ohlc_query.invoke({
+                "db_path": db_path,
+                "interval": interval,
+                "netuids": netuids,
+                "start_unix": start_unix,
+                "end_unix": None,
+                "limit": 100000,
+            }) if hasattr(ohlc_query, 'invoke') else ohlc_query(db_path, interval, netuids, start_unix, None, 100000)
+            rows = res.get("rows") or []
+            by_net: Dict[int, int] = {}
+            for r in rows:
+                try:
+                    n = int(r.get("netuid"))
+                except Exception:
+                    continue
+                by_net[n] = by_net.get(n, 0) + 1
+            for n in netuids:
+                if by_net.get(int(n), 0) < 2:
+                    missing.append(int(n))
+            if missing:
+                try:
+                    from tools.tools_subnet import upsert_multi_subnet_ohlc_last_hours_to_db
+                    hours = max(1, int(lookback_seconds / 3600))
+                    payload = {"netuids": missing, "hours_from_end": hours, "res": interval, "db_path": db_path}
+                    _ = upsert_multi_subnet_ohlc_last_hours_to_db.invoke(payload) if hasattr(upsert_multi_subnet_ohlc_last_hours_to_db, 'invoke') else upsert_multi_subnet_ohlc_last_hours_to_db(**payload)
+                except Exception as e:
+                    logger.warning(f"ensure_recent_ohlc upsert failed: {e}")
+        except Exception as e:
+            logger.warning(f"ensure_recent_ohlc failed: {e}")
+
+    def _compute_returns_from_db(self, netuids: List[int], timeframe: str, res_hint: str) -> Dict[int, float]:
+        out: Dict[int, float] = {}
+        try:
+            if not netuids:
+                return out
+            window = self._seconds_from_timeframe(timeframe)
+            interval = self._interval_from_hint(res_hint)
+            db_path = os.getenv("OHLC_DB_PATH") or get_services_config("database.ohlc_db_path", "OHLC_DB_PATH", "data/market_data.db")
+            start_unix = int(_dt.utcnow().timestamp()) - int(window)
+            res = ohlc_query.invoke({
+                "db_path": db_path,
+                "interval": interval,
+                "netuids": netuids,
+                "start_unix": start_unix,
+                "end_unix": None,
+                "limit": 100000,
+            }) if hasattr(ohlc_query, 'invoke') else ohlc_query(db_path, interval, netuids, start_unix, None, 100000)
+            rows = res.get("rows") or []
+            by_net: Dict[int, List[Dict[str, Any]]] = {}
+            for r in rows:
+                try:
+                    n = int(r.get("netuid"))
+                except Exception:
+                    continue
+                by_net.setdefault(n, []).append(r)
+            for n, arr in by_net.items():
+                try:
+                    arr.sort(key=lambda x: int(x.get("timestamp_unix", 0)))
+                    if len(arr) < 2:
+                        continue
+                    first_open = float(arr[0].get("open", 0.0) or 0.0)
+                    last_close = float(arr[-1].get("close", 0.0) or 0.0)
+                    if first_open <= 0:
+                        continue
+                    out[int(n)] = (last_close / first_open - 1.0) * 100.0
+                except Exception:
+                    continue
+            return out
+        except Exception as e:
+            logger.warning(f"compute_returns_from_db failed: {e}")
+            return out
+
     def _cycle(self) -> Dict[str, Any]:
         netuids = self._get_portfolio_netuids()
         logger.info(f"PriceAlertService cycle: portfolio netuids={netuids}")
@@ -303,8 +418,13 @@ class PriceAlertService:
             return {"success": True, "message": "no_netuids"}
 
         prices = self._fetch_live_prices()
-        if not prices:
-            return {"success": False, "error": "no_prices"}
+        # Ensure DB has coverage for alert timeframe
+        timeframe = os.getenv("PRICE_ALERT_TIMEFRAME", os.getenv("PRICE_ALERT_ANALYSIS_TIMEFRAME", "1h"))
+        res_hint = os.getenv("PRICE_ALERT_RET_RES", "15m")
+        lookback_seconds = self._seconds_from_timeframe(timeframe)
+        interval = self._interval_from_hint(res_hint)
+        self._ensure_recent_ohlc(netuids, interval=interval, lookback_seconds=lookback_seconds)
+        returns_map = self._compute_returns_from_db(netuids, timeframe=timeframe, res_hint=res_hint)
 
         lines = []
         changes = []
@@ -313,17 +433,6 @@ class PriceAlertService:
         last: Dict[str, Any] = self._state.get("last", {})
         now_seen: Dict[str, Any] = dict(last)
         # Helper to parse float threshold envs safely (tolerate comments)
-        def _pf(name: str, default_val: float) -> float:
-            val = os.getenv(name)
-            if val is None:
-                return default_val
-            try:
-                token = str(val).strip().split()[0]
-                return float(token)
-            except Exception:
-                return default_val
-
-        # Profit targets envs
         def _pf(name: str, default_val: float) -> float:
             val = os.getenv(name)
             if val is None:
@@ -347,14 +456,16 @@ class PriceAlertService:
         for n in netuids:
             cur = prices.get(n)
             if cur is None:
-                continue
-            prev = last.get(str(n))
-            pct = None
-            if isinstance(prev, (int, float)) and prev > 0:
-                pct = (cur / float(prev) - 1.0) * 100.0
+                # Still allow DB-based alert even if live price missing
+                pass
+            # Returns from DB over timeframe
+            pct = returns_map.get(n)
             # Filter by min_change_pct if configured
             if pct is None or abs(pct) >= self.min_change_pct:
-                lines.append(f"{n:>3}: {cur:.6f} TAO/α{f' ({pct:+.2f}%)' if pct is not None else ''}")
+                if cur is not None:
+                    lines.append(f"{n:>3}: {cur:.6f} TAO/α{f' ({pct:+.2f}%)' if pct is not None else ''}")
+                else:
+                    lines.append(f"{n:>3}: {pct:+.2f}% ({timeframe})")
                 changes.append({"netuid": n, "price": cur, "change_pct": pct})
             # Collect signal buckets for UI emphasis (±3% default via tier manager thresholds)
             try:
@@ -461,7 +572,8 @@ class PriceAlertService:
             except Exception:
                 pass
             # Update last seen
-            now_seen[str(n)] = float(cur)
+            if cur is not None:
+                now_seen[str(n)] = float(cur)
 
         self._state["last"] = now_seen
         self._save_state()
@@ -521,7 +633,7 @@ class PriceAlertService:
             logger.info("No significant changes; nothing to alert")
             return {"success": True, "message": "no_changes"}
 
-        msg = "📈 Portfolio Price Update (live)\n" + "\n".join(lines)
+        msg = f"📈 Portfolio Return Update ({timeframe})\n" + "\n".join(lines)
 
         # Optional enrichment via analysis tool for the subset changed
         try:
@@ -640,7 +752,7 @@ class PriceAlertService:
                             # Filter non-list metadata keys to satisfy tool schema
                             clean_sections = {k: v for k, v in sections.items() if isinstance(v, list)}
                             # 2) Build embed via alert_agent formatter
-                            fmt_params = {"title": "Portfolio Price Update (live)", "sections": clean_sections, "timeframe": tf}
+                            fmt_params = {"title": f"Portfolio Return Update ({tf})", "sections": clean_sections, "timeframe": tf}
                             if hasattr(exec_fn, 'invoke'):
                                 fmt = exec_fn.invoke({"agent_name": "alert_agent", "command": "alert_format_embed", "parameters": fmt_params})
                             else:
@@ -732,7 +844,7 @@ class PriceAlertService:
                         color = 0x16a34a
                 except Exception:
                     pass
-                embed = {"title": "Portfolio Price Update (live)", "description": content, "color": color, "fields": fields, "buttons": buttons}
+                embed = {"title": f"Portfolio Return Update ({tf})", "description": content, "color": color, "fields": fields, "buttons": buttons}
                 self._discord.notify_embed(embed, channel_id=self.alert_channel_id)
             except Exception:
                 self._discord.notify_message(content, channel_id=self.alert_channel_id)
@@ -752,11 +864,16 @@ class PriceAlertService:
                 _ = ohlc_backfill_tool(payload)
         except Exception:
             try:
-                # Fallback to direct subnet backfill per netuid
-                from tools.subnetTools import fetch_subnet_ohlc_windowed_to_csv
+                # Fallback: direct DB-first upsert per netuid (no CSV)
+                from tools.tools_subnet import upsert_subnet_ohlc_last_hours_to_db
                 for n in netuids:
                     try:
-                        fetch_subnet_ohlc_windowed_to_csv(int(n), hours_from_end=2, res='1m', out_name=f"minute_subnet_{int(n)}_ohlc_1m.csv")
+                        _ = upsert_subnet_ohlc_last_hours_to_db.invoke({
+                            "netuid": int(n),
+                            "hours_from_end": int(os.getenv("PRICE_ALERT_SEVERE_BACKFILL_HOURS", 2)),
+                            "res": os.getenv("PRICE_ALERT_SEVERE_BACKFILL_RES", "1m"),
+                            "db_path": os.getenv("OHLC_DB_PATH") or get_services_config("database.ohlc_db_path", "OHLC_DB_PATH", "data/market_data.db"),
+                        })
                     except Exception:
                         continue
             except Exception:

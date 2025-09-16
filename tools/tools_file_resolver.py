@@ -540,3 +540,87 @@ def suggest_files_for_query(query: str, file_type: str = "all") -> Dict[str, Any
             "query": query,
             "error": str(e)
         }
+
+
+@tool
+def discover_available_files(base_dir: str = "data", include_subdirs: bool = True, file_types: Optional[List[str]] = None, limit: int = 200) -> Dict[str, Any]:
+    """Discover files under a base directory with simple metadata.
+
+    Args:
+        base_dir: Root directory to scan (default 'data')
+        include_subdirs: Recurse into subdirectories
+        file_types: Optional list of extensions without dot, e.g. ['csv','json']
+        limit: Max files to return
+    """
+    try:
+        file_types = [ft.lower().lstrip('.') for ft in (file_types or ['csv','json'])]
+        base = Path(base_dir)
+        if not base.exists():
+            return {"success": False, "error": f"Base dir not found: {base_dir}"}
+        paths = []
+        it = base.rglob('*') if include_subdirs else base.glob('*')
+        for p in it:
+            if p.is_file() and p.suffix.lower().lstrip('.') in file_types:
+                paths.append(p)
+                if len(paths) >= limit:
+                    break
+        files = [
+            {
+                "path": str(p),
+                "name": p.name,
+                "ext": p.suffix.lstrip('.').lower(),
+                "size_kb": round(p.stat().st_size/1024, 2),
+                "modified": datetime.fromtimestamp(p.stat().st_mtime).isoformat(),
+                "directory": str(p.parent)
+            }
+            for p in paths
+        ]
+        return {"success": True, "files": files, "count": len(files), "base_dir": str(base)}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@tool
+def smart_file_selector(query: str, base_dir: str = "data", include_subdirs: bool = True, top_k: int = 5) -> Dict[str, Any]:
+    """Select top-k files matching a natural language query using simple keyword scoring.
+
+    Scoring considers filename and directory keywords, preferring recent files.
+    """
+    try:
+        disc = discover_available_files.invoke({
+            "base_dir": base_dir,
+            "include_subdirs": include_subdirs,
+            "file_types": ["csv","json"],
+            "limit": 1000,
+        }) if hasattr(discover_available_files, 'invoke') else discover_available_files(base_dir, include_subdirs, ["csv","json"], 1000)
+        if not isinstance(disc, dict) or not disc.get("success"):
+            return {"success": False, "error": "discovery failed", "details": disc}
+
+        q = query.lower()
+        keywords = [w for w in q.replace(',', ' ').replace('-', ' ').split() if len(w) >= 2]
+
+        def score(item: Dict[str, Any]) -> float:
+            name = item.get("name", "").lower()
+            directory = item.get("directory", "").lower()
+            s = 0.0
+            for kw in keywords:
+                if kw in name:
+                    s += 2.0
+                if kw in directory:
+                    s += 1.0
+            # Boost recency
+            try:
+                ts = datetime.fromisoformat(item.get("modified"))
+                age_days = max(0.0, (datetime.now() - ts).total_seconds() / 86400.0)
+                s += max(0.0, 2.0 - min(2.0, age_days/7.0))  # up to +2 for recent within ~2 weeks
+            except Exception:
+                pass
+            # Prefer combined/analysis keywords
+            if any(k in name for k in ["combined", "analysis", "summary", "ohlc", "subnet"]):
+                s += 0.5
+            return s
+
+        ranked = sorted(disc.get("files", []), key=score, reverse=True)[:top_k]
+        return {"success": True, "query": query, "recommendations": ranked}
+    except Exception as e:
+        return {"success": False, "error": str(e)}

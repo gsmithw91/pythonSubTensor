@@ -16,6 +16,7 @@ import sqlite3
 import os
 
 from config.logging_config import get_logger
+from logs.logger import setup_logger
 strategy_alert_handler_logger = get_logger("strategy_alert_handler", extra={"service":"alerts"})
 
 logger = setup_logger("strategy_alert_handler", "logs/strategy_alert_handler.log")
@@ -32,7 +33,12 @@ class StrategyAlertHandler:
                  check_interval: int = 30,
                  discord_service: Any = None):
         # Default to the shared generic DB if available
-        self.alert_db_path = alert_db_path or os.getenv("GENERIC_DB_PATH", "data/system.db")
+        try:
+            from config.services_config_loader import get_services_config
+            default_db = get_services_config("database.generic_db_path", "GENERIC_DB_PATH", "data/system.db")
+        except ImportError:
+            default_db = os.getenv("GENERIC_DB_PATH", "data/system.db")
+        self.alert_db_path = alert_db_path or default_db
         self.automation_dir = Path(automation_dir)
         self.automation_dir.mkdir(parents=True, exist_ok=True)
         self.check_interval = check_interval

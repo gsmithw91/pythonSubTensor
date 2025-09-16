@@ -95,6 +95,13 @@ def fetch_tao_live(asset: str = "tao") -> Dict[str, Any]:
 
 
 @_lc_tool
+@log_tool_wrapper("fetch_tao_price")
+def fetch_tao_price(asset: str = "tao") -> Dict[str, Any]:
+    """Get current TAO price (alias for fetch_tao_live). Args: asset (default: 'tao')."""
+    return tt.fetch_TAO_live(asset=asset)
+
+
+@_lc_tool
 @log_tool_wrapper("fetch_tao_history")
 def fetch_tao_history(
     timestamp_start: Optional[int] = None,

@@ -1,0 +1,11 @@
+# syntax=docker/dockerfile:1
+FROM node:18-alpine
+
+WORKDIR /app/react_ui
+
+# Dependencies will be installed at runtime via bind mount; adjust as needed
+EXPOSE 5173
+
+# For dev: run Vite dev server; for prod, replace with nginx or serve build
+CMD ["sh", "-lc", "[ -f package.json ] && npm ci && npm run dev -- --host || (echo 'No react_ui found. Bind mount your app at /app/react_ui'; sleep 3600)"]
+

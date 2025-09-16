@@ -215,6 +215,39 @@ class OrchestratorAPI {
     return this.request('/api/services/status');
   }
 
+  // Admin logging controls
+  async getLoggingConfig() {
+    return this.request('/api/admin/logging/level');
+  }
+
+  async setLoggingLevel(level = 'INFO') {
+    return this.request('/api/admin/logging/level', {
+      method: 'POST',
+      body: JSON.stringify({ level }),
+    });
+  }
+
+  async applyLoggingPreset({ preset = 'quiet', include_discord_debug = false } = {}) {
+    return this.request('/api/admin/logging/preset', {
+      method: 'POST',
+      body: JSON.stringify({ preset, include_discord_debug }),
+    });
+  }
+
+  async setLoggingFormat(format = 'console') {
+    return this.request('/api/admin/logging/format', {
+      method: 'POST',
+      body: JSON.stringify({ format }),
+    });
+  }
+
+  async setModuleLevels(levels = {}) {
+    return this.request('/api/admin/logging/modules', {
+      method: 'POST',
+      body: JSON.stringify({ levels }),
+    });
+  }
+
   // List available workflow templates
   async getWorkflowTemplates() {
     return this.request('/api/orchestrator/templates');

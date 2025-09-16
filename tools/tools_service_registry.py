@@ -195,6 +195,40 @@ def get_service_startup_order() -> Dict[str, Any]:
         return {'success': False, 'error': str(e)}
 
 @tool
+def list_all_services() -> Dict[str, Any]:
+    """
+    List all registered services with their details.
+    
+    Returns:
+        Dictionary containing all services and their information
+    """
+    try:
+        registry = ServiceRegistry()
+        all_services = {}
+        
+        # Get services from all categories
+        for category in ServiceCategory:
+            services = registry.get_services_by_category(category)
+            for service_name, service_info in services.items():
+                all_services[service_name] = {
+                    'category': category.value,
+                    'class_name': service_info.get('class_name', ''),
+                    'dependencies': service_info.get('dependencies', []),
+                    'startup_order': service_info.get('startup_order', 0),
+                    'config': service_info.get('config', {}),
+                    'status': 'registered'
+                }
+        
+        return {
+            'success': True,
+            'services': all_services,
+            'total_count': len(all_services),
+            'categories': list(set(service['category'] for service in all_services.values()))
+        }
+    except Exception as e:
+        return {'success': False, 'error': str(e)}
+
+@tool
 def list_service_categories() -> Dict[str, Any]:
     """
     List all available service categories.

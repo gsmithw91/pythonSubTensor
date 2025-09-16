@@ -33,7 +33,8 @@ except Exception:
 from config.logging_config import get_logger
 taostats_logger = get_logger("taostats_tools", extra={"service":"taostats"})
 
-logger = setup_logger("taostats", "logs/taostats.log")
+# Use the config-based logger instead of setup_logger
+logger = taostats_logger
 
 BASE = "https://taostats.io"
 LISTING = f"{BASE}/subnets"
@@ -181,6 +182,15 @@ def taostats_discover_subnets() -> Dict[str, Any]:
     except Exception as e:
         logger.error(f"discover_subnets failed: {e}")
         return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+def discover_taostats_subnets() -> Dict[str, Any]:
+    """
+    Discover subnet IDs from taostats (alias for taostats_discover_subnets).
+    Returns: {success, ids: [str], count}
+    """
+    return taostats_discover_subnets()
 
 
 @_lc_tool

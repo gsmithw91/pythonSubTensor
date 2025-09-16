@@ -229,6 +229,12 @@ def ohlc_upsert_rows(db_path: Optional[str], interval: str, rows: List[Dict[str,
             return {"success": True, "inserted": 0}
         table = _sanitize_interval(interval)
         db_path = db_path or _default_ohlc_db()
+        # Ensure schema exists (idempotent)
+        try:
+            ohlc_create_schema(db_path=db_path)
+        except Exception:
+            # Non-fatal; attempt insert and surface any real errors below
+            pass
         _ensure_dir(db_path)
         with sqlite3.connect(db_path) as conn:
             cur = conn.cursor()
@@ -253,7 +259,15 @@ def ohlc_upsert_rows(db_path: Optional[str], interval: str, rows: List[Dict[str,
                     continue
             if not data:
                 return {"success": False, "error": "no_valid_rows"}
-            cur.executemany(sql, data)
+            try:
+                cur.executemany(sql, data)
+            except sqlite3.OperationalError as e:
+                # If table is missing, try to create schema once and retry
+                if "no such table" in str(e).lower():
+                    ohlc_create_schema(db_path=db_path)
+                    cur.executemany(sql, data)
+                else:
+                    raise
             conn.commit()
             return {"success": True, "inserted": len(data), "table": table}
     except Exception as e:
@@ -266,6 +280,11 @@ def ohlc_import_csvs(db_path: Optional[str], interval: str, csv_files: List[str]
     try:
         table = _sanitize_interval(interval)
         db_path = db_path or _default_ohlc_db()
+        # Ensure schema exists (idempotent)
+        try:
+            ohlc_create_schema(db_path=db_path)
+        except Exception:
+            pass
         _ensure_dir(db_path)
         total = 0
         with sqlite3.connect(db_path) as conn:

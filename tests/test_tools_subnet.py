@@ -132,7 +132,7 @@ class TestLiveDataFetching(TestSubnetToolsFixtures):
         mock_fetch.side_effect = Exception("API Error")
         
         with pytest.raises(Exception):
-            fetch_subnets_live()
+            subnet_tools.fetch_subnets_live.invoke({})
     
     @patch('tools.tools_subnet.st.fetch_subnet_pool_history')
     @patch('tools.tools_subnet.st.normalize_subnet_hist_row')
@@ -141,7 +141,9 @@ class TestLiveDataFetching(TestSubnetToolsFixtures):
         mock_fetch.return_value = mock_pool_history_data
         mock_normalize.side_effect = lambda x: x
         
-        result = fetch_subnet_pool_history(netuid=83, limit=100)
+        result = subnet_tools.fetch_subnet_pool_history.invoke({
+            "netuid": 83, "limit": 100
+        })
         
         assert isinstance(result, list)
         assert len(result) == 2
@@ -161,7 +163,9 @@ class TestOHLCOperations(TestSubnetToolsFixtures):
             "open": args[3], "high": args[4], "low": args[5], "close": args[6]
         }
         
-        result = fetch_subnet_ohlc(netuid=83, start_unix=1694000000, end_unix=1694010000, res="3600")
+        result = subnet_tools.fetch_subnet_ohlc.invoke({
+            "netuid": 83, "start_unix": 1694000000, "end_unix": 1694010000, "res": "3600"
+        })
         
         assert result["success"] is True
         assert result["netuid"] == 83
@@ -174,7 +178,9 @@ class TestOHLCOperations(TestSubnetToolsFixtures):
         """Test OHLC fetch with no data available."""
         mock_fetch.return_value = ({"s": "no_data"}, "SUB-83")
         
-        result = fetch_subnet_ohlc(netuid=83, start_unix=1694000000, end_unix=1694010000)
+        result = subnet_tools.fetch_subnet_ohlc.invoke({
+            "netuid": 83, "start_unix": 1694000000, "end_unix": 1694010000
+        })
         
         assert result["success"] is False
         assert result["status"] == "no_data"
@@ -191,7 +197,9 @@ class TestOHLCOperations(TestSubnetToolsFixtures):
             "open": args[3], "high": args[4], "low": args[5], "close": args[6]
         }
         
-        result = fetch_subnet_ohlc_last_hours(netuid=83, hours_from_end=24, res="1h")
+        result = subnet_tools.fetch_subnet_ohlc_last_hours.invoke({
+            "netuid": 83, "hours_from_end": 24, "res": "1h"
+        })
         
         assert result["success"] is True
         assert result["netuid"] == 83
@@ -207,7 +215,9 @@ class TestCSVOperations(TestSubnetToolsFixtures):
         """Test successful live snapshot CSV save."""
         mock_write.return_value = 128  # Number of subnets written
         
-        result = save_subnets_live_snapshot(filename="test_snapshot.csv")
+        result = subnet_tools.save_subnets_live_snapshot.invoke({
+            "filename": "test_snapshot.csv"
+        })
         
         assert result["success"] is True
         assert result["rows_written"] == 128
@@ -219,12 +229,12 @@ class TestCSVOperations(TestSubnetToolsFixtures):
         """Test successful pool history CSV save."""
         mock_fetch_csv.return_value = 500  # Number of rows written
         
-        result = save_subnet_pool_history_csv(
-            netuid=83,
-            filename="test_pool_history.csv",
-            per_page=200,
-            max_pages=10
-        )
+        result = subnet_tools.save_subnet_pool_history_csv.invoke({
+            "netuid": 83,
+            "filename": "test_pool_history.csv",
+            "per_page": 200,
+            "max_pages": 10
+        })
         
         assert result["success"] is True
         assert result["rows_written"] == 500
@@ -238,12 +248,12 @@ class TestCSVOperations(TestSubnetToolsFixtures):
         mock_time.return_value = 1694010000
         mock_fetch_csv.return_value = 240  # 24 hours * 10 intervals
         
-        result = save_subnet_ohlc_last_hours_csv(
-            netuid=83,
-            filename="test_ohlc.csv",
-            hours_from_end=24,
-            res="1h"
-        )
+        result = subnet_tools.save_subnet_ohlc_last_hours_csv.invoke({
+            "netuid": 83,
+            "filename": "test_ohlc.csv",
+            "hours_from_end": 24,
+            "res": "1h"
+        })
         
         assert result["success"] is True
         assert result["rows_written"] == 240
@@ -261,14 +271,14 @@ class TestDatabaseOperations(TestSubnetToolsFixtures):
             "success": True,
             "candles": [{"netuid": 83, "ts": 1694000000, "open": 0.75}]
         }
-        mock_upsert.return_value = {"success": True, "inserted": 1, "table": "ohlc_1h"}
+        mock_upsert.invoke.return_value = {"success": True, "inserted": 1, "table": "ohlc_1h"}
         
-        result = upsert_subnet_ohlc_last_hours_to_db(
-            netuid=83,
-            hours_from_end=24,
-            res="1h",
-            db_path="test.db"
-        )
+        result = subnet_tools.upsert_subnet_ohlc_last_hours_to_db.invoke({
+            "netuid": 83,
+            "hours_from_end": 24,
+            "res": "1h",
+            "db_path": "test.db"
+        })
         
         assert result["success"] is True
         assert result["inserted"] == 1
@@ -284,11 +294,11 @@ class TestDatabaseOperations(TestSubnetToolsFixtures):
             {"success": False, "error": "API error"}
         ]
         
-        result = upsert_multi_subnet_ohlc_last_hours_to_db(
-            netuids=[83, 121, 999],
-            hours_from_end=24,
-            res="1h"
-        )
+        result = subnet_tools.upsert_multi_subnet_ohlc_last_hours_to_db.invoke({
+            "netuids": [83, 121, 999],
+            "hours_from_end": 24,
+            "res": "1h"
+        })
         
         assert result["success"] is True
         assert result["inserted"] == 44  # 24 + 20
@@ -304,12 +314,12 @@ class TestQuoteCalculations(TestSubnetToolsFixtures):
         """Test successful stake quote calculation."""
         mock_quote.return_value = (150.0, 0.02)  # alpha_out, slippage
         
-        result = calculate_stake_quote(
-            tao_amount=100.0,
-            tao_reserve=1500.0,
-            alpha_reserve=2000.0,
-            fee=0.01
-        )
+        result = subnet_tools.calculate_stake_quote.invoke({
+            "tao_amount": 100.0,
+            "tao_reserve": 1500.0,
+            "alpha_reserve": 2000.0,
+            "fee": 0.01
+        })
         
         assert result["success"] is True
         assert result["tao_input"] == 100.0
@@ -322,12 +332,12 @@ class TestQuoteCalculations(TestSubnetToolsFixtures):
         """Test successful unstake quote calculation."""
         mock_quote.return_value = (75.0, 0.015)  # tao_out, slippage
         
-        result = calculate_unstake_quote(
-            alpha_amount=100.0,
-            tao_reserve=1500.0,
-            alpha_reserve=2000.0,
-            fee=0.01
-        )
+        result = subnet_tools.calculate_unstake_quote.invoke({
+            "alpha_amount": 100.0,
+            "tao_reserve": 1500.0,
+            "alpha_reserve": 2000.0,
+            "fee": 0.01
+        })
         
         assert result["success"] is True
         assert result["alpha_input"] == 100.0
@@ -347,7 +357,7 @@ class TestAPIUtilities(TestSubnetToolsFixtures):
             "rate_limited": 2
         }
         
-        result = get_api_rate_metrics(reset=False)
+        result = subnet_tools.get_api_rate_metrics.invoke({"reset": False})
         
         assert result["success"] is True
         assert result["metrics"]["total_requests"] == 100
@@ -356,7 +366,7 @@ class TestAPIUtilities(TestSubnetToolsFixtures):
     @patch('tools.tools_subnet.set_api_rate_limits')
     def test_configure_api_rate_limits_success(self, mock_set_limits):
         """Test successful API rate limit configuration."""
-        result = configure_api_rate_limits(max_qps=3.0, burst=10)
+        result = subnet_tools.configure_api_rate_limits.invoke({"max_qps": 3.0, "burst": 10})
         
         assert result["success"] is True
         assert result["qps"] == 3.0
@@ -367,17 +377,17 @@ class TestAPIUtilities(TestSubnetToolsFixtures):
 class TestAsyncOperations(TestSubnetToolsFixtures):
     """Test async background operations."""
     
-    @patch('tools.tools_subnet.run_background_task')
+    @patch('tools.background_task_manager.run_background_task')
     def test_upsert_subnet_ohlc_window_to_db_async_success(self, mock_run_task):
         """Test successful async OHLC window upsert."""
         mock_run_task.return_value = "task_123"
         
-        result = upsert_subnet_ohlc_window_to_db_async(
-            netuid=83,
-            start_unix=1694000000,
-            end_unix=1694010000,
-            res="1h"
-        )
+        result = subnet_tools.upsert_subnet_ohlc_window_to_db_async.invoke({
+            "netuid": 83,
+            "start_unix": 1694000000,
+            "end_unix": 1694010000,
+            "res": "1h"
+        })
         
         assert result["success"] is True
         assert result["task_id"] == "task_123"
@@ -391,17 +401,18 @@ class TestNaturalTimeOperations(TestSubnetToolsFixtures):
     @patch('tools.tools_subnet.upsert_subnet_ohlc_window_to_db')
     def test_upsert_subnet_ohlc_natural_time_to_db_success(self, mock_upsert, mock_parse):
         """Test successful natural time OHLC upsert."""
-        mock_parse.return_value = (1694000000, 1694010000)  # start, end timestamps
-        mock_upsert.return_value = {"success": True, "inserted": 10}
+        mock_parse.return_value = {"success": True, "start_unix": 1694000000, "end_unix": 1694010000}
+        mock_upsert.invoke.return_value = {"success": True, "inserted": 10}
         
-        result = upsert_subnet_ohlc_natural_time_to_db(
-            netuid=83,
-            time_window="last 24 hours",
-            res="1h"
-        )
+        result = subnet_tools.upsert_subnet_ohlc_natural_time_to_db.invoke({
+            "netuid": 83,
+            "time_expr": "last 24 hours",
+            "res": "1h"
+        })
         
         assert result["success"] is True
-        mock_parse.assert_called_once_with("last 24 hours")
+        # Our tool uses .invoke on the parse tool with a dict payload
+        mock_parse.invoke.assert_called_once_with({"expr": "last 24 hours"})
 
 
 class TestBulkOperations(TestSubnetToolsFixtures):
@@ -417,16 +428,17 @@ class TestBulkOperations(TestSubnetToolsFixtures):
         mock_executor.return_value.__enter__.return_value.submit.return_value = mock_future
         mock_executor.return_value.__enter__.return_value.as_completed.return_value = [mock_future] * 3
         
-        result = save_all_subnets_ohlc_data(
-            subnet_range=(83, 85),  # Test with small range
+        # Adapted to current API: use save_all_subnets_ohlc_data (async start) and assert task id present
+        result = subnet_tools.save_all_subnets_ohlc_data(
             hours_from_end=24,
             res="1h",
+            max_subnet_id=85,
             batch_size=2
         )
         
         assert result["success"] is True
-        assert "total_subnets" in result
-        assert "total_rows" in result
+        assert result["success"] is True
+        assert "task_id" in result
 
 
 class TestErrorHandling(TestSubnetToolsFixtures):
@@ -438,15 +450,15 @@ class TestErrorHandling(TestSubnetToolsFixtures):
         mock_fetch.side_effect = ConnectionError("Network unreachable")
         
         with pytest.raises(ConnectionError):
-            fetch_subnets_live()
+            subnet_tools.fetch_subnets_live.invoke({})
     
     def test_calculate_stake_quote_invalid_params(self):
         """Test stake quote with invalid parameters."""
-        result = calculate_stake_quote(
-            tao_amount=-100.0,  # Invalid negative amount
-            tao_reserve=1500.0,
-            alpha_reserve=2000.0
-        )
+        result = subnet_tools.calculate_stake_quote.invoke({
+            "tao_amount": -100.0,
+            "tao_reserve": 1500.0,
+            "alpha_reserve": 2000.0
+        })
         
         # Should handle gracefully and return error
         assert result["success"] is False
@@ -457,7 +469,7 @@ class TestErrorHandling(TestSubnetToolsFixtures):
         """Test file write error handling."""
         mock_write.side_effect = PermissionError("Permission denied")
         
-        result = save_subnets_live_snapshot(filename="test.csv")
+        result = subnet_tools.save_subnets_live_snapshot.invoke({"filename": "test.csv"})
         
         assert result["success"] is False
         assert "Permission denied" in result["error"]
@@ -474,11 +486,11 @@ class TestIntegrationScenarios(TestSubnetToolsFixtures):
         mock_write.return_value = len(mock_live_subnet_data)
         
         # First fetch live data
-        live_data = fetch_subnets_live()
+        live_data = subnet_tools.fetch_subnets_live.invoke({})
         assert len(live_data) == 2
         
         # Then save snapshot
-        result = save_subnets_live_snapshot(filename="integration_test.csv")
+        result = subnet_tools.save_subnets_live_snapshot.invoke({"filename": "integration_test.csv"})
         assert result["success"] is True
         assert result["rows_written"] == 2
 

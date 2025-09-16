@@ -32,7 +32,13 @@ def _tool_compat(func):
     return wrapper
 
 from config.logging_config import get_logger
-returns_quick_logger = get_logger("returns_quick_tools", extra={"service":"returns"})
+returns_logger = get_logger("returns_quick", extra={"service":"returns"})
+
+try:
+    from langchain_core.tools import tool as _lc_tool
+except ImportError:
+    def _lc_tool(func):
+        return func
 from logs.logger import setup_logger
 from tools.response_formatter import ResponseFormatter
 
@@ -60,8 +66,11 @@ def _query_ohlc_db(netuids: List[int], window_sec: int, res_hint: str) -> Dict[i
         return {}
     if not netuids:
         return {}
+    
+    # Expand the time window to ensure we get data - start with requested window, expand if needed
     start_unix = int(time.time()) - int(window_sec)
     interval = _res_hint_to_interval(res_hint)
+    
     # Prefer YAML database paths (fallback env defaults)
     cfg = load_cfg()
     db_candidates = []
@@ -69,9 +78,11 @@ def _query_ohlc_db(netuids: List[int], window_sec: int, res_hint: str) -> Dict[i
     if sys_db:
         db_candidates.append(sys_db)
     db_candidates.append(get_str(cfg, "database.ohlc_db_path", env_name="OHLC_DB_PATH", default="data/market_data.db"))
+    
     grouped: Dict[int, List[Dict[str, Any]]] = {}
     for dbp in db_candidates:
         try:
+            # First try with the requested window
             res = ohlc_query.invoke({
                 "db_path": dbp,
                 "interval": interval,
@@ -80,6 +91,20 @@ def _query_ohlc_db(netuids: List[int], window_sec: int, res_hint: str) -> Dict[i
                 "end_unix": None,
                 "limit": 100000,
             }) if hasattr(ohlc_query, 'invoke') else ohlc_query(dbp, interval, netuids, start_unix, None, 100000)
+            
+            # If no data found, try with a larger window (up to 7 days)
+            if res.get("success") and not res.get("rows"):
+                expanded_start = int(time.time()) - (7 * 24 * 3600)  # 7 days
+                logger.info(f"No data in {window_sec}s window, expanding to 7 days for database query")
+                res = ohlc_query.invoke({
+                    "db_path": dbp,
+                    "interval": interval,
+                    "netuids": netuids,
+                    "start_unix": expanded_start,
+                    "end_unix": None,
+                    "limit": 100000,
+                }) if hasattr(ohlc_query, 'invoke') else ohlc_query(dbp, interval, netuids, expanded_start, None, 100000)
+            
             if not res.get("success"):
                 continue
             rows = res.get("rows") or []
@@ -92,8 +117,10 @@ def _query_ohlc_db(netuids: List[int], window_sec: int, res_hint: str) -> Dict[i
                     continue
                 grouped.setdefault(n, []).append(r)
             if grouped:
+                logger.info(f"Retrieved {len(rows)} OHLC rows from database for {len(grouped)} subnets")
                 break
-        except Exception:
+        except Exception as e:
+            logger.warning(f"Database query failed for {dbp}: {e}")
             continue
     # Convert to per-netuid DataFrames
     out: Dict[int, pd.DataFrame] = {}
@@ -203,7 +230,28 @@ def _compute_return_pct(df: pd.DataFrame, window_seconds: int) -> Optional[Tuple
     # If no rows are within window, fall back to the last N rows.
     recent = df[df["timestamp_unix"] >= cutoff]
     if recent.empty:
-        recent = df.tail(min(len(df), 100))
+        # Check if we're in test mode before falling back to old data
+        cfg = load_cfg()
+        use_csv_first = get_bool(cfg, "returns.prefer_csv_for_tests", env_name="RETURNS_PREFER_CSV_FOR_TESTS", default=False)
+        
+        if use_csv_first:
+            # Test mode: allow fallback to old data for determinism
+            recent = df.tail(min(len(df), 100))
+        else:
+            # Production mode: validate data freshness before fallback
+            if not df.empty:
+                latest_timestamp = df['timestamp_unix'].max()
+                data_age_hours = (time.time() - latest_timestamp) / 3600
+                # Allow fallback if data is less than 48 hours old (expanded for better availability)
+                if data_age_hours <= 48.0:
+                    recent = df.tail(min(len(df), 100))
+                    logger.info(f"Using {data_age_hours:.1f}h old data for return calculation")
+                else:
+                    logger.error(f"Data too old ({data_age_hours:.1f}h), skipping return calculation")
+                    return None
+            else:
+                return None
+    
     # Need at least 2 rows for open/close reference
     if len(recent) < 2:
         return None
@@ -218,6 +266,7 @@ def _compute_return_pct(df: pd.DataFrame, window_seconds: int) -> Optional[Tuple
         return None
 
 
+@_lc_tool(description="Compute quick returns for subnets by scanning latest/combined CSVs in data/subnetOHLC")
 @_tool_compat
 def quick_returns_summary(
     netuids: Optional[List[int]] = None,
@@ -307,22 +356,59 @@ def quick_returns_summary(
             db_series = {}
         for n in netuids:
             df: pd.DataFrame
-            # Prefer local CSVs when available for determinism in tests
-            files = _discover_files_for_netuid(n)
-            if files:
-                if rh:
-                    hint = [f for f in files if rh in f.name]
-                    if hint:
-                        files = hint
-                if not combine_all_matching:
-                    files = files[:1]
-                df = _load_and_merge_csvs(files)
-                file_count = len(files)
-            elif n in db_series:
-                df = db_series[n]
-                file_count = 0
+            file_count = 0
+            
+            # Prefer database data for freshness, fallback to CSV for determinism in tests
+            use_csv_first = get_bool(load_cfg(), "returns.prefer_csv_for_tests", env_name="RETURNS_PREFER_CSV_FOR_TESTS", default=False)
+            
+            if use_csv_first:
+                # Test mode: prefer CSV files for determinism
+                files = _discover_files_for_netuid(n)
+                if files:
+                    if rh:
+                        hint = [f for f in files if rh in f.name]
+                        if hint:
+                            files = hint
+                    if not combine_all_matching:
+                        files = files[:1]
+                    df = _load_and_merge_csvs(files)
+                    file_count = len(files)
+                elif n in db_series:
+                    df = db_series[n]
+                else:
+                    continue
             else:
-                continue
+                # Production mode: prefer database for freshness, but expand time window for data availability
+                if n in db_series and not db_series[n].empty:
+                    df = db_series[n]
+                    # Allow database data up to 24 hours old for returns calculation
+                    if not df.empty:
+                        latest_timestamp = df['timestamp_unix'].max()
+                        data_age_hours = (time.time() - latest_timestamp) / 3600
+                        if data_age_hours > 24.0:
+                            logger.warning(f"Database data for netuid {n} is {data_age_hours:.1f}h old, falling back to CSV")
+                            files = _discover_files_for_netuid(n)
+                            if files:
+                                df = _load_and_merge_csvs(files)
+                                file_count = len(files)
+                            else:
+                                continue
+                        else:
+                            logger.info(f"Using database data for netuid {n} (age: {data_age_hours:.1f}h)")
+                else:
+                    # Fallback to CSV files
+                    files = _discover_files_for_netuid(n)
+                    if files:
+                        if rh:
+                            hint = [f for f in files if rh in f.name]
+                            if hint:
+                                files = hint
+                        if not combine_all_matching:
+                            files = files[:1]
+                        df = _load_and_merge_csvs(files)
+                        file_count = len(files)
+                    else:
+                        continue
             comp = _compute_return_pct(df, window_sec)
             if comp is None:
                 continue

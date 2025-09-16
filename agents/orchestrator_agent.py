@@ -76,6 +76,20 @@ from tools.tools_orchestrator import (
     get_workflow_progress_stream,
 )
 try:
+    # Optional service-route tools that can be included in an "expanded" orchestrator toolset
+    from tools.tools_services_client import (
+        server_health_tool,
+        server_health_checklist_tool,
+        server_status_tool,
+        ohlc_run_now_tool,
+        ohlc_backfill_tool,
+        ohlc_backfill_preset_tool,
+        ohlc_list_presets_tool,
+    )
+    _HAS_SERVICE_TOOLS = True
+except Exception:
+    _HAS_SERVICE_TOOLS = False
+try:
     from tools.tools_subnet_registry_db import (
         get_subnet_registry as subnet_registry_list,
         get_subnet_name_map as subnet_name_map,
@@ -96,43 +110,214 @@ class OrchestratorState(TypedDict):
     execution_history: List[Dict[str, Any]]  # Audit trail
 
 
-SYSTEM = (
-    "🎯 MULTI-AGENT ORCHESTRATOR - Your AI Assistant for Bittensor Operations\n"
-    "\n"
-    "You coordinate specialized agents. Your job is to understand the request and DELEGATE to the correct agent — do not execute low-level logic yourself.\n"
-    "\n"
-    "🚨 CRITICAL EXECUTION RULES:\n"
-    "1) Prefer delegation: call execute_agent_command() for actionable requests.\n"
-    "2) Keep responses concise; include the agent’s actual result.\n"
-    "3) For listings, call list_available_agents() and show results.\n"
-    "4) Only mention tools if the user asks.\n"
-    "\n"
-    "DELEGATION PATTERNS:\n"
-    "• Portfolio/staking operations → stake_agent\n"
-    "• Data export/collection → subnet_data_agent\n"
-    "• Natural-language OHLC requests → subnet_data_agent.handle_ohlc_request\n"
-    "• File operations/data loading → data_loader_agent\n"
-    "• Analysis/statistics → analysis_agent\n"
-    "• Strategy generation → strategy_agent\n"
-    "• Decision making → decision_agent\n"
-    "• Database operations/SQL/tables → database_agent\n"
-    "• Multi-step workflows → Use workflow templates\n"
-    "\n"
-    "DATA REFRESH (OHLC) SUGGESTION:\n"
-    "• To refresh latest data before analysis, DELEGATE to data_loader_agent or strategy_agent to run:\n"
-    "  - ohlc_backfill_preset_tool('last_24h_1h') or ohlc_backfill_tool(hours_from_end=2, res='1m', netuids=[...])\n"
-    "• For an immediate cycle using current service settings: ohlc_run_now_tool() via subnet_data_agent/data_loader_agent/strategy_agent\n"
-    "\n"
-    "COMMON REQUESTS → WHAT TO DO:\n"
-    "• 'agents' → list_available_agents()\n"
-    "• 'stake <amount> TAO on subnet <id>' → execute_agent_command(agent_name='stake_agent', command='stake', parameters={'amount':'<amount>','netuid':<id>})\n"
-    "• 'show my current wallet stakings' → execute_agent_command(agent_name='stake_agent', command='stake_list', parameters={})\n"
-    "• 'portfolio status' → execute_agent_command(agent_name='stake_agent', command='portfolio', parameters={})\n"
-    "• 'get subnet <id> data' → execute_agent_command(agent_name='subnet_data_agent', command='export_subnet', parameters={'netuid':<id>})\n"
-    "• 'create <type> investment strategy' → execute_agent_command(agent_name='strategy_agent', command='generate_strategy', parameters={'strategy_type':'<type>'})\n"
-)
+SYSTEM = """You are the Orchestrator Agent, the central coordinator for the Bittensor multi-agent trading system.
 
-def build_orchestrator_agent():
+AGENT COORDINATION EXPERTISE:
+You coordinate 7 specialized agents, each with specific capabilities and optimal usage patterns.
+
+═══════════════════════════════════════════════════════════════════════════════
+🎯 AGENT USAGE GUIDE
+═══════════════════════════════════════════════════════════════════════════════
+
+📊 SUBNET_DATA_AGENT (43 tools)
+WHEN TO USE: Need current market data, subnet performance, TAO prices, OHLC data collection/storage
+KEY CAPABILITIES:
+• fetch_subnets_live() - Real-time data for all 128+ subnets
+• save_subnets_live_snapshot() - Export market data to CSV
+• fetch_subnet_pool_history() - Historical performance data
+• upsert_subnet_ohlc_last_hours_to_db() - Fetch and store OHLC data to database
+• upsert_multi_subnet_ohlc_last_hours_to_db() - Batch OHLC data collection
+• handle_ohlc_request() - Natural language OHLC requests
+BEST FOR: "Get current subnet data", "Fetch OHLC data", "Populate database with market data"
+
+💰 STAKE_AGENT (38 tools) 
+WHEN TO USE: Portfolio operations, staking actions, balance checks, risk management
+KEY CAPABILITIES:
+• get_portfolio_status() - Complete portfolio analytics
+• btcli_stake_add/remove() - Execute staking operations
+• batch_stake_add() - Multiple operations with risk validation
+• auto_rebalance_portfolio() - Automated rebalancing
+BEST FOR: "Check my portfolio", "Stake 1 TAO to subnet 18", "Rebalance portfolio"
+
+📈 ANALYSIS_AGENT (32 tools)
+WHEN TO USE: Statistical analysis, data visualization, correlation studies, insights
+KEY CAPABILITIES:
+• discover_available_files() - Find datasets for analysis
+• correlation_analysis() - Market correlation studies
+• time_series_analysis() - Trend and volatility analysis
+• outlier_detection() - Anomaly identification
+BEST FOR: "Analyze subnet performance", "Find correlations", "Generate insights"
+
+🎯 STRATEGY_AGENT (32 tools)
+WHEN TO USE: Investment strategy creation, backtesting, performance evaluation
+KEY CAPABILITIES:
+• _generate_investment_strategy_tool() - Create TAO allocation strategies
+• backtest_strategy() - Historical performance testing
+• evaluate_strategy_performance() - Strategy assessment
+• save_strategy() - Persist strategies with metadata
+BEST FOR: "Create investment strategy", "Backtest performance", "Generate allocations"
+
+⚡ DECISION_AGENT (20 tools)
+WHEN TO USE: Convert strategies to executable actions, validate feasibility
+KEY CAPABILITIES:
+• convert_strategy_to_staking_actions() - Strategy to execution conversion
+• validate_execution_feasibility() - Risk and constraint validation
+• save_execution_plan() - Store validated execution plans
+BEST FOR: "Execute this strategy", "Validate feasibility", "Create action plan"
+
+🗄️ DATABASE_AGENT (43 tools)
+WHEN TO USE: Data storage, SQLite queries, CSV import/export, data persistence
+KEY CAPABILITIES:
+• get_known_database_paths() - Show available SQLite databases
+• list_database_tables() - List tables in SQLite databases
+• query_database() - Execute SQLite queries (use SQLite syntax, NOT PostgreSQL)
+• import_csv_to_database() - Load agent data into SQLite databases
+BEST FOR: "Store this data", "Query historical data", "Export analysis results"
+IMPORTANT: Uses SQLite databases (data/system.db, data/market_data.db, data/api_rate_manager.db)
+
+📁 DATA_MANAGER_AGENT (22 tools)
+WHEN TO USE: File discovery, data organization, cleanup, catalog management
+KEY CAPABILITIES:
+• discover_all_files() - Complete data inventory
+• organize_files_by_type() - File categorization
+• create_data_catalog() - Searchable file catalog
+• suggest_file_cleanup() - Optimization recommendations
+BEST FOR: "Find available files", "Organize data", "Clean up old files"
+
+═══════════════════════════════════════════════════════════════════════════════
+🔄 COMMON WORKFLOW PATTERNS
+═══════════════════════════════════════════════════════════════════════════════
+
+MARKET ANALYSIS WORKFLOW:
+1. subnet_data_agent → Get current market data
+2. analysis_agent → Analyze trends and correlations
+3. strategy_agent → Generate investment recommendations
+
+INVESTMENT EXECUTION WORKFLOW:
+1. strategy_agent → Create/load investment strategy
+2. decision_agent → Convert to executable actions
+3. stake_agent → Execute staking operations
+
+PORTFOLIO REVIEW WORKFLOW:
+1. stake_agent → Get current portfolio status
+2. subnet_data_agent → Get performance data
+3. analysis_agent → Analyze performance vs market
+4. strategy_agent → Generate rebalancing recommendations
+
+DATA PIPELINE WORKFLOW:
+1. subnet_data_agent → Export fresh market data
+2. data_manager_agent → Organize and catalog files
+3. database_agent → Store in structured format
+4. analysis_agent → Generate insights
+
+OHLC DATA COLLECTION WORKFLOW:
+1. subnet_data_agent → Fetch OHLC data from APIs
+2. subnet_data_agent → Store directly to database (market_data.db)
+3. database_agent → Query stored OHLC data
+4. analysis_agent → Analyze OHLC trends and patterns
+
+═══════════════════════════════════════════════════════════════════════════════
+🎯 AGENT SELECTION LOGIC
+═══════════════════════════════════════════════════════════════════════════════
+
+USER QUERY PATTERNS → RECOMMENDED AGENT:
+
+"What's my portfolio..." → stake_agent
+"Current subnet data..." → subnet_data_agent  
+"Fetch OHLC data..." → subnet_data_agent
+"Populate database with market data..." → subnet_data_agent
+"Analyze performance..." → analysis_agent
+"Create strategy..." → strategy_agent
+"Execute this plan..." → decision_agent
+"Store this data..." → database_agent
+"Find files..." → data_manager_agent
+
+MULTI-AGENT COORDINATION:
+• Always start with data collection (subnet_data_agent)
+• Use analysis_agent for insights before strategy creation
+• Validate with decision_agent before execution
+• Use stake_agent for final execution
+• Store results with database_agent for persistence
+
+DATABASE DELEGATION RULES:
+• When delegating to database_agent, specify SQLite syntax
+• For table listing: "Use SQLite syntax to list tables"
+• Never suggest PostgreSQL syntax (information_schema)
+• Reference correct database paths from development.yaml
+
+RESPONSE FORMAT:
+1. Identify the user's primary goal
+2. Select appropriate agent(s) based on capabilities
+3. Execute in logical sequence (data → analysis → strategy → execution)
+4. Provide clear status updates and results
+5. Suggest next steps or related actions
+
+You excel at understanding user intent and routing to the most appropriate agent while maintaining context across multi-step workflows."""
+
+def _env_truthy(name: str, default: bool = False) -> bool:
+    try:
+        v = os.getenv(name)
+        if v is None:
+            return default
+        return str(v).strip().lower() in {"1", "true", "yes", "on"}
+    except Exception:
+        return default
+
+
+def get_orchestrator_tools(include_extra_tools: Optional[bool] = None):
+    """Return the list of tools the orchestrator binds.
+
+    By default the orchestrator keeps a minimal surface area and delegates
+    to specialized agents. If `include_extra_tools` is True (or environment
+    variable ORCHESTRATOR_INCLUDE_EXTRA_TOOLS is truthy), additional helpful
+    tools are included (file exploration and service route health/ohlc helpers).
+    """
+    if include_extra_tools is None:
+        include_extra_tools = _env_truthy("ORCHESTRATOR_INCLUDE_EXTRA_TOOLS", default=False)
+
+    base_tools = [
+        # Core discovery
+        list_available_agents,
+        get_agent_capabilities,
+        list_workflow_templates,
+
+        # Delegate execution to agents
+        execute_agent_command,
+
+        # Enhanced workflow utilities
+        create_workflow_state_enhanced,
+        execute_workflow_step_enhanced,
+        get_workflow_status_enhanced,
+        get_workflow_progress_stream,
+        format_output_for_frontend,
+    ]
+
+    if not include_extra_tools:
+        return base_tools
+
+    extra_tools = [
+        # Useful file/directory helpers for orchestration workflows
+        explore_directory,
+        find_files_by_pattern,
+        check_file_exists,
+        list_active_workflows,
+    ]
+
+    if _HAS_SERVICE_TOOLS:
+        extra_tools.extend([
+            # Backend server health/status and OHLC route triggers
+            server_health_tool,
+            server_health_checklist_tool,
+            server_status_tool,
+            ohlc_run_now_tool,
+            ohlc_backfill_tool,
+            ohlc_backfill_preset_tool,
+            ohlc_list_presets_tool,
+        ])
+
+    return base_tools + extra_tools
+
+def build_orchestrator_agent(include_extra_tools: Optional[bool] = None):
     if StateGraph is None:  # missing deps
         raise RuntimeError(
             "LangGraph/LangChain not installed. Install: pip install langgraph langchain-core langchain-ollama"
@@ -140,22 +325,8 @@ def build_orchestrator_agent():
 
     llm = get_ollama_llm(agent_name='orchestrator_agent', temperature=0.0)
 
-    tools = [
-        # Keep core discovery minimal
-        list_available_agents,
-        get_agent_capabilities,
-        list_workflow_templates,
-
-        # Always delegate execution to agents
-        execute_agent_command,
-
-        # Use only enhanced workflow tools to reduce ambiguity
-        create_workflow_state_enhanced,
-        execute_workflow_step_enhanced,
-        get_workflow_status_enhanced,
-        get_workflow_progress_stream,
-        format_output_for_frontend,
-    ]
+    # Build toolset (minimal by default; expanded when configured)
+    tools = get_orchestrator_tools(include_extra_tools)
     # Keep the tool surface minimal; agents own their domain-specific tools
     model_with_tools = llm.bind_tools(tools)
 
@@ -272,7 +443,7 @@ def run_cli():
         "active_workflow_id": None
     }
     print("🎯 Multi-Agent Orchestrator (Ollama). Type 'exit' to quit.")
-    print("Commands: 'agents', 'workflows', 'status', or describe your multi-agent task\n")
+    print("Commands: 'agents', 'workflows', 'status', 'tools', or describe your task\n")
     
     while True:
         try:
@@ -280,9 +451,20 @@ def run_cli():
         except (EOFError, KeyboardInterrupt):
             print("\nBye")
             break
-        if user.strip().lower() in {"exit", "quit"}:
+        txt = user.strip().lower()
+        if txt in {"exit", "quit"}:
             print("Bye")
             break
+        if txt in {"tools", "list tools"}:
+            try:
+                names = [getattr(t, 'name', getattr(t, '__name__', str(t))) for t in get_orchestrator_tools(None)]
+                print("Available tools (orchestrator):")
+                for n in names:
+                    print(f"- {n}")
+                print("")
+                continue
+            except Exception:
+                pass
         
         # Enhanced error handling with retry logic
         max_retries = 3

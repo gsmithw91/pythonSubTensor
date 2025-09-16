@@ -149,6 +149,18 @@ def create_app() -> Flask:
         app.register_blueprint(bp_db_admin)
     except Exception:
         pass
+    
+    # Enhanced Service Management Routes
+    try:
+        from server.routes.service_management import bp_service_mgmt
+        app.register_blueprint(bp_service_mgmt)
+    except Exception as e:
+        get_logger("server").error(f"Failed to register service management blueprint: {e}")
+    try:
+        from server.routes.service_config import bp_service_config
+        app.register_blueprint(bp_service_config)
+    except Exception as e:
+        get_logger("server").error(f"Failed to register service config blueprint: {e}")
 
     return app
 

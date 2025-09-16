@@ -72,10 +72,12 @@ def test_batch_operations():
             }
         ]
         
+        # batch_stake_add expects 'operations' arg
         result = batch_stake_add.invoke({
-            "stake_operations": test_operations,
-            "dry_run": True,  # Don't actually execute
-            "parallel": False
+            "operations": test_operations,
+            "validate_risk": True,
+            "workflow_id": None,
+            "orchestrator_context": None
         })
         
         print(f"✅ batch_stake_add.invoke() completed successfully")

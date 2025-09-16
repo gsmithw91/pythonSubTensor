@@ -55,6 +55,16 @@ def discord_send_file(path: str, channel_id: Optional[int] = None, base_url: Opt
     return r.json()
 
 
+def discord_send_message(message: str, channel_id: Optional[int] = None, base_url: Optional[str] = None, timeout: float = 30.0) -> Dict[str, Any]:
+    """Ask backend Discord service to send a plain text message to the default or specified channel."""
+    payload: Dict[str, Any] = {"message": str(message)}
+    if channel_id is not None:
+        payload["channel_id"] = int(channel_id)
+    r = requests.post(_url("/api/services/discord/send-message", base_url), json=payload, timeout=timeout)
+    r.raise_for_status()
+    return r.json()
+
+
 def run_ohlc_now(base_url: Optional[str] = None, timeout: float = 60.0) -> Dict[str, Any]:
     """Trigger an immediate OHLC cycle using current service configuration."""
     r = requests.post(_url("/api/services/ohlc-minute/run-now", base_url), timeout=timeout)
@@ -107,6 +117,11 @@ def backfill_ohlc(
 def discord_send_file_tool(path: str) -> Dict[str, Any]:
     """Send a file from the backend's data/ folder to Discord (path relative to data/)."""
     return discord_send_file(path)
+
+@_lc_tool
+def discord_send_message_tool(message: str) -> Dict[str, Any]:
+    """Send a plain text message to Discord via the backend service."""
+    return discord_send_message(message)
 def ohlc_run_now_tool() -> Dict[str, Any]:
     """Trigger an immediate OHLC minute service run (aligned scheduler still applies for next cycles)."""
     return run_ohlc_now()
@@ -153,10 +168,18 @@ __all__ = [
     "run_ohlc_now",
     "backfill_ohlc",
     "discord_send_file",
+    "discord_send_message",
     "discord_send_file_tool",
+    "discord_send_message_tool",
     "ohlc_run_now_tool",
     "ohlc_backfill_tool",
     "ohlc_backfill_preset_tool",
+    "server_health",
+    "server_health_checklist",
+    "server_status",
+    "server_health_tool",
+    "server_health_checklist_tool",
+    "server_status_tool",
 ]
 
 # ----- Preset discovery -----
@@ -172,3 +195,40 @@ def list_ohlc_presets(base_url: Optional[str] = None, timeout: float = 15.0) -> 
 def ohlc_list_presets_tool() -> Dict[str, Any]:
     """List supported OHLC backfill presets for easy selection by agents."""
     return list_ohlc_presets()
+
+# ----- Server health/status -----
+
+def server_health(base_url: Optional[str] = None, timeout: float = 15.0) -> Dict[str, Any]:
+    r = requests.get(_url("/api/health", base_url), timeout=timeout)
+    r.raise_for_status()
+    return r.json()
+
+
+def server_health_checklist(base_url: Optional[str] = None, timeout: float = 15.0) -> Dict[str, Any]:
+    r = requests.get(_url("/api/health/checklist", base_url), timeout=timeout)
+    r.raise_for_status()
+    return r.json()
+
+
+def server_status(base_url: Optional[str] = None, timeout: float = 15.0) -> Dict[str, Any]:
+    r = requests.get(_url("/api/status", base_url), timeout=timeout)
+    r.raise_for_status()
+    return r.json()
+
+
+@_lc_tool
+def server_health_tool() -> Dict[str, Any]:
+    """Fetch server health summary (/api/health)."""
+    return server_health()
+
+
+@_lc_tool
+def server_health_checklist_tool() -> Dict[str, Any]:
+    """Fetch detailed health checklist (/api/health/checklist)."""
+    return server_health_checklist()
+
+
+@_lc_tool
+def server_status_tool() -> Dict[str, Any]:
+    """Fetch server status aggregate (/api/status)."""
+    return server_status()

@@ -527,3 +527,60 @@ class APIRateManager:
 
 # Global rate manager instance
 rate_manager = APIRateManager()
+
+
+def rate_limit(calls_per_minute: int = 60):
+    """
+    Decorator for rate limiting function calls.
+    
+    Args:
+        calls_per_minute: Maximum number of calls per minute
+    """
+    def decorator(func):
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            # Check rate limits using global rate manager
+            limits_status = rate_manager.check_rate_limits()
+            
+            if not limits_status["can_proceed"]:
+                logger.info(f"Rate limit hit ({limits_status['reason']}), waiting {limits_status['wait_time']:.1f}s")
+                time.sleep(limits_status["wait_time"])
+            
+            # Track active request
+            rate_manager.active_requests += 1
+            start_time = time.time()
+            
+            try:
+                result = func(*args, **kwargs)
+                response_time = time.time() - start_time
+                
+                # Record successful request
+                rate_manager.record_request(
+                    endpoint=func.__name__, 
+                    subnet_id=kwargs.get('netuid', kwargs.get('subnet_id', 0)), 
+                    success=True, 
+                    response_time=response_time
+                )
+                
+                return result
+                
+            except Exception as e:
+                response_time = time.time() - start_time
+                error_message = str(e)
+                
+                # Record failed request
+                rate_manager.record_request(
+                    endpoint=func.__name__, 
+                    subnet_id=kwargs.get('netuid', kwargs.get('subnet_id', 0)), 
+                    success=False, 
+                    response_time=response_time, 
+                    error_message=error_message
+                )
+                
+                raise
+                
+            finally:
+                rate_manager.active_requests -= 1
+        
+        return wrapper
+    return decorator

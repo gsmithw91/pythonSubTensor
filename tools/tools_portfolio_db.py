@@ -157,3 +157,58 @@ def get_recent_trades(wallet_name: Optional[str] = None, limit: int = 50) -> Dic
         res = db.query(sql, params=[limit])
     return res or {"success": False, "rows": []}
 
+
+def get_portfolio_summary(wallet_name: Optional[str] = None) -> Dict[str, Any]:
+    """Get portfolio summary with totals and statistics."""
+    _ensure_tables()
+    db = get_generic_db_service()
+    
+    try:
+        # Get active positions
+        if wallet_name:
+            positions_sql = "SELECT * FROM portfolio_positions_active WHERE wallet_name=?"
+            positions = db.query(positions_sql, params=[wallet_name])
+        else:
+            positions_sql = "SELECT * FROM portfolio_positions_active"
+            positions = db.query(positions_sql)
+        
+        if not positions.get("success", False):
+            return {"success": False, "error": "Failed to fetch positions"}
+        
+        rows = positions.get("rows", [])
+        
+        # Calculate summary statistics
+        total_tao = sum(float(row.get("tao_value", 0)) for row in rows)
+        total_alpha = sum(float(row.get("alpha_amount", 0)) for row in rows)
+        position_count = len(rows)
+        
+        # Get unique subnets
+        unique_subnets = len(set(row.get("netuid") for row in rows))
+        
+        # Calculate average position size
+        avg_position_size = total_tao / position_count if position_count > 0 else 0
+        
+        # Get largest position
+        largest_position = max(rows, key=lambda x: float(x.get("tao_value", 0))) if rows else None
+        
+        summary = {
+            "success": True,
+            "wallet_name": wallet_name,
+            "total_tao_staked": round(total_tao, 6),
+            "total_alpha_amount": round(total_alpha, 6),
+            "position_count": position_count,
+            "unique_subnets": unique_subnets,
+            "average_position_size": round(avg_position_size, 6),
+            "largest_position": {
+                "netuid": largest_position.get("netuid") if largest_position else None,
+                "tao_value": largest_position.get("tao_value") if largest_position else 0,
+                "percentage": largest_position.get("percentage") if largest_position else 0
+            } if largest_position else None,
+            "positions": rows
+        }
+        
+        return summary
+        
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+

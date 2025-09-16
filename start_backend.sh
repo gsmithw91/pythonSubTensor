@@ -202,6 +202,15 @@ done
 
 echo -e "${GREEN}✅ Enhanced Flask backend started (PID: $BACKEND_PID)${NC}"
 
+# Optional: apply logging preset if provided in the environment
+if [[ -n "$LOG_PRESET" ]]; then
+    echo -e "${YELLOW}Applying logging preset: ${LOG_PRESET}${NC}"
+    curl -s -f -X POST "http://localhost:5001/api/admin/logging/preset" \
+         -H 'Content-Type: application/json' \
+         -d "{\"preset\": \"${LOG_PRESET}\"}" >/dev/null 2>&1 \
+         || echo -e "${YELLOW}⚠️  Failed to apply logging preset '${LOG_PRESET}' (API not ready yet?). You can set it later via /api/admin/logging/preset.${NC}"
+fi
+
 # Backend ready
 echo ""
 echo "=============================================================="

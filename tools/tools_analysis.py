@@ -41,61 +41,74 @@ import json
 def log_tool_wrapper(tool_name: str):
     """Decorator to log tool calls with error handling.
 
-Documentation: tools_analysis.md
-"""
-# Function Documentation Guidelines:
-# - Comprehensive parameter descriptions with types and defaults
-# - Return value specifications with data structure details
-# - Usage examples for common analysis scenarios
-# - Error handling for missing data and invalid inputs
-# - Performance considerations for large datasets
-# - Visualization output specifications
-# - Statistical test assumptions and limitations
+    Documentation: tools_analysis.md
 
-"""
-Analysis Tools - Comprehensive data analysis toolkit providing statistical analysis, visualization, correlation analysis, time series analysis, and financial metrics for Bittensor subnet data. Serves as the primary analytical engine for the analysis_agent and supports multi-agent workflows.
-
-Core Functions:
-- load_csv_data
-- describe_dataset
-- correlation_analysis
-- time_series_analysis
-- comparative_analysis
-- outlier_detection
-- advanced_statistical_analysis
-- financial_performance_analysis
-- data_preprocessing
-- multi_dataset_comparison
-- generate_investment_recommendations
-- performance_ranking
-- create_comprehensive_charts
-- export_analysis_results
-- discover_available_files
-- smart_file_selector
-
-LangChain Tools:
-- load_csv_data()
-- describe_dataset()
-- correlation_analysis()
-- time_series_analysis()
-- comparative_analysis()
-- outlier_detection()
-- advanced_statistical_analysis()
-- financial_performance_analysis()
-- data_preprocessing()
-- multi_dataset_comparison()
-- generate_investment_recommendations()
-- performance_ranking()
-- create_comprehensive_charts()
-- export_analysis_results()
-- discover_available_files()
-- smart_file_selector()
-
-Type: Core
-Status: Production
-Priority: High
-Used by: analysis_agent, strategy_agent, decision_agent, orchestrator_agent
-"""
+    Function Documentation Guidelines:
+    - Comprehensive parameter descriptions with types and defaults
+    - Return value specifications with data structure details
+    - Usage examples for common analysis scenarios
+    - Error handling for missing data and invalid inputs
+    - Performance considerations for large datasets
+    - Visualization output specifications
+    - Statistical test assumptions and limitations
+    """
+    def decorator(func):
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            try:
+                result = func(*args, **kwargs)
+                log_tool_call(tool_name, kwargs, result, success=True)
+                return result
+            except Exception as e:
+                log_tool_call(tool_name, kwargs, None, success=False, error=str(e))
+                raise
+        return wrapper
+    return decorator
+# Analysis Tools - Comprehensive data analysis toolkit providing statistical analysis,
+# visualization, correlation analysis, time series analysis, and financial metrics for
+# Bittensor subnet data. Serves as the primary analytical engine for the analysis_agent
+# and supports multi-agent workflows.
+#
+# Core Functions:
+# - load_csv_data
+# - describe_dataset
+# - correlation_analysis
+# - time_series_analysis
+# - comparative_analysis
+# - outlier_detection
+# - advanced_statistical_analysis
+# - financial_performance_analysis
+# - data_preprocessing
+# - multi_dataset_comparison
+# - generate_investment_recommendations
+# - performance_ranking
+# - create_comprehensive_charts
+# - export_analysis_results
+# - discover_available_files
+# - smart_file_selector
+#
+# LangChain Tools:
+# - load_csv_data()
+# - describe_dataset()
+# - correlation_analysis()
+# - time_series_analysis()
+# - comparative_analysis()
+# - outlier_detection()
+# - advanced_statistical_analysis()
+# - financial_performance_analysis()
+# - data_preprocessing()
+# - multi_dataset_comparison()
+# - generate_investment_recommendations()
+# - performance_ranking()
+# - create_comprehensive_charts()
+# - export_analysis_results()
+# - discover_available_files()
+# - smart_file_selector()
+#
+# Type: Core
+# Status: Production
+# Priority: High
+# Used by: analysis_agent, strategy_agent, decision_agent, orchestrator_agent
 
 @_lc_tool
 def load_csv_data(
@@ -175,12 +188,14 @@ def load_csv_data(
         duration = time.time() - start_time
         log_analysis_operation(
             operation="load_csv_data",
-            file_path=file_path,
-            rows_processed=len(df),
-            duration=duration,
-            parameters={"date_columns": date_cols_parsed, "index_column": index_column},
-            results_summary={"memory_mb": info["memory_usage_mb"], "missing_values_total": sum(info["missing_values"].values())},
-            success=True
+            dataset=file_path,
+            metrics={
+                "rows_processed": len(df),
+                "duration_sec": round(duration, 3),
+                "parameters": {"date_columns": date_cols_parsed, "index_column": index_column},
+                "results_summary": {"memory_mb": info["memory_usage_mb"], "missing_values_total": int(sum(info["missing_values"].values()))},
+            },
+            success=True,
         )
         
         # Generate basic visualization
@@ -237,11 +252,10 @@ def load_csv_data(
             plt.close()
             
             log_visualization_creation(
-                plot_type="data_overview",
-                file_path=file_path,
-                columns_used=list(df.columns),
+                chart_type="data_overview",
                 output_path=str(viz_path),
-                success=True
+                data_points=len(df),
+                success=True,
             )
         except Exception as viz_error:
             analysis_logger.warning(f"Failed to create data overview visualization: {viz_error}")
@@ -268,11 +282,9 @@ def load_csv_data(
         duration = time.time() - start_time
         log_analysis_operation(
             operation="load_csv_data",
-            file_path=file_path,
-            rows_processed=0,
-            duration=duration,
+            dataset=file_path,
+            metrics={"duration_sec": round(duration, 3), "error": str(e)},
             success=False,
-            error=str(e)
         )
         return {
             "success": False,
@@ -426,22 +438,23 @@ def correlation_analysis(
             plt.close()
             
             log_visualization_creation(
-                plot_type="correlation_heatmap",
-                file_path=file_path,
-                columns_used=list(numeric_df.columns),
+                chart_type="correlation_heatmap",
                 output_path=str(heatmap_path),
-                success=True
+                data_points=int(len(numeric_df.columns)),
+                success=True,
             )
         
         duration = time.time() - start_time
         log_analysis_operation(
             operation="correlation_analysis",
-            file_path=file_path,
-            rows_processed=len(df),
-            duration=duration,
-            parameters={"method": method, "min_correlation": min_correlation, "save_heatmap": save_heatmap},
-            results_summary={"strong_correlations": len(strong_correlations), "variables_analyzed": len(numeric_df.columns)},
-            success=True
+            dataset=file_path,
+            metrics={
+                "rows_processed": len(df),
+                "duration_sec": round(duration, 3),
+                "parameters": {"method": method, "min_correlation": min_correlation, "save_heatmap": save_heatmap},
+                "results_summary": {"strong_correlations": len(strong_correlations), "variables_analyzed": int(len(numeric_df.columns))},
+            },
+            success=True,
         )
         
         payload = {
@@ -470,11 +483,9 @@ def correlation_analysis(
         duration = time.time() - start_time
         log_analysis_operation(
             operation="correlation_analysis",
-            file_path=file_path,
-            rows_processed=0,
-            duration=duration,
+            dataset=file_path,
+            metrics={"duration_sec": round(duration, 3), "error": str(e)},
             success=False,
-            error=str(e)
         )
         return {
             "success": False,
@@ -692,6 +703,136 @@ Dataset: {Path(file_path).name}
             "error": str(e),
             "file_path": file_path,
             "message": f"Failed to create comprehensive charts: {str(e)}"
+        }
+
+@_lc_tool
+@log_tool_wrapper("time_series_analysis")
+def time_series_analysis(
+    file_path: str,
+    value_columns: Optional[List[str]] = None,
+    window: int = 10,
+    output_dir: str = "data/analysis",
+    save_plot: bool = True,
+) -> Dict[str, Any]:
+    """Basic time series analysis for numeric columns.
+
+    Args:
+        file_path: Path to CSV with a datetime index or a first column that can be parsed as dates.
+        value_columns: Subset of numeric columns to analyze; if None, auto-detect numeric columns.
+        window: Rolling window size for moving average and volatility.
+        output_dir: Directory to save plots.
+        save_plot: Whether to save a line chart of values and rolling means.
+    """
+    start_time = time.time()
+    analysis_logger.info(f"Starting time_series_analysis: {file_path}")
+
+    try:
+        # Load CSV trying to parse index as datetime
+        try:
+            df = pd.read_csv(file_path, index_col=0, parse_dates=True)
+        except Exception:
+            df = pd.read_csv(file_path)
+            # Try to parse the first column as datetime and set as index
+            first_col = df.columns[0]
+            df[first_col] = pd.to_datetime(df[first_col], errors='coerce')
+            if df[first_col].notna().any():
+                df.set_index(first_col, inplace=True)
+
+        numeric_df = df.select_dtypes(include=[np.number])
+        if value_columns:
+            numeric_df = numeric_df[[c for c in value_columns if c in numeric_df.columns]]
+
+        if numeric_df.empty:
+            return {
+                "success": False,
+                "error": "No numeric columns found for time series analysis",
+                "available_columns": list(df.columns),
+            }
+
+        # Compute rolling stats and returns for the first column as representative
+        primary_col = numeric_df.columns[0]
+        series = numeric_df[primary_col].astype(float)
+        rolling_mean = series.rolling(window=window, min_periods=max(1, window//2)).mean()
+        rolling_vol = series.pct_change().rolling(window=window, min_periods=max(1, window//2)).std() * np.sqrt(window)
+        returns = series.pct_change()
+
+        # Save plot
+        plot_path = None
+        if save_plot:
+            output_path = Path(output_dir)
+            output_path.mkdir(parents=True, exist_ok=True)
+            plt.figure(figsize=(12, 6))
+            try:
+                plt.plot(series.index, series.values, label=f"{primary_col}", alpha=0.8)
+                plt.plot(rolling_mean.index, rolling_mean.values, label=f"{primary_col} {window}-MA", alpha=0.9)
+                plt.title(f"Time Series: {primary_col}")
+                plt.xlabel("Time")
+                plt.ylabel(primary_col)
+                plt.grid(True, alpha=0.3)
+                plt.legend()
+                timestamp = datetime.now().strftime("%Y%m%d_%H%M")
+                plot_path = output_path / f"timeseries_{Path(file_path).stem}_{primary_col}_{timestamp}.png"
+                plt.tight_layout()
+                plt.savefig(plot_path, dpi=300, bbox_inches='tight')
+            finally:
+                plt.close()
+
+        summary = {
+            "column": primary_col,
+            "window": window,
+            "count": int(series.count()),
+            "mean": float(series.mean()) if series.count() else None,
+            "std": float(series.std()) if series.count() else None,
+            "min": float(series.min()) if series.count() else None,
+            "max": float(series.max()) if series.count() else None,
+            "rolling_volatility": float(rolling_vol.iloc[-1]) if not rolling_vol.dropna().empty else None,
+            "last_return": float(returns.iloc[-1]) if not returns.dropna().empty else None,
+        }
+
+        payload = {
+            "success": True,
+            "file_path": file_path,
+            "analyzed_columns": list(numeric_df.columns if value_columns is None else numeric_df.columns),
+            "primary_summary": summary,
+            "plot_path": str(plot_path) if plot_path else None,
+            "message": f"Time series analysis completed for {primary_col}"
+        }
+        try:
+            payload["frontend"] = ResponseFormatter.frontend_payload(
+                output_type="analysis_timeseries",
+                data={"summary": summary, "plot": str(plot_path) if plot_path else None},
+                message=payload["message"],
+                success=True,
+            )
+        except Exception:
+            pass
+
+        duration = time.time() - start_time
+        log_analysis_operation(
+            operation="time_series_analysis",
+            dataset=file_path,
+            metrics={
+                "rows_processed": len(df),
+                "duration_sec": round(duration, 3),
+                "parameters": {"window": window, "columns": list(numeric_df.columns)},
+                "results_summary": {"primary_col": primary_col},
+            },
+            success=True,
+        )
+        return payload
+    except Exception as e:
+        duration = time.time() - start_time
+        log_analysis_operation(
+            operation="time_series_analysis",
+            dataset=file_path,
+            metrics={"duration_sec": round(duration, 3), "error": str(e)},
+            success=False,
+        )
+        return {
+            "success": False,
+            "error": str(e),
+            "file_path": file_path,
+            "message": f"Failed time series analysis: {str(e)}",
         }
 
 @_lc_tool

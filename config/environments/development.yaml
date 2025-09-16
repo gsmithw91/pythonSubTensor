@@ -162,7 +162,7 @@ taostats:
 
 database:
   generic_db_path: data/system.db
-  ohlc_db_path: data/system.db
+  ohlc_db_path: data/market_data.db
   api_rate_db_path: data/api_rate_manager.db
 
 urls:

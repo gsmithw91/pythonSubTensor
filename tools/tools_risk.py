@@ -97,6 +97,51 @@ def risk_compute_stats(netuids: List[int], timeframe: str = "24h", res_hint: str
         return {"success": False, "error": str(e)}
 
 
+# --- Minimal wrappers for unified agent imports ---
+@_lc_tool
+def assess_portfolio_risk(
+    allocation_map: Dict[str, float],
+    netuids: Optional[List[int]] = None,
+    timeframe: str = "24h",
+    res_hint: str = "5m",
+) -> Dict[str, Any]:
+    """Wrapper around risk_portfolio_metrics providing a higher-level name."""
+    return risk_portfolio_metrics(allocation_map=allocation_map, netuids=netuids, timeframe=timeframe, res_hint=res_hint)
+
+
+@_lc_tool
+def calculate_risk_metrics(
+    netuids: List[int],
+    timeframe: str = "24h",
+    res_hint: str = "5m",
+    series_points: int = 200,
+) -> Dict[str, Any]:
+    """Aggregate core risk metrics: per-subnet stats and correlation matrix."""
+    stats = risk_compute_stats(netuids=netuids, timeframe=timeframe, res_hint=res_hint, series_points=series_points)
+    corr = risk_correlation_matrix(netuids=netuids, timeframe=timeframe, res_hint=res_hint, series_points=series_points)
+    return {"success": stats.get("success") and corr.get("success"), "stats": stats, "correlation": corr}
+
+
+@_lc_tool
+def generate_risk_report(
+    netuids: List[int],
+    allocation_map: Optional[Dict[str, float]] = None,
+    timeframe: str = "24h",
+    res_hint: str = "5m",
+) -> Dict[str, Any]:
+    """Produce a concise risk report combining stats, correlations, and optional portfolio metrics."""
+    report: Dict[str, Any] = {}
+    stats = risk_compute_stats(netuids=netuids, timeframe=timeframe, res_hint=res_hint)
+    corr = risk_correlation_matrix(netuids=netuids, timeframe=timeframe, res_hint=res_hint)
+    report["per_subnet"] = stats
+    report["correlation"] = corr
+    if allocation_map:
+        port = risk_portfolio_metrics(allocation_map=allocation_map, netuids=netuids, timeframe=timeframe, res_hint=res_hint)
+        report["portfolio"] = port
+    ok = (stats.get("success") and corr.get("success") and (report.get("portfolio", {"success": True}).get("success")))
+    return {"success": bool(ok), "report": report}
+
+
 @_lc_tool
 def risk_correlation_matrix(netuids: List[int], timeframe: str = "24h", res_hint: str = "5m", series_points: int = 200) -> Dict[str, Any]:
     """

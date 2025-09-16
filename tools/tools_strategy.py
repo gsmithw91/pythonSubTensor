@@ -240,6 +240,13 @@ def generate_investment_strategy(
             will attempt to auto-detect from the current wallet free balance.
         time_period_analyzed: Description of time range analyzed (e.g., "last 30 days", "past week")
         current_portfolio: Current staking positions for context
+        analysis_insights: Optional analysis data dictionary
+        target_timeframe: Target timeframe for analysis
+        netuids: Optional list of specific subnet IDs to consider
+        top_n: Number of top subnets to consider
+        use_risk_engine: Whether to use risk engine for position sizing
+        use_ml: Whether to use ML optimization
+        persist_features: Whether to persist strategy features
         
     Returns:
         Dictionary containing complete investment strategy with specific TAO allocations
@@ -706,6 +713,46 @@ def generate_aggressive_strategy(price_stats: Dict, volatility: float, amount: f
     
     return recommendations
 
+
+@_lc_tool("generate_investment_strategy")
+def _generate_investment_strategy_tool(
+    analysis_summary_file: Optional[str] = None,
+    strategy_type: str = "balanced",
+    risk_tolerance: str = "moderate",
+    time_horizon: str = "medium",
+    investment_amount: Optional[float] = None,
+    time_period_analyzed: Optional[str] = None,
+    current_portfolio: Optional[Dict[str, Any]] = None,
+    analysis_insights: Optional[Dict[str, Any]] = None,
+    target_timeframe: Optional[str] = None,
+    netuids: Optional[List[int]] = None,
+    top_n: int = 5,
+    use_risk_engine: bool = True,
+    use_ml: bool = False,
+    persist_features: bool = True,
+) -> Dict[str, Any]:
+    """LangChain tool wrapper for generate_investment_strategy.
+
+    Exposes the full parameterized interface with a stable schema while
+    delegating to the underlying implementation that contains logging and
+    optional environment-driven fallbacks.
+    """
+    return generate_investment_strategy(
+        analysis_summary_file=analysis_summary_file,
+        strategy_type=strategy_type,
+        risk_tolerance=risk_tolerance,
+        time_horizon=time_horizon,
+        investment_amount=investment_amount,
+        time_period_analyzed=time_period_analyzed,
+        current_portfolio=current_portfolio,
+        analysis_insights=analysis_insights,
+        target_timeframe=target_timeframe,
+        netuids=netuids,
+        top_n=top_n,
+        use_risk_engine=use_risk_engine,
+        use_ml=use_ml,
+        persist_features=persist_features,
+    )
 
 def generate_balanced_strategy(price_stats: Dict, volatility: float, amount: float) -> List[Dict]:
     """Generate balanced investment recommendations with optimal TAO diversification"""

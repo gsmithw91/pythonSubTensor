@@ -372,6 +372,292 @@ def _write_csv(rows: List[Dict[str, Any]], path: str) -> int:
 
 
 # ---------------------------
+# Enhanced Multi-Subnet Backfill Functions
+# ---------------------------
+
+def fetch_multi_subnet_ohlc_backfill(
+    subnet_ids: List[int],
+    hours_back: int = 12,
+    resolution: Union[str, int] = "15m",
+    end_unix: Optional[int] = None,
+    window_seconds: int = 7 * 24 * 3600,
+    output_dir: str = "subnetOHLC",
+    individual_files: bool = False,
+    combined_file: Optional[str] = None,
+    create_csv: bool = False,
+) -> Dict[str, Any]:
+    """
+    Enhanced multi-subnet OHLC backfill function supporting:
+    - Multiple subnets in a single call
+    - Custom time ranges (hours_back from end_unix or current time)
+    - Flexible resolutions (1m, 5m, 15m, 30m, 1h, 4h, 1d)
+    - Optional CSV file creation (individual and/or combined)
+    - Returns data in memory for direct use
+    
+    Args:
+        subnet_ids: List of subnet IDs to fetch data for
+        hours_back: Number of hours to go back from end_unix (default: 12)
+        resolution: Time resolution - supports '1m','5m','15m','30m','1h','4h','1d' (default: '15m')
+        end_unix: End timestamp (default: current time)
+        window_seconds: Window size for API calls (default: 7 days)
+        output_dir: Output directory under data/ (default: 'subnetOHLC')
+        individual_files: Create individual CSV files per subnet (default: False)
+        combined_file: Optional filename for combined data across all subnets
+        create_csv: Whether to create CSV files at all (default: False)
+        
+    Returns:
+        Dict with results summary including data, files created (if any), rows, errors
+        
+    Example:
+        # Get 15m data for last 12 hours for subnets 15, 18, 25 (no CSV)
+        result = fetch_multi_subnet_ohlc_backfill([15, 18, 25], hours_back=12, resolution="15m")
+        
+        # Same but with CSV files
+        result = fetch_multi_subnet_ohlc_backfill([15, 18, 25], hours_back=12, resolution="15m", 
+                                                 create_csv=True, individual_files=True)
+    """
+    data_export_logger.info(f"Starting multi-subnet OHLC backfill for subnets {subnet_ids}")
+    
+    end_time = int(end_unix or time.time())
+    start_time = end_time - (hours_back * 3600)
+    
+    results = {
+        "success": True,
+        "subnet_results": {},
+        "subnet_data": {},  # Store actual data for each subnet
+        "files_created": [],
+        "total_rows": 0,
+        "errors": [],
+        "parameters": {
+            "subnet_ids": subnet_ids,
+            "hours_back": hours_back,
+            "resolution": resolution,
+            "start_time": start_time,
+            "end_time": end_time,
+            "start_iso": to_iso(start_time),
+            "end_iso": to_iso(end_time),
+            "create_csv": create_csv
+        }
+    }
+    
+    all_rows = []  # For combined file if requested
+    
+    for subnet_id in subnet_ids:
+        try:
+            data_export_logger.info(f"Fetching OHLC data for subnet {subnet_id}")
+            
+            # Fetch windowed OHLC data
+            merged = fetch_subnet_ohlc_windowed(
+                netuid=subnet_id,
+                start_unix=start_time,
+                end_unix=end_time,
+                res=resolution,
+                window_seconds=window_seconds
+            )
+            
+            # Process the data
+            T = merged.get("t", [])
+            if not T:
+                results["subnet_results"][subnet_id] = {
+                    "success": False,
+                    "rows": 0,
+                    "error": "No data available for time range"
+                }
+                results["errors"].append(f"Subnet {subnet_id}: No data available")
+                continue
+            
+            # Convert to normalized rows
+            O, H, L, C = merged.get("o", []), merged.get("h", []), merged.get("l", []), merged.get("c", [])
+            V = merged.get("v", []) or [None] * len(T)
+            
+            subnet_rows = [
+                normalize_subnet_ohlc_row(int(subnet_id), f"SUB-{int(subnet_id)}", T[i], O[i], H[i], L[i], C[i], V[i]) 
+                for i in range(len(T))
+            ]
+            subnet_rows.sort(key=lambda r: r["timestamp_unix"])
+            
+            # Store data in results for direct access
+            results["subnet_data"][subnet_id] = subnet_rows
+            results["total_rows"] += len(subnet_rows)
+            
+            # Save individual file if CSV creation is enabled and requested
+            if create_csv and individual_files:
+                filename = f"subnet{subnet_id}_ohlc_{resolution}_{hours_back}h_backfill.csv"
+                file_path = os.path.join("data", output_dir, filename)
+                rows_written = _write_csv(subnet_rows, file_path)
+                
+                results["files_created"].append(file_path)
+                
+                log_data_export(
+                    data_type="subnet_ohlc",
+                    file_path=file_path,
+                    rows=rows_written,
+                    success=True
+                )
+            
+            # Add to combined data if requested
+            if combined_file:
+                all_rows.extend(subnet_rows)
+            
+            results["subnet_results"][subnet_id] = {
+                "success": True,
+                "rows": len(subnet_rows),
+                "first_timestamp": to_iso(T[0]) if T else None,
+                "last_timestamp": to_iso(T[-1]) if T else None
+            }
+            
+            data_export_logger.info(f"Successfully processed {len(subnet_rows)} rows for subnet {subnet_id}")
+            
+        except Exception as e:
+            error_msg = f"Subnet {subnet_id}: {str(e)}"
+            results["errors"].append(error_msg)
+            results["subnet_results"][subnet_id] = {
+                "success": False,
+                "rows": 0,
+                "error": str(e)
+            }
+            data_export_logger.error(f"Error processing subnet {subnet_id}: {e}")
+    
+    # Create combined file if CSV creation is enabled and requested
+    if create_csv and combined_file and all_rows:
+        all_rows.sort(key=lambda r: (r["timestamp_unix"], r["netuid"]))
+        combined_path = os.path.join("data", output_dir, combined_file)
+        combined_rows = _write_csv(all_rows, combined_path)
+        
+        results["files_created"].append(combined_path)
+        results["combined_file"] = {
+            "path": combined_path,
+            "rows": combined_rows,
+            "subnets": len(subnet_ids)
+        }
+        
+        log_data_export(
+            data_type="subnet_ohlc_combined",
+            file_path=combined_path,
+            rows=combined_rows,
+            success=True
+        )
+    
+    # Store combined data in results for direct access
+    if combined_file and all_rows:
+        all_rows.sort(key=lambda r: (r["timestamp_unix"], r["netuid"]))
+        results["combined_data"] = all_rows
+    
+    # Update overall success status
+    results["success"] = len(results["errors"]) == 0
+    
+    data_export_logger.info(f"Multi-subnet OHLC backfill completed. Success: {results['success']}, Total rows: {results['total_rows']}")
+    
+    return results
+
+def fetch_subnet_ohlc_time_range(
+    netuid: int,
+    start_unix: int,
+    end_unix: int,
+    resolution: Union[str, int] = "15m",
+    output_file: Optional[str] = None,
+    create_csv: bool = False,
+) -> Dict[str, Any]:
+    """
+    Fetch OHLC data for a specific subnet within an exact time range.
+    
+    Args:
+        netuid: Subnet ID
+        start_unix: Start timestamp (Unix)
+        end_unix: End timestamp (Unix)
+        resolution: Time resolution (default: '15m')
+        output_file: Optional CSV filename
+        create_csv: Whether to create CSV file (default: False)
+        
+    Returns:
+        Dict with data and metadata
+    """
+    data_export_logger.info(f"Fetching OHLC data for subnet {netuid} from {to_iso(start_unix)} to {to_iso(end_unix)}")
+    
+    try:
+        # Validate time range
+        if start_unix >= end_unix:
+            raise ValueError(f"Start time ({start_unix}) must be before end time ({end_unix})")
+        
+        # Fetch data
+        merged = fetch_subnet_ohlc_windowed(
+            netuid=netuid,
+            start_unix=start_unix,
+            end_unix=end_unix,
+            res=resolution
+        )
+        
+        T = merged.get("t", [])
+        if not T:
+            return {
+                "success": False,
+                "netuid": netuid,
+                "rows": 0,
+                "error": "No data available for time range",
+                "time_range": {
+                    "start_unix": start_unix,
+                    "end_unix": end_unix,
+                    "start_iso": to_iso(start_unix),
+                    "end_iso": to_iso(end_unix)
+                }
+            }
+        
+        # Convert to rows
+        O, H, L, C = merged.get("o", []), merged.get("h", []), merged.get("l", []), merged.get("c", [])
+        V = merged.get("v", []) or [None] * len(T)
+        
+        rows = [
+            normalize_subnet_ohlc_row(int(netuid), f"SUB-{int(netuid)}", T[i], O[i], H[i], L[i], C[i], V[i]) 
+            for i in range(len(T))
+        ]
+        rows.sort(key=lambda r: r["timestamp_unix"])
+        
+        result = {
+            "success": True,
+            "netuid": netuid,
+            "rows": len(rows),
+            "data": rows,
+            "time_range": {
+                "start_unix": start_unix,
+                "end_unix": end_unix,
+                "start_iso": to_iso(start_unix),
+                "end_iso": to_iso(end_unix),
+                "actual_start": to_iso(T[0]) if T else None,
+                "actual_end": to_iso(T[-1]) if T else None
+            },
+            "resolution": resolution
+        }
+        
+        # Save to file if CSV creation is enabled and requested
+        if create_csv and output_file:
+            file_path = os.path.join("data", "subnetOHLC", output_file)
+            _write_csv(rows, file_path)
+            result["file_path"] = file_path
+            
+            log_data_export(
+                data_type="subnet_ohlc_time_range",
+                file_path=file_path,
+                rows=len(rows),
+                success=True
+            )
+        
+        return result
+        
+    except Exception as e:
+        return {
+            "success": False,
+            "netuid": netuid,
+            "rows": 0,
+            "error": str(e),
+            "time_range": {
+                "start_unix": start_unix,
+                "end_unix": end_unix,
+                "start_iso": to_iso(start_unix),
+                "end_iso": to_iso(end_unix)
+            }
+        }
+
+# ---------------------------
 # Name/ID resolution helpers
 # ---------------------------
 

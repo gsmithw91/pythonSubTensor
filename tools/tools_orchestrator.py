@@ -4228,8 +4228,15 @@ def _execute_database_agent_direct(command: str, parameters: Dict[str, Any]) -> 
         agent, config = build_database_agent()
         
         # Create initial state with orchestrator compatibility
+        # Include parameters in the message content (parity with other direct executors)
+        formatted_command = f"{command}"
+        if parameters:
+            try:
+                formatted_command += f" with parameters: {parameters}"
+            except Exception:
+                pass
         state = {
-            "messages": [{"role": "user", "content": command}],
+            "messages": [{"role": "user", "content": formatted_command}],
             "workflow_context": parameters.get("workflow_context", {}),
             "database_results": {},
             "execution_history": [],

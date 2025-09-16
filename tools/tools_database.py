@@ -220,6 +220,57 @@ def init_trading_schema(db_path: Optional[str] = None) -> Dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
+# --- Minimal wrappers for unified agent imports ---
+@_lc_tool
+@log_tool_wrapper("execute_sql_query")
+def execute_sql_query(query: str, db_path: Optional[str] = None, params: Optional[List[Any]] = None) -> Dict[str, Any]:
+    """Execute a read-only SQL query and return rows.
+
+    Warning: This minimal version does not enforce strict read-only; use with care.
+    """
+    try:
+        dbp = db_path or _generic_db_path()
+        with sqlite3.connect(dbp) as conn:
+            cur = conn.execute(query, params or [])
+            cols = [d[0] for d in cur.description] if cur.description else []
+            rows = cur.fetchall()
+            data = [dict(zip(cols, r)) if cols else list(r) for r in rows]
+        return {"success": True, "columns": cols, "rows": data, "rowcount": len(data)}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@log_tool_wrapper("get_table_schema")
+def get_table_schema(table_name: str, db_path: Optional[str] = None) -> Dict[str, Any]:
+    """Return PRAGMA table_info for the specified table."""
+    try:
+        dbp = db_path or _generic_db_path()
+        with sqlite3.connect(dbp) as conn:
+            cur = conn.execute(f"PRAGMA table_info({table_name})")
+            cols = [d[0] for d in cur.description] if cur.description else []
+            rows = cur.fetchall()
+            data = [dict(zip(cols, r)) if cols else list(r) for r in rows]
+        return {"success": True, "schema": data}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@log_tool_wrapper("backup_database")
+def backup_database(db_path: Optional[str] = None, backup_dir: str = "data/backups") -> Dict[str, Any]:
+    """Create a timestamped copy of the database file in backup_dir."""
+    try:
+        src = db_path or _generic_db_path()
+        Path(backup_dir).mkdir(parents=True, exist_ok=True)
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        dst = str(Path(backup_dir) / f"backup_{Path(src).stem}_{ts}.db")
+        shutil.copy2(src, dst)
+        return {"success": True, "backup_path": dst}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
 @_lc_tool
 @log_tool_wrapper("record_trade_ledger_entry")
 def record_trade_ledger_entry(

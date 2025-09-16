@@ -153,6 +153,112 @@ def load_strategy_for_execution(strategy_file_path: str) -> Dict[str, Any]:
 
 
 @_lc_tool
+@decision_logger_wrapper("validate_decision_criteria")
+def validate_decision_criteria(
+    strategy_or_actions: Dict[str, Any],
+    max_positions: int = 10,
+    min_per_position_tao: float = 0.001,
+) -> Dict[str, Any]:
+    """Basic decision criteria validation.
+
+    Accepts either a strategy dict with recommendations or a staking_actions dict with actions.
+    Returns warnings/errors if simple thresholds are violated.
+    """
+    try:
+        warnings: List[str] = []
+        errors: List[str] = []
+
+        actions: List[Dict[str, Any]] = []
+        if "actions" in strategy_or_actions:
+            actions = strategy_or_actions.get("actions", []) or []
+        elif "recommendations" in strategy_or_actions:
+            # Count implied positions in recommendations
+            recs = strategy_or_actions.get("recommendations", []) or []
+            count_targets = 0
+            for r in recs:
+                targets = r.get("target_subnets") or []
+                count_targets += len(targets)
+            if count_targets > max_positions:
+                warnings.append(f"Strategy targets {count_targets} subnets (> {max_positions})")
+
+        # Validate per-action minimums
+        if actions:
+            if len(actions) > max_positions:
+                warnings.append(f"Plan contains {len(actions)} actions (> {max_positions})")
+            for a in actions:
+                if a.get("action_type") in {"STAKE_ADD", "STAKE_ADD_SCHEDULED"}:
+                    try:
+                        amt = float(a.get("amount_tao", 0) or 0)
+                        if amt < min_per_position_tao:
+                            warnings.append(
+                                f"Stake amount {amt:.6f} TAO below minimum {min_per_position_tao:.6f} TAO"
+                            )
+                    except Exception:
+                        continue
+
+        result = {
+            "is_valid": len(errors) == 0,
+            "warnings": warnings,
+            "errors": errors,
+            "constraints": {
+                "max_positions": max_positions,
+                "min_per_position_tao": min_per_position_tao,
+            },
+        }
+        payload = {"success": True, "validation": result}
+        try:
+            payload["frontend"] = ResponseFormatter.frontend_payload(
+                output_type="decision_criteria",
+                data=result,
+                message="Decision criteria validation",
+            )
+        except Exception:
+            pass
+        return payload
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@decision_logger_wrapper("execute_investment_decision")
+def execute_investment_decision(
+    staking_actions: Dict[str, Any],
+    dry_run: bool = True,
+) -> Dict[str, Any]:
+    """Execute (or simulate) staking actions. Minimal and safe by default.
+
+    If dry_run=True, returns a summary without calling btcli. If False, this would
+    be the place to call stake tools to perform real operations (intentionally not
+    implemented here for safety).
+    """
+    try:
+        actions = staking_actions.get("actions", []) if isinstance(staking_actions, dict) else []
+        summary = {
+            "received_actions": len(actions),
+            "immediate": staking_actions.get("execution_summary", {}).get("immediate_actions", 0),
+            "scheduled": staking_actions.get("execution_summary", {}).get("scheduled_actions", 0),
+            "total_tao": staking_actions.get("execution_summary", {}).get("total_tao_to_stake", 0),
+            "dry_run": dry_run,
+        }
+        if not dry_run:
+            summary["note"] = (
+                "Real execution not enabled in this minimal stub. Use orchestrator/stake agent pipeline."
+            )
+        payload = {"success": True, "execution_result": summary}
+        try:
+            payload["frontend"] = ResponseFormatter.frontend_payload(
+                output_type="execution_result",
+                data=summary,
+                message="Execution summary (dry run)" if dry_run else "Execution summary",
+            )
+        except Exception:
+            pass
+        return payload
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
 @decision_logger_wrapper("convert_strategy_to_staking_actions")
 def convert_strategy_to_staking_actions(
     strategy: Dict[str, Any],
@@ -744,4 +850,132 @@ def validate_execution_feasibility(
         
     except Exception as e:
         decision_logger.error(f"Failed to validate execution feasibility: {str(e)}")
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@decision_logger_wrapper("evaluate_investment_opportunity")
+def evaluate_investment_opportunity(
+    strategy: Dict[str, Any],
+    wallet_balance: Optional[float] = None,
+    min_stake_amount: float = 0.001,
+) -> Dict[str, Any]:
+    """Evaluate a strategy's investment opportunity by converting to actions and validating feasibility.
+
+    Args:
+        strategy: Strategy dict (as produced by Strategy Agent)
+        wallet_balance: Optional TAO balance used for feasibility checks
+        min_stake_amount: Minimum stake per action for validation warnings
+
+    Returns:
+        Dict containing staking_actions and validation report
+    """
+    try:
+        # 1) Convert strategy to staking actions
+        actions_resp = convert_strategy_to_staking_actions(strategy=strategy)
+        if not isinstance(actions_resp, dict) or not actions_resp.get("success", True):
+            return {"success": False, "error": "Failed to convert strategy to staking actions", "details": actions_resp}
+
+        staking_actions = actions_resp.get("staking_actions") or actions_resp
+
+        # 2) Validate feasibility
+        validation_resp = validate_execution_feasibility(
+            staking_actions=staking_actions,
+            wallet_balance=wallet_balance,
+            min_stake_amount=min_stake_amount,
+        )
+
+        payload = {
+            "success": True,
+            "staking_actions": staking_actions,
+            "validation": validation_resp.get("validation", validation_resp),
+            "message": "Investment opportunity evaluated",
+        }
+        try:
+            payload["frontend"] = ResponseFormatter.frontend_payload(
+                output_type="investment_evaluation",
+                data={
+                    "summary": staking_actions.get("execution_summary", {}),
+                    "validation": validation_resp.get("validation", {}),
+                },
+                message=payload["message"],
+            )
+        except Exception:
+            pass
+        return payload
+    except Exception as e:
+        decision_logger.error(f"Failed to evaluate investment opportunity: {str(e)}")
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@decision_logger_wrapper("track_execution_performance")
+def track_execution_performance(
+    execution_plan: Dict[str, Any],
+    realized_actions: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Basic tracker that compares planned vs realized actions and aggregates counts.
+
+    Args:
+        execution_plan: Plan dict that includes an "actions" list
+        realized_actions: Optional list of executed actions with statuses
+    """
+    try:
+        planned = execution_plan.get("actions", []) if isinstance(execution_plan, dict) else []
+        realized = realized_actions or []
+        summary = {
+            "planned_actions": len(planned),
+            "realized_actions": len(realized),
+            "completion_pct": (len(realized) / len(planned) * 100.0) if planned else 0.0,
+        }
+        payload = {"success": True, "summary": summary}
+        try:
+            payload["frontend"] = ResponseFormatter.frontend_payload(
+                output_type="execution_tracking",
+                data=summary,
+                message="Execution performance summary",
+            )
+        except Exception:
+            pass
+        return payload
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@_lc_tool
+@decision_logger_wrapper("generate_decision_report")
+def generate_decision_report(
+    staking_actions: Dict[str, Any],
+    validation: Optional[Dict[str, Any]] = None,
+    include_recommendations: bool = True,
+) -> Dict[str, Any]:
+    """Generate a concise decision report from staking actions and optional validation results.
+
+    Returns a structured summary suitable for frontend display.
+    """
+    try:
+        summary = {
+            "total_actions": len(staking_actions.get("actions", [])),
+            "immediate": staking_actions.get("execution_summary", {}).get("immediate_actions", 0),
+            "scheduled": staking_actions.get("execution_summary", {}).get("scheduled_actions", 0),
+            "total_tao": staking_actions.get("execution_summary", {}).get("total_tao_to_stake", 0),
+        }
+        report = {
+            "summary": summary,
+            "validation": validation or {},
+        }
+        if include_recommendations:
+            report["sample_actions"] = staking_actions.get("actions", [])[:10]
+
+        payload = {"success": True, "report": report}
+        try:
+            payload["frontend"] = ResponseFormatter.frontend_payload(
+                output_type="decision_report",
+                data=report,
+                message="Decision report generated",
+            )
+        except Exception:
+            pass
+        return payload
+    except Exception as e:
         return {"success": False, "error": str(e)}

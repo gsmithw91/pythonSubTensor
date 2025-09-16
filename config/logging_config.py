@@ -176,9 +176,29 @@ def setup_logging() -> None:
         # Non-fatal; continue with base logging
         pass
 
-    # Quiet noisy third-party loggers
-    for noisy in ("urllib3", "werkzeug", "sqlalchemy.engine", "botocore", "matplotlib", "httpx"):
-        logging.getLogger(noisy).setLevel(logging.WARNING)
+    # Quiet noisy third-party loggers (defaults)
+    # Note: Users can still override any of these via LOG_MODULE_LEVELS or the admin API.
+    for noisy in (
+        "urllib3",
+        "werkzeug",
+        "sqlalchemy.engine",
+        "botocore",
+        "matplotlib",
+        "httpx",
+        # Discord library can be very verbose; suppress debug by default
+        "discord",
+        "discord.http",
+        "discord.gateway",
+        "discord.client",
+        "discord.webhook",
+        "discord.webhook.async_",
+        # Occasional low-signal asyncio debug
+        "asyncio",
+    ):
+        try:
+            logging.getLogger(noisy).setLevel(logging.WARNING)
+        except Exception:
+            pass
 
     # Per-module overrides
     if module_levels:

@@ -292,11 +292,42 @@ except Exception as e:
 # Load application configuration (development/production/testing via APP_ENV)
 APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
 try:
-    app_config = load_config(project_root)
+    # load_config() auto-detects APP_ENV; pass none to avoid misinterpreting paths as env
+    app_config = load_config()
     server_logger.info(f"Loaded configuration for env='{APP_ENV}'")
 except Exception as _cfg_err:
     app_config = {"error": str(_cfg_err)}
     server_logger.error(f"Failed to load configuration: {_cfg_err}")
+
+# Harmonize environment variables with loaded config for DB paths so all services agree
+try:
+    def _cfg_get(d: dict, path: str, default=None):
+        cur = d or {}
+        for p in path.split('.'):
+            if not isinstance(cur, dict) or p not in cur:
+                return default
+            cur = cur[p]
+        return cur
+
+    def _abs(p: str | None) -> str | None:
+        if not p:
+            return None
+        from pathlib import Path as _P
+        pp = _P(p)
+        return str(pp if pp.is_absolute() else (project_root / pp))
+
+    gen_db = _cfg_get(app_config, 'database.generic_db_path')
+    ohlc_db = _cfg_get(app_config, 'database.ohlc_db_path') or _cfg_get(app_config, 'ohlc.db_path')
+    api_db = _cfg_get(app_config, 'database.api_rate_db_path') or _cfg_get(app_config, 'api_rate.db_path')
+
+    if gen_db:
+        os.environ['GENERIC_DB_PATH'] = _abs(gen_db) or os.environ.get('GENERIC_DB_PATH', '')
+    if ohlc_db:
+        os.environ['OHLC_DB_PATH'] = _abs(ohlc_db) or os.environ.get('OHLC_DB_PATH', '')
+    if api_db:
+        os.environ['API_RATE_DB_PATH'] = _abs(api_db) or os.environ.get('API_RATE_DB_PATH', '')
+except Exception as _e:
+    server_logger.warning(f"DB env harmonization skipped: {_e}")
 
 if not TEST_MODE:
     # Import orchestrator components
@@ -1337,6 +1368,42 @@ def api_discord_send_file():
             return jsonify({"success": False, "error": str(e)}), 500
     except Exception as e:
         server_logger.error(f"Error in discord send-file API: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route('/api/services/discord/send-message', methods=['POST'])
+def api_discord_send_message():
+    """Request the Discord bot to send a plain text message to a channel.
+
+    Body: { "message": "hello world", "channel_id": 1234567890? }
+    Enforces Discord's message length limit (default 2000 chars; override via DISCORD_MAX_MESSAGE_CHARS).
+    """
+    try:
+        if 'discord_service' not in globals() or discord_service is None:
+            return jsonify({"success": False, "error": "Discord service not available"}), 503
+
+        payload = request.get_json(force=True) or {}
+        message = str(payload.get('message', '')).strip()
+        channel_id = payload.get('channel_id')
+
+        if not message:
+            return jsonify({"success": False, "error": "message is required"}), 400
+
+        try:
+            max_len = int(os.getenv('DISCORD_MAX_MESSAGE_CHARS', '2000'))
+        except Exception:
+            max_len = 2000
+
+        if len(message) > max_len:
+            return jsonify({"success": False, "error": f"message too long (>{max_len} chars)"}), 400
+
+        try:
+            discord_service.notify_message(message, channel_id=channel_id)
+            return jsonify({"success": True, "queued": True})
+        except Exception as e:
+            server_logger.error(f"Failed to queue discord message send: {e}")
+            return jsonify({"success": False, "error": str(e)}), 500
+    except Exception as e:
+        server_logger.error(f"Error in discord send-message API: {e}")
         return jsonify({"success": False, "error": str(e)}), 500
 
 @app.route('/api/chat', methods=['POST'])

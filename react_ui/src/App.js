@@ -1,13 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Server, Bell } from 'lucide-react';
-import Sidebar from './components/Sidebar';
-import TabRouter from './components/TabRouter';
+import Sidebar from './components/common/Sidebar';
+import TabRouter from './components/common/TabRouter';
 import orchestratorApi from './services/orchestratorApi';
 import { extractFrontendPayload, routeFromOutputType, summarizePayloadMessage } from './utils/frontendPayload';
 import { buildBackendUrl, getBackendBase } from './utils/backendBase';
 import { refreshSubnetNameMap } from './utils/subnetAssets';
 import { appLogger, socketLogger, apiLogger } from './utils/logger';
-import ErrorBoundary from './components/ErrorBoundary';
+import ErrorBoundary from './components/common/ErrorBoundary';
 import { AppContext } from './context/AppContext';
 
 const App = () => {
@@ -629,7 +629,7 @@ const App = () => {
             <div className="flex items-center space-x-4">
               {/* Connection Status */}
               {(() => {
-                const Badge = require('./components/ConnectivityBadge').default;
+                const Badge = require('./components/common/ConnectivityBadge').default;
                 return <Badge state={connectionState} attempt={reconnectAttempt} />;
               })()}
 

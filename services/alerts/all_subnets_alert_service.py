@@ -133,9 +133,11 @@ class AllSubnetsAlertService:
         netuids = self._discover_all_netuids()
         if not netuids:
             return {"success": False, "error": "no_netuids"}
-        # Try quick returns summary
+        # Try quick returns summary with database-first mode for freshest data
         try:
             from tools.tools_returns_quick import quick_returns_summary
+            # Force database-first mode for alerts to get freshest data
+            os.environ["RETURNS_PREFER_CSV_FOR_TESTS"] = "false"
             payload = {"netuids": netuids, "timeframe": tf, "res_hint": res, "mode": "all", "top_n": self.top_n, "use_live_price_latest": True}
             qr = quick_returns_summary.invoke(payload) if hasattr(quick_returns_summary,'invoke') else quick_returns_summary(**payload)
             sections = (qr.get("summary",{}) or {}).get("sections", {}) if isinstance(qr, dict) else {}

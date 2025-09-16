@@ -518,6 +518,97 @@ def generate_performance_recommendations(current_metrics: Dict) -> List[str]:
     return recommendations
 
 
+@_lc_tool
+@strategy_enhanced_logger_wrapper("generate_enhanced_strategy")
+def generate_enhanced_strategy(
+    analysis_data: Dict[str, Any],
+    strategy_type: str = "balanced",
+    risk_tolerance: str = "medium",
+    target_return: float = 0.15
+) -> Dict[str, Any]:
+    """
+    Generate an enhanced investment strategy based on analysis data.
+    
+    Args:
+        analysis_data: Analysis results from analysis agent
+        strategy_type: Type of strategy (conservative, balanced, aggressive)
+        risk_tolerance: Risk tolerance level (low, medium, high)
+        target_return: Target annual return (default 15%)
+    
+    Returns:
+        Dict containing strategy recommendations and allocations
+    """
+    try:
+        # Extract key metrics from analysis data
+        correlations = analysis_data.get("correlations", {})
+        performance_metrics = analysis_data.get("performance_metrics", {})
+        risk_metrics = analysis_data.get("risk_metrics", {})
+        
+        # Generate strategy based on type
+        if strategy_type == "conservative":
+            max_allocation = 0.15
+            min_return_threshold = 0.05
+        elif strategy_type == "aggressive":
+            max_allocation = 0.40
+            min_return_threshold = 0.20
+        else:  # balanced
+            max_allocation = 0.25
+            min_return_threshold = 0.10
+        
+        # Create allocations based on performance and risk
+        allocations = {}
+        recommendations = []
+        
+        for subnet_id, metrics in performance_metrics.items():
+            return_rate = metrics.get("return", 0)
+            volatility = metrics.get("volatility", 0)
+            sharpe_ratio = metrics.get("sharpe_ratio", 0)
+            
+            # Calculate allocation based on risk-adjusted returns
+            if return_rate > min_return_threshold and sharpe_ratio > 0.5:
+                # Risk-adjusted allocation
+                base_allocation = min(max_allocation, return_rate / target_return * 0.2)
+                risk_adjustment = max(0.5, 1 - volatility / 100)
+                final_allocation = base_allocation * risk_adjustment
+                
+                allocations[subnet_id] = round(final_allocation, 3)
+                recommendations.append(f"Subnet {subnet_id}: {final_allocation:.1%} allocation (Return: {return_rate:.1%}, Sharpe: {sharpe_ratio:.2f})")
+        
+        # Normalize allocations to not exceed 100%
+        total_allocation = sum(allocations.values())
+        if total_allocation > 1.0:
+            for subnet_id in allocations:
+                allocations[subnet_id] = allocations[subnet_id] / total_allocation
+        
+        strategy = {
+            "strategy_id": f"enhanced_{strategy_type}_{int(time.time())}",
+            "strategy_type": strategy_type,
+            "risk_tolerance": risk_tolerance,
+            "target_return": target_return,
+            "allocations": allocations,
+            "recommendations": recommendations,
+            "total_allocation": sum(allocations.values()),
+            "expected_return": sum(allocations[sid] * performance_metrics.get(sid, {}).get("return", 0) for sid in allocations),
+            "created_at": time.time()
+        }
+        
+        # Save strategy
+        strategy_file = STRATEGY_DIR / f"{strategy['strategy_id']}.json"
+        with open(strategy_file, 'w') as f:
+            json.dump(strategy, f, indent=2)
+        
+        return {
+            "success": True,
+            "strategy": strategy,
+            "strategy_file": str(strategy_file),
+            "summary": f"Generated {strategy_type} strategy with {len(allocations)} subnet allocations"
+        }
+        
+    except Exception as e:
+        logger.error(f"generate_enhanced_strategy failed: {e}")
+        return {"success": False, "error": str(e)}
+
+
 def find_best_overall_strategy(rankings: Dict) -> str:
     """Find best overall strategy across all metrics"""
     strategy_scores = {}

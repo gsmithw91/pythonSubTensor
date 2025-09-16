@@ -626,6 +626,96 @@ def _get_model_last_trained_time() -> str:
     return datetime.now().isoformat()
 
 
+@_lc_tool
+@enhanced_decision_logger_wrapper("validate_execution_feasibility")
+def validate_execution_feasibility(
+    execution_plan: Dict[str, Any],
+    portfolio_status: Optional[Dict[str, Any]] = None,
+    market_conditions: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+    """
+    Validate the feasibility of an execution plan considering portfolio constraints and market conditions.
+    
+    Args:
+        execution_plan: Execution plan to validate
+        portfolio_status: Current portfolio status
+        market_conditions: Current market conditions
+    
+    Returns:
+        Dict containing feasibility assessment and recommendations
+    """
+    try:
+        validation_results = {
+            "feasible": True,
+            "risk_score": 0,
+            "warnings": [],
+            "recommendations": [],
+            "constraints_checked": []
+        }
+        
+        # Check portfolio constraints
+        if portfolio_status:
+            available_balance = portfolio_status.get("available_balance", 0)
+            total_staked = portfolio_status.get("total_staked", 0)
+            
+            # Calculate required capital
+            required_capital = 0
+            for action in execution_plan.get("actions", []):
+                if action.get("type") == "stake_add":
+                    required_capital += action.get("amount", 0)
+            
+            # Balance validation
+            if required_capital > available_balance:
+                validation_results["feasible"] = False
+                validation_results["warnings"].append(f"Insufficient balance: need {required_capital} TAO, have {available_balance} TAO")
+                validation_results["recommendations"].append("Reduce stake amounts or free up capital")
+            
+            validation_results["constraints_checked"].append("balance_constraint")
+            
+            # Concentration risk check
+            concentration_risk = _calculate_concentration_risk(execution_plan, portfolio_status)
+            if concentration_risk > 0.4:  # 40% concentration threshold
+                validation_results["risk_score"] += 30
+                validation_results["warnings"].append(f"High concentration risk: {concentration_risk:.1%}")
+                validation_results["recommendations"].append("Diversify across more subnets")
+            
+            validation_results["constraints_checked"].append("concentration_risk")
+        
+        # Check market conditions
+        if market_conditions:
+            volatility = market_conditions.get("volatility", 0)
+            if volatility > 0.3:  # 30% volatility threshold
+                validation_results["risk_score"] += 20
+                validation_results["warnings"].append(f"High market volatility: {volatility:.1%}")
+                validation_results["recommendations"].append("Consider reducing position sizes in volatile conditions")
+            
+            validation_results["constraints_checked"].append("market_volatility")
+        
+        # Risk assessment
+        if validation_results["risk_score"] > 50:
+            validation_results["feasible"] = False
+            validation_results["recommendations"].append("Risk score too high - revise execution plan")
+        elif validation_results["risk_score"] > 30:
+            validation_results["warnings"].append("Moderate risk detected - proceed with caution")
+        
+        # Final assessment
+        if validation_results["feasible"]:
+            if not validation_results["warnings"]:
+                validation_results["recommendations"].append("Execution plan validated - proceed with implementation")
+            else:
+                validation_results["recommendations"].append("Execution plan feasible but monitor warnings")
+        
+        return {
+            "success": True,
+            "validation": validation_results,
+            "summary": f"Feasibility: {'✓' if validation_results['feasible'] else '✗'}, Risk Score: {validation_results['risk_score']}, Warnings: {len(validation_results['warnings'])}"
+        }
+        
+    except Exception as e:
+        logger.error(f"validate_execution_feasibility failed: {e}")
+        return {"success": False, "error": str(e)}
+
+
 def _calculate_concentration_risk(execution_plan: Dict, portfolio_status: Dict) -> float:
     """Calculate concentration risk"""
     return 0.3  # Simplified

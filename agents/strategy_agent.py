@@ -27,7 +27,7 @@ except ImportError:
 
 
 from tools.tools_strategy import (
-    load_analysis_summary, generate_investment_strategy, save_strategy,
+    load_analysis_summary, _generate_investment_strategy_tool, save_strategy,
     load_strategy, list_available_strategies, evaluate_strategy_performance,
     discover_analysis_files, get_latest_analysis_summary,
     update_strategy_params, save_strategy_as
@@ -106,7 +106,7 @@ def build_strategy_agent():
         discover_analysis_files,
         get_latest_analysis_summary,
         load_analysis_summary,
-        generate_investment_strategy,
+        _generate_investment_strategy_tool,
         save_strategy,
         update_strategy_params,
         save_strategy_as,

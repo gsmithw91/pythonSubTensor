@@ -16,6 +16,7 @@ import sqlite3
 from dataclasses import dataclass, asdict
 
 from config.logging_config import get_logger
+from logs.logger import setup_logger
 multi_tf_alerts_logger = get_logger("multi_timeframe_alert_manager", extra={"service":"alerts"})
 
 logger = setup_logger("multi_timeframe_alert_manager", "logs/multi_timeframe_alert_manager.log")

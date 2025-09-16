@@ -68,8 +68,8 @@ class OHLCMinuteService:
         self.hours_from_end = hours_from_end
         self.resolution = res
         self.max_subnet_id = max_subnet_id
-        # Prefer shared generic DB path if provided
-        self.db_path = get_services_config("database.generic_db_path", "GENERIC_DB_PATH", db_path)
+        # Prefer OHLC database path for storing fresh market data
+        self.db_path = get_services_config("database.ohlc_db_path", "OHLC_DB_PATH", db_path)
         self.table_name = table_name
         self.snapshot_dir = snapshot_dir
         self._is_running = False

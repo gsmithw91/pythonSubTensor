@@ -27,7 +27,8 @@ except Exception:
 from config.logging_config import get_logger
 sentiment_logger = get_logger("sentiment_tools", extra={"service":"sentiment"})
 
-logger = setup_logger("sentiment_tools", "logs/sentiment_tools.log")
+# Use the config-based logger instead of setup_logger
+logger = sentiment_logger
 
 
 def _safe_float(v: Any, default: float = 0.0) -> float:

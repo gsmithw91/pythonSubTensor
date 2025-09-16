@@ -181,6 +181,32 @@ def start_background_services_bootstrap() -> dict:
     except Exception as e:
         mod.server_logger.error(f"Failed to start OHLCMinuteService: {e}")
 
+    # OHLC Multi-Interval Scheduler (15m for staked, 1h for all)
+    try:
+        enable_multi = os.getenv("ENABLE_OHLC_MULTI_INTERVAL", "1") in ("1", "true", "True")
+        if enable_multi:
+            from services.monitoring.ohlc_multi_interval_service import OHLCMultiIntervalService
+            staked_interval = int(os.getenv("STAKED_INTERVAL_SECONDS", "900").split()[0])
+            all_interval = int(os.getenv("ALL_INTERVAL_SECONDS", "3600").split()[0])
+            staked_hours = int(os.getenv("STAKED_HOURS_FROM_END", "24").split()[0])
+            all_hours = int(os.getenv("ALL_HOURS_FROM_END", "48").split()[0])
+            db_path_multi = _abs_path(os.getenv("OHLC_DB_PATH", "data/market_data.db"), "data/market_data.db")
+
+            mod.ohlc_multi_interval_service = OHLCMultiIntervalService(
+                staked_interval_seconds=staked_interval,
+                all_interval_seconds=all_interval,
+                staked_hours_from_end=staked_hours,
+                all_hours_from_end=all_hours,
+                db_path=db_path_multi,
+            )
+            if mod.ohlc_multi_interval_service.start():
+                mod.server_logger.info("OHLCMultiIntervalService started successfully")
+            else:
+                mod.server_logger.warning("OHLCMultiIntervalService was already running")
+            set_service("ohlc_multi_interval_service", mod.ohlc_multi_interval_service)
+    except Exception as e:
+        mod.server_logger.error(f"Failed to start OHLCMultiIntervalService: {e}")
+
     # Minute Spike Collector
     try:
         from services.monitoring.minute_spike_service import MinuteSpikeCollectorService

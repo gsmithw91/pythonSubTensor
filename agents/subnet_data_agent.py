@@ -49,6 +49,9 @@ from tools.tools_subnet import (
     save_subnet_ohlc_last_hours_csv,
     save_multi_subnet_pool_history_csv,
     save_multi_subnet_ohlc_last_hours_csv,
+    # Enhanced Multi-Subnet OHLC Backfill
+    fetch_multi_subnet_ohlc_backfill_tool,
+    fetch_subnet_ohlc_time_range_tool,
     # snapshots & quotes
     save_subnets_live_snapshot,
     calculate_stake_quote,
@@ -105,6 +108,9 @@ def _print_tools_list():
     print("  • fetch_subnet_ohlc, fetch_subnet_ohlc_last_hours")
     print("  • save_subnet_ohlc_csv, save_subnet_ohlc_last_hours_csv")
     print("  • save_multi_subnet_pool_history_csv, save_multi_subnet_ohlc_last_hours_csv")
+    print("- Enhanced Multi-Subnet OHLC Backfill:")
+    print("  • fetch_multi_subnet_ohlc_backfill_tool - Multi-subnet backfill with custom time ranges")
+    print("  • fetch_subnet_ohlc_time_range_tool - Precise time range OHLC data")
     print("- Snapshots & Quotes:")
     print("  • save_subnets_live_snapshot, calculate_stake_quote, calculate_unstake_quote")
     print("- API Rate & Metrics:")
@@ -169,6 +175,9 @@ def build_subnet_data_agent():
         upsert_subnet_ohlc_natural_time_to_db,
         upsert_multi_subnet_ohlc_natural_time_to_db_async,
         handle_ohlc_request,
+        # Enhanced Multi-Subnet OHLC Backfill Tools
+        fetch_multi_subnet_ohlc_backfill_tool,
+        fetch_subnet_ohlc_time_range_tool,
         # Expose parser so the LLM can compose windows explicitly when needed
         parse_time_window,
     ]
