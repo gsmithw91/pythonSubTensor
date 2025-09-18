@@ -161,6 +161,11 @@ def create_app() -> Flask:
         app.register_blueprint(bp_service_config)
     except Exception as e:
         get_logger("server").error(f"Failed to register service config blueprint: {e}")
+    try:
+        from server.routes.services_advanced import bp_services_advanced
+        app.register_blueprint(bp_services_advanced)
+    except Exception as e:
+        get_logger("server").error(f"Failed to register services advanced blueprint: {e}")
 
     return app
 
@@ -170,10 +175,15 @@ def create_socketio(app: Flask) -> SocketIO:
     cors_env = os.getenv("SOCKETIO_CORS_ORIGINS")
     origins: List[str] = [o.strip() for o in (cors_env.split(',') if cors_env else []) if o.strip()]
     if not origins:
-        origins = ["http://localhost:3000", "http://localhost:5001"]
+        origins = [
+            "http://localhost:3000",
+            "http://localhost:5001", 
+            "http://127.0.0.1:3000",
+            "http://127.0.0.1:5001"
+        ]
     transports_env = os.getenv("SOCKETIO_TRANSPORTS")
     transports: List[str] = [t.strip() for t in (transports_env.split(',') if transports_env else ['websocket','polling']) if t.strip()]
-    ping_timeout_ms = int((os.getenv("SOCKETIO_PING_TIMEOUT_MS") or "20000").split()[0])
+    ping_timeout_ms = int((os.getenv("SOCKETIO_PING_TIMEOUT_MS") or "60000").split()[0])
     ping_interval_ms = int((os.getenv("SOCKETIO_PING_INTERVAL_MS") or "25000").split()[0])
     engineio_opts = {
         "cors_allowed_origins": origins,
@@ -181,6 +191,8 @@ def create_socketio(app: Flask) -> SocketIO:
         "ping_timeout": max(5, ping_timeout_ms // 1000),
         "ping_interval": max(5, ping_interval_ms // 1000),
         "allow_upgrades": True,
+        "logger": True,
+        "engineio_logger": True,
     }
     sio = SocketIO(app, async_mode='threading', **engineio_opts)
     try:

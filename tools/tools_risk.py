@@ -106,7 +106,13 @@ def assess_portfolio_risk(
     res_hint: str = "5m",
 ) -> Dict[str, Any]:
     """Wrapper around risk_portfolio_metrics providing a higher-level name."""
-    return risk_portfolio_metrics(allocation_map=allocation_map, netuids=netuids, timeframe=timeframe, res_hint=res_hint)
+    # Use _invoke_tool to handle both LangChain and direct calls properly
+    return _invoke_tool(risk_portfolio_metrics, {
+        "allocation_map": allocation_map,
+        "netuids": netuids,
+        "timeframe": timeframe,
+        "res_hint": res_hint
+    })
 
 
 @_lc_tool
@@ -136,7 +142,12 @@ def generate_risk_report(
     report["per_subnet"] = stats
     report["correlation"] = corr
     if allocation_map:
-        port = risk_portfolio_metrics(allocation_map=allocation_map, netuids=netuids, timeframe=timeframe, res_hint=res_hint)
+        port = _invoke_tool(risk_portfolio_metrics, {
+            "allocation_map": allocation_map,
+            "netuids": netuids,
+            "timeframe": timeframe,
+            "res_hint": res_hint
+        })
         report["portfolio"] = port
     ok = (stats.get("success") and corr.get("success") and (report.get("portfolio", {"success": True}).get("success")))
     return {"success": bool(ok), "report": report}

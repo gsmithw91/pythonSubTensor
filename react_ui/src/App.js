@@ -75,10 +75,16 @@ const App = () => {
         try {
           const io = await import('socket.io-client');
           socketRef.current = io.default(getBackendBase(), {
-            transports: ['websocket', 'polling'],
+            transports: ['polling', 'websocket'], // Try polling first for better compatibility
             reconnection: true,
             reconnectionAttempts: 5,
             reconnectionDelay: 1000,
+            reconnectionDelayMax: 5000,
+            timeout: 60000, // Increased timeout to match backend
+            randomizationFactor: 0.5,
+            upgrade: true,
+            rememberUpgrade: false,
+            withCredentials: false,
           });
           setupSocketListeners();
           socketLogger.info('Fallback socket connection established');

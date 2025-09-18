@@ -2036,6 +2036,246 @@ def drop_table_or_view(
         }
 
 
+@_lc_tool
+def save_rebalance_plan(
+    plan_id: str,
+    wallet_name: str,
+    configuration: dict,
+    opportunities: dict,
+    plan: dict,
+    validation: dict,
+    db_path: str = "data/trading.db"
+) -> Dict[str, Any]:
+    """Save a rebalancing plan to the database for future reference and execution.
+    
+    Args:
+        plan_id: Unique identifier for the plan
+        wallet_name: Wallet name associated with the plan
+        configuration: Plan configuration parameters
+        opportunities: Rebalancing opportunities analysis
+        plan: Generated rebalancing plan
+        validation: Plan validation results
+        db_path: Path to the database file
+        
+    Returns:
+        Dict with success status and plan details
+    """
+    try:
+        import json
+        import sqlite3
+        from datetime import datetime
+        
+        # Ensure database directory exists
+        os.makedirs(os.path.dirname(db_path), exist_ok=True)
+        
+        with sqlite3.connect(db_path) as conn:
+            cursor = conn.cursor()
+            
+            # Create rebalance_plans table if it doesn't exist
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS rebalance_plans (
+                    plan_id TEXT PRIMARY KEY,
+                    wallet_name TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    configuration TEXT NOT NULL,
+                    opportunities TEXT NOT NULL,
+                    plan TEXT NOT NULL,
+                    validation TEXT NOT NULL,
+                    status TEXT DEFAULT 'generated',
+                    executed_at TEXT NULL,
+                    execution_result TEXT NULL
+                )
+            """)
+            
+            # Insert the plan
+            cursor.execute("""
+                INSERT OR REPLACE INTO rebalance_plans 
+                (plan_id, wallet_name, created_at, configuration, opportunities, plan, validation)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (
+                plan_id,
+                wallet_name,
+                datetime.now().isoformat(),
+                json.dumps(configuration),
+                json.dumps(opportunities),
+                json.dumps(plan),
+                json.dumps(validation)
+            ))
+            
+            conn.commit()
+        
+        logger.info(f"Saved rebalance plan {plan_id} to database")
+        
+        return {
+            "success": True,
+            "plan_id": plan_id,
+            "message": f"Plan saved successfully with ID: {plan_id}"
+        }
+        
+    except Exception as e:
+        logger.error(f"Error saving rebalance plan: {e}")
+        return {
+            "success": False,
+            "error": str(e),
+            "message": f"Failed to save plan: {str(e)}"
+        }
+
+
+@_lc_tool
+def load_rebalance_plan(
+    plan_id: str = None,
+    wallet_name: str = None,
+    limit: int = 10,
+    db_path: str = "data/trading.db"
+) -> Dict[str, Any]:
+    """Load rebalancing plans from the database.
+    
+    Args:
+        plan_id: Specific plan ID to load (optional)
+        wallet_name: Filter by wallet name (optional)
+        limit: Maximum number of plans to return
+        db_path: Path to the database file
+        
+    Returns:
+        Dict with success status and plan data
+    """
+    try:
+        import json
+        import sqlite3
+        
+        if not os.path.exists(db_path):
+            return {
+                "success": True,
+                "plans": [],
+                "message": "No plans database found"
+            }
+        
+        with sqlite3.connect(db_path) as conn:
+            cursor = conn.cursor()
+            
+            # Build query based on parameters
+            if plan_id:
+                cursor.execute("""
+                    SELECT * FROM rebalance_plans WHERE plan_id = ?
+                """, (plan_id,))
+                rows = cursor.fetchall()
+            elif wallet_name:
+                cursor.execute("""
+                    SELECT * FROM rebalance_plans 
+                    WHERE wallet_name = ? 
+                    ORDER BY created_at DESC 
+                    LIMIT ?
+                """, (wallet_name, limit))
+                rows = cursor.fetchall()
+            else:
+                cursor.execute("""
+                    SELECT * FROM rebalance_plans 
+                    ORDER BY created_at DESC 
+                    LIMIT ?
+                """, (limit,))
+                rows = cursor.fetchall()
+            
+            # Get column names
+            columns = [description[0] for description in cursor.description]
+            
+            # Convert rows to dictionaries and parse JSON fields
+            plans = []
+            for row in rows:
+                plan_dict = dict(zip(columns, row))
+                
+                # Parse JSON fields
+                try:
+                    plan_dict['configuration'] = json.loads(plan_dict['configuration'])
+                    plan_dict['opportunities'] = json.loads(plan_dict['opportunities'])
+                    plan_dict['plan'] = json.loads(plan_dict['plan'])
+                    plan_dict['validation'] = json.loads(plan_dict['validation'])
+                    if plan_dict['execution_result']:
+                        plan_dict['execution_result'] = json.loads(plan_dict['execution_result'])
+                except json.JSONDecodeError as e:
+                    logger.warning(f"Error parsing JSON for plan {plan_dict.get('plan_id', 'unknown')}: {e}")
+                
+                plans.append(plan_dict)
+        
+        logger.info(f"Loaded {len(plans)} rebalance plans from database")
+        
+        return {
+            "success": True,
+            "plans": plans,
+            "count": len(plans),
+            "message": f"Loaded {len(plans)} plans"
+        }
+        
+    except Exception as e:
+        logger.error(f"Error loading rebalance plans: {e}")
+        return {
+            "success": False,
+            "error": str(e),
+            "message": f"Failed to load plans: {str(e)}"
+        }
+
+
+@_lc_tool
+def update_plan_execution_result(
+    plan_id: str,
+    execution_result: dict,
+    db_path: str = "data/trading.db"
+) -> Dict[str, Any]:
+    """Update a rebalance plan with execution results.
+    
+    Args:
+        plan_id: Plan ID to update
+        execution_result: Execution result data
+        db_path: Path to the database file
+        
+    Returns:
+        Dict with success status
+    """
+    try:
+        import json
+        import sqlite3
+        from datetime import datetime
+        
+        with sqlite3.connect(db_path) as conn:
+            cursor = conn.cursor()
+            
+            cursor.execute("""
+                UPDATE rebalance_plans 
+                SET status = 'executed', 
+                    executed_at = ?, 
+                    execution_result = ?
+                WHERE plan_id = ?
+            """, (
+                datetime.now().isoformat(),
+                json.dumps(execution_result),
+                plan_id
+            ))
+            
+            if cursor.rowcount == 0:
+                return {
+                    "success": False,
+                    "error": "Plan not found",
+                    "message": f"No plan found with ID: {plan_id}"
+                }
+            
+            conn.commit()
+        
+        logger.info(f"Updated execution result for plan {plan_id}")
+        
+        return {
+            "success": True,
+            "plan_id": plan_id,
+            "message": "Execution result updated successfully"
+        }
+        
+    except Exception as e:
+        logger.error(f"Error updating plan execution result: {e}")
+        return {
+            "success": False,
+            "error": str(e),
+            "message": f"Failed to update execution result: {str(e)}"
+        }
+
+
 # Export all tools for agent binding
 __all__ = [
     "create_database_table",
@@ -2052,5 +2292,8 @@ __all__ = [
     "execute_custom_query",
     "optimize_database",
     "create_view",
-    "drop_table_or_view"
+    "drop_table_or_view",
+    "save_rebalance_plan",
+    "load_rebalance_plan",
+    "update_plan_execution_result"
 ]

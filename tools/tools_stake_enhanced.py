@@ -857,15 +857,26 @@ def get_portfolio_status(
         if not wallet_name:
             wallet_name = get_default_wallet_name()
         
-        # Get current stakes (support both LangChain .invoke and direct call)
-        _inv = getattr(btcli_stake_list, 'invoke', None)
-        stakes_result = _inv({"wallet_name": wallet_name}) if callable(_inv) else btcli_stake_list(wallet_name=wallet_name)
+        # Get current stakes - use direct function call to avoid LangChain wrapper conflicts
+        try:
+            from . import tools_btcli
+            stakes_result = tools_btcli.btcli_stake_list.__wrapped__(wallet_name=wallet_name) if hasattr(tools_btcli.btcli_stake_list, '__wrapped__') else tools_btcli.btcli_stake_list(wallet_name=wallet_name)
+        except Exception as e:
+            logger.warning(f"Direct stake list call failed: {e}, trying invoke method")
+            _inv = getattr(btcli_stake_list, 'invoke', None)
+            stakes_result = _inv({"wallet_name": wallet_name}) if callable(_inv) else btcli_stake_list(wallet_name=wallet_name)
+        
         if not stakes_result.get("success", True):
             return {"success": False, "error": "Failed to get stake list"}
         
-        # Get wallet balance (support both LangChain .invoke and direct call)
-        _inv2 = getattr(btcli_wallet_balance, 'invoke', None)
-        balance_result = _inv2({"wallet_name": wallet_name}) if callable(_inv2) else btcli_wallet_balance(wallet_name=wallet_name)
+        # Get wallet balance - use direct function call to avoid LangChain wrapper conflicts
+        try:
+            from . import tools_btcli
+            balance_result = tools_btcli.btcli_wallet_balance.__wrapped__(wallet_name=wallet_name) if hasattr(tools_btcli.btcli_wallet_balance, '__wrapped__') else tools_btcli.btcli_wallet_balance(wallet_name=wallet_name)
+        except Exception as e:
+            logger.warning(f"Direct wallet balance call failed: {e}, trying invoke method")
+            _inv2 = getattr(btcli_wallet_balance, 'invoke', None)
+            balance_result = _inv2({"wallet_name": wallet_name}) if callable(_inv2) else btcli_wallet_balance(wallet_name=wallet_name)
         if not balance_result.get("success", True):
             return {"success": False, "error": "Failed to get wallet balance"}
         

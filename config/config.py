@@ -301,13 +301,28 @@ AGENT_COMPLEXITY = {
     'strategy_agent': 'complex',
     'decision_agent': 'complex',
     'orchestrator_agent': 'complex',  # Needs smart delegation and reasoning
-    
+    'backtest_agent': 'complex',
+    'mcp_ollama_agent': 'complex',
+    'rebalance_agent': 'complex',
+    'risk_agent': 'complex',
+    'strategy_agent': 'complex',
+    'trading_advisor_agent': 'complex',
     # Simple agents - execute straightforward operations (use llama3.1:latest)
+    'taostats_agent': 'simple',
+    'portfolio_insights_agent': 'simple',
+    'alert_agent': 'simple',
     'stake_agent': 'simple',
     'subnet_data_agent': 'complex',
     'data_agent': 'simple',
-    'data_loader_agent': 'simple',
-    'data_manager_agent': 'simple'
+    'data_manager_agent': 'simple',
+    'database_agent' : 'simple',
+    'knowledge_agent' : 'simple',
+    'liquidity_agent' : 'simple',
+    'liquidity_agent_enhanced' : 'simple',
+    'monitor_agent' : 'simple',
+    'reward_agent' : 'simple',
+    'subnet_agent' : 'simple',
+    'validator_agent' : 'simple',
 }
 
 def get_agent_model(agent_name: str) -> str:

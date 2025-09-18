@@ -82,11 +82,17 @@ class OrchestratorAPI {
       if (!this.socket) {
         console.log('[OrchestratorAPI] Initializing socket connection to:', this.baseUrl);
         this.socket = io(this.baseUrl, {
-          transports: ['websocket', 'polling'],
+          transports: ['polling', 'websocket'], // Try polling first for better compatibility
           reconnection: true,
           reconnectionAttempts: 5,
           reconnectionDelay: 1000,
-          timeout: 20000,
+          reconnectionDelayMax: 5000,
+          timeout: 60000, // Increased timeout to match backend
+          randomizationFactor: 0.5,
+          upgrade: true,
+          rememberUpgrade: false,
+          withCredentials: false,
+          autoConnect: true,
         });
       } else if (!this.socket.connected) {
         try { this.socket.connect(); } catch (_) {}
@@ -213,6 +219,183 @@ class OrchestratorAPI {
 
   async getServicesStatus() {
     return this.request('/api/services/status');
+  }
+
+  // Enhanced Service Management APIs
+  async getServiceRegistry() {
+    return this.request('/api/services/registry');
+  }
+
+  async getServiceCategories() {
+    return this.request('/api/services/categories');
+  }
+
+  async getServiceHealthSummary() {
+    return this.request('/api/services/health-summary');
+  }
+
+  async bulkServiceAction(action, services, category = null) {
+    return this.request('/api/services/bulk-action', {
+      method: 'POST',
+      body: JSON.stringify({ action, services, category }),
+    });
+  }
+
+  async initializeServices(services = [], force = false) {
+    return this.request('/api/services/initialize', {
+      method: 'POST',
+      body: JSON.stringify({ services, force }),
+    });
+  }
+
+  // Advanced Service Management
+  async getServiceHealth(serviceName) {
+    return this.request(`/api/services/manage/health/${serviceName}`);
+  }
+
+  async getAllServicesHealth() {
+    return this.request('/api/services/manage/health');
+  }
+
+  async controlService(serviceName, action) {
+    return this.request(`/api/services/manage/control/${serviceName}/${action}`, {
+      method: 'POST',
+    });
+  }
+
+  async getServiceDiagnostics(serviceName) {
+    return this.request(`/api/services/manage/diagnostics/${serviceName}`);
+  }
+
+  async batchControlServices(services, action) {
+    return this.request('/api/services/manage/batch-control', {
+      method: 'POST',
+      body: JSON.stringify({ services, action }),
+    });
+  }
+
+  async autoHealServices(services = []) {
+    return this.request('/api/services/manage/auto-heal', {
+      method: 'POST',
+      body: JSON.stringify({ services }),
+    });
+  }
+
+  // Service Configuration Management
+  async getServiceConfig(serviceName, source = 'auto', format = 'json') {
+    return this.request(`/api/services/config/${serviceName}?source=${source}&format=${format}`);
+  }
+
+  async updateServiceConfig(serviceName, config, target = 'database', updatedBy = 'ui') {
+    return this.request(`/api/services/config/${serviceName}`, {
+      method: 'POST',
+      body: JSON.stringify({ config, target, updated_by: updatedBy }),
+    });
+  }
+
+  async validateServiceConfig(serviceName, config) {
+    return this.request(`/api/services/config/${serviceName}/validate`, {
+      method: 'POST',
+      body: JSON.stringify({ config }),
+    });
+  }
+
+  async getServiceConfigHistory(serviceName, limit = 10) {
+    return this.request(`/api/services/config/${serviceName}/history?limit=${limit}`);
+  }
+
+  async reloadServiceConfig(serviceName) {
+    return this.request(`/api/services/config/${serviceName}/reload`, {
+      method: 'POST',
+    });
+  }
+
+  async bulkUpdateConfigs(servicesConfig, target = 'database', updatedBy = 'ui') {
+    return this.request('/api/services/config/bulk-update', {
+      method: 'POST',
+      body: JSON.stringify({ services: servicesConfig, target, updated_by: updatedBy }),
+    });
+  }
+
+  // Advanced Service Features
+  async getServiceTemplates() {
+    return this.request('/api/services/advanced/templates');
+  }
+
+  async applyServiceTemplate(templateName) {
+    return this.request(`/api/services/advanced/templates/${templateName}/apply`, {
+      method: 'POST',
+    });
+  }
+
+  async getServiceDependencyGraph() {
+    return this.request('/api/services/advanced/dependencies/graph');
+  }
+
+  async getServiceDependencyImpact(serviceName) {
+    return this.request(`/api/services/advanced/dependencies/${serviceName}/impact`);
+  }
+
+  async getServicePerformanceAnalytics(serviceName = null, hours = 24) {
+    const params = new URLSearchParams();
+    if (serviceName) params.append('service', serviceName);
+    params.append('hours', hours.toString());
+    return this.request(`/api/services/advanced/performance?${params}`);
+  }
+
+  async recordServicePerformanceMetric(serviceName, metric, value) {
+    return this.request(`/api/services/advanced/performance/${serviceName}/record`, {
+      method: 'POST',
+      body: JSON.stringify({ metric, value }),
+    });
+  }
+
+  async getServicePresets() {
+    return this.request('/api/services/advanced/presets');
+  }
+
+  async saveServicePreset(name, description, config, createdBy = 'ui') {
+    return this.request('/api/services/advanced/presets', {
+      method: 'POST',
+      body: JSON.stringify({ name, description, config, created_by: createdBy }),
+    });
+  }
+
+  async getServiceSchedules() {
+    return this.request('/api/services/advanced/automation/schedule');
+  }
+
+  async createServiceSchedule(serviceName, action, scheduleType, scheduleConfig) {
+    return this.request('/api/services/advanced/automation/schedule', {
+      method: 'POST',
+      body: JSON.stringify({
+        service_name: serviceName,
+        action,
+        schedule_type: scheduleType,
+        schedule_config: scheduleConfig,
+      }),
+    });
+  }
+
+  // Service Log Streaming
+  createServiceLogStream(serviceName, onMessage, onError) {
+    const eventSource = new EventSource(`${this.baseUrl}/api/services/advanced/logs/${serviceName}/stream`);
+    
+    eventSource.onmessage = (event) => {
+      try {
+        const logEntry = JSON.parse(event.data);
+        onMessage(logEntry);
+      } catch (e) {
+        console.error('Failed to parse log entry:', e);
+      }
+    };
+    
+    eventSource.onerror = (error) => {
+      console.error('Log stream error:', error);
+      if (onError) onError(error);
+    };
+    
+    return eventSource;
   }
 
   // Admin logging controls
@@ -448,6 +631,36 @@ class OrchestratorAPI {
     });
   }
 
+  // Rebalancing API methods
+  async getRebalanceStatus() {
+    return this.request('/api/rebalance/status');
+  }
+
+  async generateRebalancePlan(config) {
+    return this.request('/api/rebalance/plan', {
+      method: 'POST',
+      body: JSON.stringify(config),
+    });
+  }
+
+  async executeRebalancePlan(config) {
+    return this.request('/api/rebalance/execute', {
+      method: 'POST',
+      body: JSON.stringify(config),
+    });
+  }
+
+  async getRebalanceRules() {
+    return this.request('/api/rebalance/rules');
+  }
+
+  async setRebalanceRules(rules) {
+    return this.request('/api/rebalance/rules', {
+      method: 'POST',
+      body: JSON.stringify(rules),
+    });
+  }
+
   // Alerts CSV export URL helper
   getAlertsExportUrl({ hours = 24, source, severity } = {}) {
     const params = new URLSearchParams();
@@ -503,6 +716,46 @@ class OrchestratorAPI {
     return this.request('/api/rebalance/targets', {
       method: 'POST',
       body: JSON.stringify({ wallet_name, snapshot_id, targets })
+    });
+  }
+
+  async generateRebalancePlan(config) {
+    return this.request('/api/rebalance/plan', {
+      method: 'POST',
+      body: JSON.stringify(config)
+    });
+  }
+
+  async executeRebalancePlan({ wallet_name, dry_run = true, plan, performance_analysis, rebalancing_threshold, max_rebalance_amount }) {
+    return this.request('/api/rebalance/execute', {
+      method: 'POST',
+      body: JSON.stringify({
+        wallet_name,
+        dry_run,
+        plan,
+        performance_analysis,
+        rebalancing_threshold,
+        max_rebalance_amount
+      })
+    });
+  }
+
+  async getSavedRebalancePlans({ wallet_name, plan_id, limit = 10 } = {}) {
+    const params = new URLSearchParams();
+    if (wallet_name) params.set('wallet_name', wallet_name);
+    if (plan_id) params.set('plan_id', plan_id);
+    if (limit) params.set('limit', limit.toString());
+    return this.request(`/api/rebalance/plans?${params.toString()}`);
+  }
+
+  async rebalanceChat({ message, wallet_name, conversation_id = 'default' }) {
+    return this.request('/api/rebalance/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        message,
+        wallet_name,
+        conversation_id
+      })
     });
   }
 

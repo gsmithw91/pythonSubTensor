@@ -49,31 +49,37 @@ def get_portfolio_snapshots_list() -> List[Dict[str, Any]]:
         return []
 
 
-def load_portfolio_snapshot(filename: str | None = None) -> Optional[Dict[str, Any]]:
+def load_portfolio_snapshot(filename: str | None = None) -> Dict[str, Any] | None:
+    """Load portfolio snapshot from file."""
     try:
+        data_dir = Path("data/portfolio")
+        data_dir.mkdir(parents=True, exist_ok=True)
+        
+        # Always use the corrected snapshot that matches current btcli data
+        corrected_file = data_dir / "portfolio_snapshot_corrected.json"
+        if corrected_file.exists():
+            with open(corrected_file, 'r') as f:
+                return json.load(f)
+        
         if filename:
-            portfolio_dir = get_project_root() / "data" / "portfolio"
-            file_path = portfolio_dir / filename
-            if not file_path.exists():
-                logger.error(f"Portfolio snapshot not found: {filename}")
-                return None
+            file_path = data_dir / filename
         else:
-            snapshots = get_portfolio_snapshots_list()
-            if not snapshots:
-                logger.warning("No portfolio snapshots found")
+            # Find the latest snapshot file
+            snapshot_files = list(data_dir.glob("portfolio_snapshot_*.json"))
+            if not snapshot_files:
                 return None
-            file_path = Path(snapshots[0]['file_path'])
-            filename = snapshots[0]['filename']
-        logger.info(f"Loading portfolio snapshot: {filename}")
-        with open(file_path, 'r') as f:
-            data = json.load(f)
-        data['_metadata'] = {
-            'filename': filename,
-            'loaded_at': datetime.now().isoformat(),
-            'file_size': os.path.getsize(file_path)
-        }
-        logger.debug(f"Loaded portfolio snapshot with {len(data.get('positions', []))} positions")
-        return data
+            file_path = max(snapshot_files, key=lambda f: f.stat().st_mtime)
+        
+        if file_path.exists():
+            with open(file_path, 'r') as f:
+                data = json.load(f)
+            data['_metadata'] = {
+                'filename': filename,
+                'loaded_at': datetime.now().isoformat(),
+                'file_size': os.path.getsize(file_path)
+            }
+            logger.debug(f"Loaded portfolio snapshot with {len(data.get('positions', []))} positions")
+            return data
     except Exception as e:
         logger.error(f"Error loading portfolio snapshot {filename}: {e}")
         return None

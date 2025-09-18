@@ -47,3 +47,34 @@ def register_socketio_handlers(socketio):
         except Exception as e:
             mod.server_logger.error(f"stop_stream_workflow_progress error: {e}")
 
+    @socketio.on('ping')
+    def handle_ping(data):  # type: ignore[func-returns-value]
+        try:
+            mod.server_logger.debug(f"Ping received from client: {request.sid}")
+            emit('pong', {"timestamp": datetime.now().isoformat(), "server_time": datetime.now().isoformat()})
+        except Exception as e:
+            mod.server_logger.error(f"ping handler error: {e}")
+
+    @socketio.on('subscribe')
+    def handle_subscribe(data):  # type: ignore[func-returns-value]
+        try:
+            channel = (data or {}).get('channel')
+            options = (data or {}).get('options', {})
+            if channel:
+                join_room(channel)
+                mod.server_logger.info(f"Client {request.sid} subscribed to channel: {channel}")
+                emit('subscription_confirmed', {"channel": channel, "options": options})
+        except Exception as e:
+            mod.server_logger.error(f"subscribe handler error: {e}")
+
+    @socketio.on('unsubscribe')
+    def handle_unsubscribe(data):  # type: ignore[func-returns-value]
+        try:
+            channel = (data or {}).get('channel')
+            if channel:
+                leave_room(channel)
+                mod.server_logger.info(f"Client {request.sid} unsubscribed from channel: {channel}")
+                emit('unsubscription_confirmed', {"channel": channel})
+        except Exception as e:
+            mod.server_logger.error(f"unsubscribe handler error: {e}")
+
