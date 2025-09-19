@@ -50,8 +50,13 @@ class GenericDBService:
         return db_query.invoke(payload) if hasattr(db_query,'invoke') else db_query(**payload)
 
     def create_table(self, table: str, schema: Dict[str, str], primary_key: Optional[List[str]] = None, if_not_exists: bool = True) -> Dict[str, Any]:
-        payload = {"db_path": self.db_path, "table_name": table, "schema": schema, "primary_key": primary_key, "if_not_exists": if_not_exists}
-        return db_create_table.invoke(payload) if hasattr(db_create_table,'invoke') else db_create_table(**payload)
+        # Prefer the plain-Python wrapper to avoid tooling 'invoke' differences
+        try:
+            from tools.tools_db_generic import db_create_table_py
+            return db_create_table_py(self.db_path, table, schema, primary_key, if_not_exists)
+        except Exception:
+            payload = {"db_path": self.db_path, "table_name": table, "schema": schema, "primary_key": primary_key, "if_not_exists": if_not_exists}
+            return db_create_table.invoke(payload) if hasattr(db_create_table,'invoke') else db_create_table(**payload)
 
     def insert_rows(self, table: str, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         payload = {"db_path": self.db_path, "table_name": table, "rows": rows}

@@ -1419,6 +1419,7 @@ def chat_with_orchestrator():
         data = request.get_json()
         user_message = data.get('message', '')
         session_id = data.get('session_id', str(uuid.uuid4()))
+        incoming_context = data.get('context') or {}
         
         if not user_message:
             return jsonify({"error": "Message is required"}), 400
@@ -1439,10 +1440,29 @@ def chat_with_orchestrator():
             except Exception:
                 session_memory = {}
             
-            # Create orchestrator state
+            # Create orchestrator state, merging any caller-provided context (e.g., Discord metadata)
+            wc: Dict[str, Any] = {"session_id": session_id, "session_memory": session_memory}
+            try:
+                if isinstance(incoming_context, dict):
+                    # Normalize Discord context to workflow_context.discord to avoid key collisions
+                    if 'discord' in incoming_context and isinstance(incoming_context['discord'], dict):
+                        wc['discord'] = incoming_context['discord']
+                        # Bubble up user_id to top-level workflow_context for convenience
+                        try:
+                            uid = (incoming_context['discord'].get('capabilities') or {}).get('user_id') or incoming_context['discord'].get('user_id')
+                            if uid:
+                                wc['user_id'] = uid
+                        except Exception:
+                            pass
+                    else:
+                        # Merge other context keys directly under workflow_context
+                        wc.update(incoming_context)
+            except Exception:
+                pass
+
             initial_state = OrchestratorState(
                 messages=[{"role": "user", "content": user_message}],
-                workflow_context={"session_id": session_id, "session_memory": session_memory},
+                workflow_context=wc,
                 agent_results={},
                 execution_history=[]
             )

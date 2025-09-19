@@ -167,6 +167,20 @@ def create_app() -> Flask:
     except Exception as e:
         get_logger("server").error(f"Failed to register services advanced blueprint: {e}")
 
+    # Paper trading API
+    try:
+        from server.routes.paper import bp_paper
+        app.register_blueprint(bp_paper)
+    except Exception as e:
+        get_logger("server").error(f"Failed to register paper trading blueprint: {e}")
+
+    # Auto-trader manager endpoints
+    try:
+        from server.routes.auto_trader import bp_auto_trader
+        app.register_blueprint(bp_auto_trader)
+    except Exception as e:
+        get_logger("server").error(f"Failed to register auto-trader blueprint: {e}")
+
     return app
 
 

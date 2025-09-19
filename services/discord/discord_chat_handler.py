@@ -138,7 +138,7 @@ class ChatHandler:
             payload = {
                 "message": content,
                 "session_id": session_id,
-                "context": discord_context,
+                "context": {"discord": discord_context},
             }
             response = requests.post(
                 url,
@@ -248,6 +248,11 @@ class ChatHandler:
                         "is_admin": is_admin,
                         "can_execute_stake": can_write,
                         "dm": (message.guild is None),
+                        # helpful identity context for downstream agents
+                        "user_id": int(getattr(message.author, 'id', 0)) if getattr(message, 'author', None) else None,
+                        "username": getattr(message.author, 'name', None),
+                        "guild_id": int(getattr(message.guild, 'id', 0)) if message.guild is not None else None,
+                        "channel_id": int(getattr(self.thread_manager.get_effective_channel_id(target_channel), 'real', 0)) if hasattr(self.thread_manager, 'get_effective_channel_id') else (int(getattr(target_channel, 'id', 0)) if hasattr(target_channel, 'id') else None),
                     }
 
                     # Send request to orchestrator with capabilities

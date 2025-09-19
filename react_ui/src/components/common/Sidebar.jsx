@@ -61,6 +61,7 @@ const Sidebar = ({
         { id: 'rebalance', label: 'Rebalance', icon: <PieChart className="w-5 h-5" />, color: 'orange' },
         { id: 'strategy', label: 'Strategy', icon: <BarChart3 className="w-5 h-5" />, color: 'green' },
         { id: 'leaderboard', label: 'Leaderboard', icon: <BarChart3 className="w-5 h-5" />, color: 'green' },
+        { id: 'paper', label: 'Paper Trading', icon: <TrendingUp className="w-5 h-5" />, color: 'teal' },
         { id: 'trading_advisor', label: 'Trading Advisor', icon: <Bot className="w-5 h-5" />, color: 'emerald' },
         { id: 'returns', label: 'Returns', icon: <TrendingUp className="w-5 h-5" />, color: 'teal' },
         { id: 'price', label: 'Price Data', icon: <BarChart3 className="w-5 h-5" />, color: 'cyan' },

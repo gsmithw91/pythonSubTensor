@@ -48,8 +48,30 @@ cleanup() {
     exit 0
 }
 
-# Set up signal handlers
-trap cleanup SIGINT SIGTERM EXIT
+# Mode flags / subcommands
+MODE="${1:-start}"
+DETACH=0
+if [[ "$MODE" == "--detach" || "$MODE" == "detach" ]]; then
+  DETACH=1
+  MODE="start"
+fi
+
+# Quick log viewer subcommand (tails structured app log)
+if [[ "$MODE" == "logs" ]]; then
+  LOG_FILE="$PROJECT_ROOT/logs/app.json"
+  echo -e "${YELLOW}Tailing ${LOG_FILE} (press Ctrl+C to exit)${NC}"
+  mkdir -p "$(dirname "$LOG_FILE")"
+  touch "$LOG_FILE"
+  tail -n 200 -f "$LOG_FILE"
+  exit 0
+fi
+
+# Set up signal handlers (avoid EXIT trap when detaching)
+if [[ "$DETACH" == "1" ]]; then
+  trap cleanup SIGINT SIGTERM
+else
+  trap cleanup SIGINT SIGTERM EXIT
+fi
 
 # Check prerequisites
 echo -e "${BLUE}🔍 Checking prerequisites...${NC}"
@@ -144,6 +166,14 @@ else
     echo -e "${YELLOW}💡 Copy .env.example to .env and configure Discord token${NC}"
 fi
 
+# Optional local overrides and secrets
+if [[ -f "$PROJECT_ROOT/.env.local" ]]; then
+    echo -e "${GREEN}✅ Loading .env.local overrides${NC}"
+    set -a
+    source "$PROJECT_ROOT/.env.local"
+    set +a
+fi
+
 # Check Discord configuration
 if [[ -n "$DISCORD_TOKEN" ]]; then
     echo -e "${GREEN}✅ Discord bot token configured${NC}"
@@ -175,7 +205,7 @@ BACKEND_PID=$!
 # Save PID for external management
 echo $BACKEND_PID > "$PROJECT_ROOT/.backend.pid"
 
-# Wait for backend to start
+# If detaching, return promptly after basic pid + health check
 echo -e "${YELLOW}Waiting for backend to initialize...${NC}"
 sleep 5
 
@@ -201,6 +231,14 @@ for i in {1..10}; do
 done
 
 echo -e "${GREEN}✅ Enhanced Flask backend started (PID: $BACKEND_PID)${NC}"
+
+# In detach mode, exit now and leave the backend running.
+if [[ "$DETACH" == "1" ]]; then
+  echo -e "${YELLOW}Detaching. Manage with:${NC}"
+  echo -e "  - Tail logs:   ./start_backend.sh logs"
+  echo -e "  - Stop:        kill \"$(cat "$PROJECT_ROOT/.backend.pid")\""
+  exit 0
+fi
 
 # Optional: apply logging preset if provided in the environment
 if [[ -n "$LOG_PRESET" ]]; then

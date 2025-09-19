@@ -67,33 +67,30 @@ class ServicesConfigLoader:
 
         return deep_merge(base, env_cfg)
     
-    def get(self, key_path: str, env_var: Optional[str] = None, default: Any = None, 
+    def get(self, key_path: str, env_var: Optional[str] = None, default: Any = None,
             value_type: type = str) -> Any:
         """
-        Get configuration value with fallback to environment variable.
-        
-        Args:
-            key_path: Dot-separated path in YAML (e.g., "discord.chat_timeout_seconds")
-            env_var: Environment variable name for fallback
-            default: Default value if neither YAML nor env var found
-            value_type: Type to convert the value to (str, int, float, bool, list)
-        
-        Returns:
-            Configuration value with proper type conversion
+        Get configuration value with environment variable override.
+
+        Precedence (high → low):
+        1) Environment variable (when provided via env_var)
+        2) YAML config (config/services/services_config.yaml merged with config/environments/<env>.yaml)
+        3) Default value
+
+        This matches the repository guideline: ".env wins if present".
         """
-        # First try YAML config
-        config = self.load_config()
-        yaml_value = self._get_nested_value(config, key_path)
-        
-        if yaml_value is not None:
-            return self._convert_type(yaml_value, value_type)
-        
-        # Fallback to environment variable
+        # Highest precedence: explicit environment variable
         if env_var and env_var in os.environ:
             env_value = os.environ[env_var]
             return self._convert_type(env_value, value_type)
-        
-        # Return default
+
+        # Next: YAML configuration
+        config = self.load_config()
+        yaml_value = self._get_nested_value(config, key_path)
+        if yaml_value is not None:
+            return self._convert_type(yaml_value, value_type)
+
+        # Fallback: default
         return default
     
     def get_bool(self, key_path: str, env_var: Optional[str] = None, default: bool = False) -> bool:

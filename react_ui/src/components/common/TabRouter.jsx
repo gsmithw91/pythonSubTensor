@@ -22,6 +22,7 @@ import MCPToolsPanel from '../other/MCPToolsPanel';
 import OrchestratorChat from '../agent/OrchestratorChat';
 import ChatInterface from './ChatInterface';
 import AutomationDashboard from './AutomationDashboard';
+import PaperTradingPage from '../paper/PaperTradingPage';
 
 const TabRouter = (props) => {
   // Pull from context when available (preferred), otherwise fall back to props for compatibility
@@ -94,6 +95,13 @@ const TabRouter = (props) => {
         return (
           <LoggedView name="TradingAdvisorPanel">
             <TradingAdvisorPanel />
+          </LoggedView>
+        );
+
+      case 'paper':
+        return (
+          <LoggedView name="PaperTradingPage">
+            <PaperTradingPage />
           </LoggedView>
         );
 

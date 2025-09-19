@@ -545,6 +545,7 @@ const App = () => {
       'returns': 'Returns Summary',
       'price': 'Price Snapshot',
       'leaderboard': 'Strategy Leaderboard',
+      'paper': 'Paper Trading',
       'trading_advisor': 'Trading Advisor',
       'rebalance': 'Rebalance',
       'alert_rules': 'Alert Rules',

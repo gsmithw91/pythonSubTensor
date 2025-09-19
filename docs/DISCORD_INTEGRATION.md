@@ -137,6 +137,40 @@ Please:
 # 3. Portfolio tracking updates
 ```
 
+## 📈 Automated Trader (DM‑only controls + Alerts)
+
+New DM commands for the automated trader manager. These are DM‑only for safety and signal clarity; alerts are posted to the configured alert channel.
+
+### DM Commands
+- `/auto_list` — list your automated trader instances
+- `/auto_create` — create a new instance (strategies, dry_run, interval, max TAO/cycle, execution_mode)
+- `/auto_select` — select an instance for subsequent commands
+- `/auto_status` — show selected instance status
+- `/auto_start` / `/auto_stop` / `/auto_run` — control/start a cycle/run now
+- `/auto_config` — adjust config (strategies, dry_run, execution_mode, budget)
+- `/auto_reason` — last strategy reasoning (when available)
+- `/auto_insight` — agent‑driven summary for last cycle
+- `/auto_propose text:"…"` — propose a config from natural language (review + confirm with `/auto_create`)
+
+### Alerts
+- On executed trades (live/paper), the system emits a succinct alert to the alert channel with:
+  - Subnet ID, side, TAO amount, price, mode
+  - Links to CSV/PNG export for the instance (PnL bars/equity)
+
+### Example: Create Arbitrage (Dry‑run → Live)
+```
+/auto_create service_id: arb01 strategies: arbitrage dry_run: true interval_seconds: 300 max_tao_per_cycle: 0.25 execution_mode: dry
+/auto_select service_id: arb01
+/auto_start
+/auto_run
+```
+Flip to live (guarded):
+```
+/auto_config execution_mode: live
+/auto_status
+```
+Set `live_enabled` and `budget_tao` via REST or React panel for additional safety.
+
 ## 🛡️ Security Features
 
 ### Session Management

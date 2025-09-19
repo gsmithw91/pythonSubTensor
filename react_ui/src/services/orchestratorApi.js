@@ -445,7 +445,8 @@ class OrchestratorAPI {
       enable_real_time_updates
     });
     
-    const result = await this.request('/api/orchestrator/workflow/create', {
+    // Backend route is POST /api/orchestrator/workflow
+    const result = await this.request('/api/orchestrator/workflow', {
       method: 'POST',
       body: JSON.stringify({
         workflow_name,
@@ -461,12 +462,10 @@ class OrchestratorAPI {
 
   // Execute a workflow step
   async executeWorkflowStep({ workflow_id, step_number = null }) {
-    return this.request('/api/orchestrator/workflow/execute-step', {
+    // Backend route is POST /api/orchestrator/workflow/<id>/step
+    return this.request(`/api/orchestrator/workflow/${encodeURIComponent(workflow_id)}/step`, {
       method: 'POST',
-      body: JSON.stringify({
-        workflow_id,
-        step_number
-      })
+      body: JSON.stringify({ step_number })
     });
   }
 
@@ -862,6 +861,74 @@ class OrchestratorAPI {
     return finalResult;
   }
 
+  // Convenience: Run the Stake-by-Timeframe automation workflow end-to-end
+  async runStakeByTimeframe({ amount, timeframe = '24h', res = '5m', top_n = 5, netuids = '', strategy_type = 'balanced', risk_tolerance = 'moderate' } = {}) {
+    try {
+      // Normalize inputs
+      const parseHoursFromTimeframe = (tf) => {
+        const t = String(tf || '').trim().toLowerCase();
+        const m = t.match(/^(\d+)\s*([hdm])?$/);
+        if (!m) return 24;
+        const num = parseInt(m[1], 10);
+        const unit = (m[2] || 'h');
+        if (unit === 'd') return num * 24;
+        if (unit === 'm') return Math.max(1, Math.ceil(num / 60));
+        return num;
+      };
+      const parseNetuids = (s) => {
+        if (!s) return undefined;
+        try {
+          return String(s)
+            .split(',')
+            .map(x => parseInt(String(x).trim(), 10))
+            .filter(n => !Number.isNaN(n));
+        } catch (_) {
+          return undefined;
+        }
+      };
+
+      const investment_amount = parseFloat(String(amount ?? '0')) || 0;
+      const hours_from_end = parseHoursFromTimeframe(timeframe);
+      const netuids_list = parseNetuids(netuids);
+      const params = {
+        // Backfill controls
+        hours_from_end,
+        res: String(res || '5m'),
+        netuids: netuids_list,
+        // Strategy generation
+        remaining_tao: investment_amount,
+        investment_amount,
+        strategy_type: String(strategy_type || 'balanced'),
+        risk_tolerance: String(risk_tolerance || 'moderate'),
+        timeframe: String(timeframe || '24h'),
+        top_n: parseInt(String(top_n || 5), 10) || 5,
+      };
+
+      const wf = await this.executeWorkflow({
+        workflow_name: 'stake_by_timeframe_returns',
+        parameters: params,
+        output_format: 'json',
+        enable_real_time_updates: true,
+      });
+
+      if (!wf?.success) {
+        return { success: false, error: wf?.error || 'workflow_failed' };
+      }
+
+      return {
+        success: true,
+        message: 'Stake-by-timeframe workflow completed',
+        workflow: {
+          id: wf.workflow_id,
+          state: wf.workflow_state,
+          data: wf.data,
+        },
+      };
+    } catch (e) {
+      return { success: false, error: e?.message || String(e) };
+    }
+  }
+
   // Stream workflow progress (WebSocket-based)
   streamWorkflowProgress({ workflow_id, include_logs = true, include_metrics = true }) {
     if (!this.socket) {
@@ -938,10 +1005,10 @@ class OrchestratorAPI {
     }
   }
 
-  async sendOrchestratorChatMessage({ session_id, message }) {
+  async sendOrchestratorChatMessage({ session_id, message, ...extras }) {
     return this.request('/api/orchestrator/chat/message', {
       method: 'POST',
-      body: JSON.stringify({ session_id, message })
+      body: JSON.stringify({ session_id, message, ...extras })
     });
   }
 
@@ -955,6 +1022,26 @@ class OrchestratorAPI {
       ? `/api/orchestrator/agent/${agent_name}/info`
       : '/api/orchestrator/agents';
     return this.request(endpoint);
+  }
+
+  // -----------------------------
+  // Agent-specific chat helpers
+  // -----------------------------
+  async startAgentChat({ agent_name, initial_state = {}, user_id = null } = {}) {
+    if (!agent_name) throw new Error('agent_name is required');
+    const body = { agent_name, initial_state };
+    if (user_id) body.user_id = user_id;
+    return this.request('/api/orchestrator/agent/chat/start', {
+      method: 'POST',
+      body: JSON.stringify(body)
+    });
+  }
+
+  async sendAgentChatMessage({ session_id, message }) {
+    return this.request('/api/orchestrator/agent/chat/message', {
+      method: 'POST',
+      body: JSON.stringify({ session_id, message })
+    });
   }
 
   // Format data for frontend consumption

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { 
-  FileTemplate, 
+  File as FileTemplate, 
   Play, 
   Settings, 
   CheckCircle, 

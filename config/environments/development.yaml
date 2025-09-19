@@ -59,10 +59,10 @@ discord:
     - 208658382272462849
   stake_write_admin_user_ids:
     - 711687371325964288
-  # Optional: default + log channels
-  default_channel_id: 0
-  log_channel_id: 0
-  alert_dm_user_id: 0
+  # Optional: default + log channels (leave empty so .env overrides cleanly)
+  default_channel_id: ""
+  log_channel_id: ""
+  alert_dm_user_id: ""
   # Chat behavior
   chat_read_timeout_buffer: 60
   # Conversation logging controls

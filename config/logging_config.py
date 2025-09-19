@@ -21,7 +21,25 @@ class ConsoleFormatter(logging.Formatter):
 
     def format(self, record: LogRecord) -> str:
         base = super().format(record)
-        extras = {k: v for k, v in {**_CONTEXT, **getattr(record, "extra", {}), **record.__dict__}.items() if k in ("request_id","agent","service")}
+        # Show a few additional structured fields when present (esp. for discord_conversation)
+        include = {
+            "request_id", "agent", "service",
+            "event", "reason", "user_id", "username", "guild_id", "channel_id", "channel_type", "thread_id",
+        }
+        # Merge context + record extras and filter by include set
+        merged = {**_CONTEXT}
+        try:
+            ex = getattr(record, "extra", {}) or {}
+            if isinstance(ex, dict):
+                merged.update(ex)
+        except Exception:
+            pass
+        # Some logging frameworks set extra fields directly on the record
+        try:
+            merged.update({k: v for k, v in record.__dict__.items() if k in include})
+        except Exception:
+            pass
+        extras = {k: v for k, v in merged.items() if k in include and v is not None}
         if extras:
             return f"{base} | " + " ".join(f"{k}={v}" for k, v in extras.items())
         return base

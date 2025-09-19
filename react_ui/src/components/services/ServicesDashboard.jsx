@@ -18,10 +18,12 @@ import {
   TrendingUp,
   Globe,
   Cpu,
-  FileTemplate,
+  File as FileTemplate,
   Network,
   BarChart3,
-  Wrench
+  Wrench,
+  Search,
+  Filter
 } from 'lucide-react';
 import orchestratorApi from '../../services/orchestratorApi';
 import useComponentLogger from '../../hooks/useComponentLogger';
@@ -29,6 +31,10 @@ import ServiceAdvancedPanel from './ServiceAdvancedPanel';
 import ServiceTemplatesPanel from './ServiceTemplatesPanel';
 import ServiceConfigModal from './ServiceConfigModal';
 import LoggingControls from '../common/LoggingControls';
+import ServicesStatusCard from './ServicesStatusCard';
+import ServiceCategoryNav, { CATEGORY_CONFIG } from './ServiceCategoryNav';
+import ServiceHealthCard from './ServiceHealthCard';
+import AutoTraderPanel from './AutoTraderPanel';
 
 // Fallback service registry - will be replaced by backend data
 const FALLBACK_SERVICE_REGISTRY = {
@@ -708,6 +714,15 @@ export default function ServicesDashboard() {
 
       {/* Heartbeat-based Liveness */}
       <ServicesStatusCard status={servicesStatus} onRefresh={fetchServiceData} />
+
+      {/* Automated Trader Panel */}
+      <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-4 mb-4">
+        <h3 className="text-lg font-medium text-gray-900 mb-2 flex items-center">
+          <TrendingUp className="h-5 w-5 mr-2 text-emerald-600" />
+          Automated Trading
+        </h3>
+        <AutoTraderPanel />
+      </div>
 
       {/* Category Navigation */}
       <ServiceCategoryNav

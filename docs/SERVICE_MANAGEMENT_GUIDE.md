@@ -186,6 +186,34 @@ Services are scored 0-100 based on:
 - `rebalance_execution_service` - Portfolio rebalancing
 - `retry_processor` - Retry logic processing
 
+### Automated Trading (Manager API)
+In addition to the traditional service registry, the automated trading manager exposes a dedicated API under `/api/auto-trader` to manage multiple trader instances (dry/paper/live), view receipts and PnL, and fetch insights.
+
+Key endpoints:
+- Instances
+  - GET `/api/auto-trader/instances`
+  - POST `/api/auto-trader/instances` {service_id, config}
+  - POST `/api/auto-trader/instances/propose-from-text` {text}
+  - GET `/api/auto-trader/instances/<id>/status`
+  - POST `/api/auto-trader/instances/<id>/(start|stop|run-now)`
+  - GET/POST `/api/auto-trader/instances/<id>/config`
+- Events & Receipts & Returns
+  - GET `/api/auto-trader/instances/<id>/events?limit=50`
+  - GET `/api/auto-trader/instances/<id>/receipts?limit=100`
+  - GET `/api/auto-trader/instances/<id>/returns`
+  - GET `/api/auto-trader/instances/<id>/returns-detailed?mode=realized|unrealized`
+  - GET `/api/auto-trader/instances/<id>/returns/export?format=csv|png[&type=bar|equity]`
+- Insights & Performance & Leaderboard
+  - GET `/api/auto-trader/instances/<id>/insight`
+  - GET `/api/auto-trader/instances/<id>/performance?timeframe=24h&interval=1h`
+  - GET `/api/auto-trader/leaderboard?timeframe=24h&interval=1h`
+  - GET `/api/auto-trader/strategies/presets`
+
+Notes:
+- The manager persists profiles, runtime, events, and receipts in SQLite (see docs/SINGLE_SOURCE_OF_TRUTH.md for table names).
+- Receipt alerts are emitted via `alerts_router_service` with CSV/PNG links; use Discord to monitor live activity.
+- WebSocket updates: the backend emits `auto_trader_event` and `auto_trader_receipts` on `auto_trader:<service_id>` channels; the React panel subscribes for live updates.
+
 ## Frontend Integration
 
 The ServicesDashboard.js component automatically uses these endpoints:

@@ -459,10 +459,40 @@ def start_background_services_bootstrap() -> dict:
     except Exception as e:
         mod.server_logger.error(f"Failed to start RebalanceExecutionService: {e}")
 
+    # Automated Trading Service (optional)
+    try:
+        if os.getenv("ENABLE_AUTOMATED_TRADER_SERVICE", "0") in ("1", "true", "True"):
+            from services.execution.automated_trading_service import AutomatedTradingService
+            # Instance picks up configuration from env (AUTO_TRADER_*), defaults sane
+            mod.auto_trader_service = AutomatedTradingService()
+            out = mod.auto_trader_service.start()
+            if out.get("success"):
+                mod.server_logger.info(
+                    "AutomatedTradingService started | interval=%ss strategies=%s dry_run=%s",
+                    getattr(mod.auto_trader_service, 'interval_seconds', None),
+                    ",".join(getattr(mod.auto_trader_service, 'strategies', []) or []),
+                    getattr(mod.auto_trader_service, 'dry_run', None),
+                )
+            else:
+                mod.server_logger.warning(f"AutomatedTradingService did not start: {out}")
+            set_service("automated_trading_service", mod.auto_trader_service)
+    except Exception as e:
+        mod.server_logger.error(f"Failed to start AutomatedTradingService: {e}")
+
     # Return snapshot
     keys = [
         "discord_service","ohlc_service","minute_spike_service","alerts_router_service","anomaly_service",
         "price_alert_service","all_subnet_alert_service","portfolio_risk_service","rebalance_alert_service","rebalance_exec_service",
         "subnet_docs_service","price_snapshot_service"
     ]
+    # Optional: auto-start auto-trader instances flagged with auto_start
+    try:
+        if os.getenv("ENABLE_AUTO_TRADER_AUTO_START", "0") in ("1","true","True"):
+            from services.execution.automated_trader_manager import get_auto_trader_manager
+            mgr = get_auto_trader_manager()
+            out = mgr.auto_start_instances()
+            mod.server_logger.info(f"AutoTraderManager auto-started: {out}")
+    except Exception as e:
+        mod.server_logger.error(f"AutoTraderManager auto-start failed: {e}")
+
     return {k: getattr(mod, k, None) for k in keys}

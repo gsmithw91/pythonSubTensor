@@ -29,6 +29,8 @@ from config.logging_config import get_logger
 discord_bot_logger = get_logger("discord_bot_service", extra={"service":"discord"})
 from .discord_bot_config import DiscordBotConfig
 from .discord_trading_commands import TradingCommands
+from .discord_auto_trader_commands import AutoTraderCommands
+from .discord_auto_trader_manager_commands import AutoTraderManagerCommands
 from .discord_thread_manager import ThreadSessionManager, ThreadManager
 from .discord_chat_handler import ChatHandler, MessageValidator
 from .discord_slash_handlers import (
@@ -100,6 +102,8 @@ class EnhancedDiscordBotService:
         
         # Initialize secure trading and portfolio commands
         self.trading_handler = TradingCommands(self.bot)
+        self.auto_trader_handler = AutoTraderCommands(self.bot)
+        self.auto_trader_manager_handler = AutoTraderManagerCommands(self.bot)
         self.portfolio_rebalance_handler = None  # Will be initialized after bot creation
 
     # Expose bot for consumers expecting 'bot' attribute
@@ -202,6 +206,13 @@ class EnhancedDiscordBotService:
         async def on_ready():
             logger.info(f"Enhanced Discord bot connected as {bot.user}")
             try:
+                # Ensure the AutoTrader manager commands cog is loaded asynchronously
+                try:
+                    from services.discord.discord_auto_trader_manager_commands import setup as _setup_mgr
+                    await _setup_mgr(bot)
+                except Exception:
+                    # Non-fatal if manager commands are unavailable
+                    pass
                 await bot.tree.sync()
                 logger.info(f"Synced {len(bot.tree.get_commands())} slash command(s)")
             except Exception as e:
@@ -478,6 +489,531 @@ class EnhancedDiscordBotService:
         )
         async def returns_slash(interaction: discord.Interaction, scope: str = "all", res_hint: str = "auto", top_n: int = 10, mode: str = "summary"):
             await self.returns_handler.returns_command(interaction, scope, res_hint, top_n, mode)
+
+        # ----------------------
+        # Paper trading commands (channel-gated)
+        # ----------------------
+        import os as _os
+        try:
+            PAPER_CH_ID = int((_os.getenv("DISCORD_PAPER_TRADING_CHANNEL_ID") or "").strip() or 0)
+        except Exception:
+            PAPER_CH_ID = 0
+        # Broadcast flag (admin-toggleable)
+        paper_flags = {
+            "broadcast": str((_os.getenv("DISCORD_PAPER_TRADE_BROADCAST") or "1")).strip().lower() in ("1","true","yes","on"),
+        }
+
+        def _paper_channel_ok(interaction: discord.Interaction) -> bool:
+            try:
+                if PAPER_CH_ID and interaction.channel is not None:
+                    return int(interaction.channel.id) == PAPER_CH_ID
+                return True  # if not configured, allow everywhere
+            except Exception:
+                return True
+
+        async def _post_json(path: str, payload: Dict[str, Any], timeout: int = 30) -> Dict[str, Any]:
+            base = (self.config.backend_base_url or "http://127.0.0.1:5001").rstrip('/')
+            def _do():
+                r = requests.post(f"{base}{path}", json=payload, timeout=timeout)
+                r.raise_for_status()
+                return r.json()
+            return await asyncio.to_thread(_do)
+
+        async def _get_json(path: str, timeout: int = 30) -> Dict[str, Any]:
+            base = (self.config.backend_base_url or "http://127.0.0.1:5001").rstrip('/')
+            def _do():
+                r = requests.get(f"{base}{path}", timeout=timeout)
+                r.raise_for_status()
+                return r.json()
+            return await asyncio.to_thread(_do)
+
+        async def _post_bytes(path: str, payload: Dict[str, Any], timeout: int = 60) -> bytes:
+            base = (self.config.backend_base_url or "http://127.0.0.1:5001").rstrip('/')
+            def _do():
+                r = requests.post(f"{base}{path}", json=payload, timeout=timeout)
+                r.raise_for_status()
+                return r.content
+            return await asyncio.to_thread(_do)
+
+        def _find_subnet_icon_path(netuid: int) -> Optional[str]:
+            import os as __os
+            names = [f"{netuid}.png", f"subnet_{netuid}.png"]
+            dirs = [
+                __os.getenv("SUBNET_ICONS_DIR") or "assets/subnets",
+                "assets/coins",
+                "assets",
+            ]
+            for d in dirs:
+                for n in names:
+                    p = __os.path.join(d, n)
+                    try:
+                        if __os.path.exists(p):
+                            return p
+                    except Exception:
+                        continue
+            return None
+
+        @bot.tree.command(name="paper_create_wallet", description="Create a paper wallet for this Discord user")
+        @app_commands.describe(name="Optional wallet name", initial_usd="Initial USD balance", initial_tao="Initial TAO balance")
+        async def paper_create_wallet_slash(interaction: discord.Interaction, name: str = "", initial_usd: float = 0.0, initial_tao: float = 0.0):
+            await interaction.response.defer()
+            if not _paper_channel_ok(interaction):
+                await interaction.followup.send("Please use this command in the designated paper-trading channel.", ephemeral=True)
+                return
+            try:
+                payload = {
+                    "user_id": str(interaction.user.id),
+                    "name": name.strip() or None,
+                    "initial_usd": float(initial_usd or 0.0),
+                    "initial_tao": float(initial_tao or 0.0),
+                }
+                res = await _post_json("/api/paper/wallets", payload)
+                if not res.get("success"):
+                    await interaction.followup.send(f"❌ Wallet creation failed: {res.get('error')}")
+                    return
+                wid = res.get("wallet_id")
+                embed, view = self._make_card(
+                    title="Paper Wallet Created",
+                    description=f"Wallet ID: {wid}\nOwner: <@{interaction.user.id}>",
+                    color=0x22c55e,
+                )
+                await self._safe_send_message(interaction, embed, view=view)
+            except Exception as e:
+                await interaction.followup.send(f"❌ Error: {e}")
+
+        @bot.tree.command(name="paper_portfolio", description="Show your paper wallet portfolio")
+        @app_commands.describe(wallet_id="Optional wallet id (defaults to your latest)")
+        async def paper_portfolio_slash(interaction: discord.Interaction, wallet_id: int = 0):
+            await interaction.response.defer()
+            if not _paper_channel_ok(interaction):
+                await interaction.followup.send("Please use this command in the designated paper-trading channel.", ephemeral=True)
+                return
+            try:
+                wid = int(wallet_id or 0)
+                if not wid:
+                    look = await _get_json(f"/api/paper/wallets/by-user/{interaction.user.id}")
+                if not look.get("success"):
+                    await interaction.followup.send("No wallet found. Use /paper_create_wallet first.")
+                    return
+                wid = int((look.get("wallet") or {}).get("id") or 0)
+                res = await _get_json(f"/api/paper/wallets/{wid}")
+                if not res.get("success"):
+                    await interaction.followup.send(f"❌ Error: {res.get('error')}")
+                    return
+                w = res.get("wallet") or {}
+                fields = [
+                    {"name": "USD", "value": f"{float(w.get('usd_balance',0.0)):.2f}", "inline": True},
+                    {"name": "TAO", "value": f"{float(w.get('tao_balance',0.0)):.6f}", "inline": True},
+                ]
+                embed, view = self._make_card(
+                    title="Paper Portfolio",
+                    description=f"Wallet ID: {wid} — Owner: <@{interaction.user.id}>",
+                    color=0x2563EB,
+                    fields=fields,
+                )
+                await self._safe_send_message(interaction, embed, view=view)
+            except Exception as e:
+                await interaction.followup.send(f"❌ Error: {e}")
+
+        @bot.tree.command(name="paper_trade", description="Execute a paper trade: TAO or SUBNET alpha")
+        @app_commands.describe(
+            asset_type="TAO or SUBNET",
+            side="buy or sell",
+            asset_id="Required for SUBNET (netuid)",
+            qty="Quantity: TAO qty for TAO, alpha qty for SUBNET",
+            usd_amount="Alternative to qty for TAO: spend USD amount",
+            tao_amount="Alternative to qty for SUBNET: spend TAO amount",
+            wallet_id="Your wallet id (defaults to latest)"
+        )
+        async def paper_trade_slash(
+            interaction: discord.Interaction,
+            asset_type: str,
+            side: str,
+            asset_id: int = 0,
+            qty: float = 0.0,
+            usd_amount: float = 0.0,
+            tao_amount: float = 0.0,
+            wallet_id: int = 0,
+        ):
+            await interaction.response.defer()
+            if not _paper_channel_ok(interaction):
+                await interaction.followup.send("Please use this command in the designated paper-trading channel.", ephemeral=True)
+                return
+            try:
+                wid = int(wallet_id or 0)
+                if not wid:
+                    look = await _get_json(f"/api/paper/wallets/by-user/{interaction.user.id}")
+                    if not look.get("success"):
+                        await interaction.followup.send("No wallet found. Use /paper_create_wallet first.")
+                        return
+                    wid = int((look.get("wallet") or {}).get("id") or 0)
+                payload: Dict[str, Any] = {
+                    "wallet_id": wid,
+                    "asset_type": asset_type,
+                    "side": side,
+                }
+                if asset_id:
+                    payload["asset_id"] = int(asset_id)
+                if qty:
+                    payload["qty"] = float(qty)
+                if usd_amount:
+                    payload["usd_amount"] = float(usd_amount)
+                if tao_amount:
+                    payload["tao_amount"] = float(tao_amount)
+                # Snapshot before trade for PnL delta
+                prev = await _get_json(f"/api/paper/wallets/{wid}")
+                prev_total_usd = float(prev.get("total_value_usd") or 0.0) if prev.get("success") else 0.0
+                res = await _post_json("/api/paper/trade", payload, timeout=45)
+                if not res.get("success"):
+                    await interaction.followup.send(f"❌ Trade failed: {res.get('error')}")
+                    return
+                # Compose small summary
+                trade = res.get("trade") or {}
+                port = (res.get("portfolio") or {})
+                after_total_usd = float(port.get("total_value_usd") or 0.0)
+                delta_usd = after_total_usd - prev_total_usd
+                desc = f"{trade.get('side')} {trade.get('asset_type')}" + (f" netuid {trade.get('asset_id')}" if trade.get('asset_type')=='SUBNET' else "")
+                fields = [
+                    {"name": "Qty", "value": str(trade.get("qty")), "inline": True},
+                    {"name": "Price (TAO)", "value": str(trade.get("price_tao")), "inline": True},
+                    {"name": "Price (USD)", "value": f"{float(trade.get('price_usd',0.0)):.4f}", "inline": True},
+                    {"name": "Notional (USD)", "value": f"{float(trade.get('notional_usd',0.0)):.2f}", "inline": True},
+                    {"name": "Portfolio Δ (USD)", "value": f"{delta_usd:+.2f}", "inline": True},
+                ]
+                embed, view = self._make_card(
+                    title="Paper Trade Executed",
+                    description=desc,
+                    color=0x22c55e,
+                    fields=fields,
+                )
+                files = None
+                # Try attaching subnet icon
+                try:
+                    if str(trade.get('asset_type')) == 'SUBNET' and trade.get('asset_id') is not None and discord is not None:
+                        icon_path = _find_subnet_icon_path(int(trade.get('asset_id')))
+                        if icon_path:
+                            fname = f"subnet_{int(trade.get('asset_id'))}.png"
+                            embed.set_thumbnail(url=f"attachment://{fname}")
+                            files = [discord.File(icon_path, filename=fname)]
+                except Exception:
+                    pass
+                await self._safe_send_message(interaction, embed, view=view, files=files)
+                # Optional public summary broadcast to channel
+                try:
+                    if paper_flags.get("broadcast"):
+                        ch = bot.get_channel(PAPER_CH_ID) if PAPER_CH_ID else None
+                        if ch is None:
+                            ch = interaction.channel
+                        if ch is not None:
+                            user_mention = f"<@{interaction.user.id}>"
+                            base = f"{trade.get('side')} {trade.get('asset_type')}"
+                            if trade.get('asset_type') == 'SUBNET' and trade.get('asset_id') is not None:
+                                base += f" netuid {trade.get('asset_id')}"
+                            summary = (
+                                f"Paper trade: {user_mention} {base} qty {trade.get('qty')} @ TAO {trade.get('price_tao')} (Δ ${delta_usd:+.2f})"
+                            )
+                            await ch.send(summary)
+                except Exception:
+                    pass
+            except Exception as e:
+                await interaction.followup.send(f"❌ Error: {e}")
+
+        @bot.tree.command(name="paper_chat", description="Chat with the paper trading agent (per-user wallet)")
+        @app_commands.describe(message="Your request (e.g., 'buy 5 alpha on subnet 83')")
+        async def paper_chat_slash(interaction: discord.Interaction, message: str):
+            await interaction.response.defer()
+            if not _paper_channel_ok(interaction):
+                await interaction.followup.send("Please use this command in the designated paper-trading channel.")
+                return
+            try:
+                # Ensure the user has a wallet
+                uid = str(interaction.user.id)
+                try:
+                    _ = await _get_json(f"/api/paper/wallets/by-user/{uid}")
+                except Exception:
+                    _ = await _post_json("/api/paper/wallets", {"user_id": uid, "name": f"Wallet-{uid}"})
+
+                # Invoke the paper trading agent directly (local import)
+                async def _run_agent() -> str:
+                    def _invoke_sync() -> str:
+                        from agents.paper_trading_agent import build_paper_trading_agent
+                        agent, cfg = build_paper_trading_agent()
+                        state = {"messages": [{"role": "user", "content": message}], "user_id": uid}
+                        result = agent.invoke(state, cfg)
+                        try:
+                            return result["messages"][-1].content
+                        except Exception:
+                            return "ok"
+                    return await asyncio.to_thread(_invoke_sync)
+
+                text = await _run_agent()
+                # Respond
+                embed, view = self._make_card(
+                    title="Paper Trading Agent",
+                    description=text[:1900],
+                    color=0x6b7280,
+                )
+                await self._safe_send_message(interaction, embed, view=view)
+            except Exception as e:
+                await interaction.followup.send(f"❌ Error: {e}")
+
+        @bot.tree.command(name="paper_fund", description="Add funds to your paper wallet (USD and/or TAO)")
+        @app_commands.describe(
+            usd_amount="USD to add (optional)",
+            tao_amount="TAO to add (optional)",
+            wallet_id="Your wallet id (defaults to latest)",
+            note="Optional note for the funding ledger"
+        )
+        async def paper_fund_slash(
+            interaction: discord.Interaction,
+            usd_amount: float = 0.0,
+            tao_amount: float = 0.0,
+            wallet_id: int = 0,
+            note: str = "",
+        ):
+            await interaction.response.defer()
+            if not _paper_channel_ok(interaction):
+                await interaction.followup.send("Please use this command in the designated paper-trading channel.")
+                return
+            try:
+                wid = int(wallet_id or 0)
+                if not wid:
+                    look = await _get_json(f"/api/paper/wallets/by-user/{interaction.user.id}")
+                    if not look.get("success"):
+                        await interaction.followup.send("No wallet found. Use /paper_create_wallet first.")
+                        return
+                    wid = int((look.get("wallet") or {}).get("id") or 0)
+                payload: Dict[str, Any] = {
+                    "wallet_id": wid,
+                    "usd_amount": float(usd_amount or 0.0),
+                    "tao_amount": float(tao_amount or 0.0),
+                    "note": note.strip() or None,
+                }
+                res = await _post_json("/api/paper/wallets/fund", payload)
+                if not res.get("success"):
+                    await interaction.followup.send(f"❌ Funding failed: {res.get('error')}")
+                    return
+                w = res.get("wallet") or {}
+                fields = [
+                    {"name": "USD", "value": f"{float(w.get('usd_balance',0.0)):.2f}", "inline": True},
+                    {"name": "TAO", "value": f"{float(w.get('tao_balance',0.0)):.6f}", "inline": True},
+                ]
+                desc = f"Wallet ID: {wid} — Added ${float(usd_amount or 0.0):.2f} and {float(tao_amount or 0.0):.6f} TAO"
+                embed, view = self._make_card(
+                    title="Paper Wallet Funded",
+                    description=desc,
+                    color=0x10b981,
+                    fields=fields,
+                )
+                await self._safe_send_message(interaction, embed, view=view)
+            except Exception as e:
+                await interaction.followup.send(f"❌ Error: {e}")
+
+        @bot.tree.command(name="paper_broadcast", description="Toggle public trade summaries (admin only)")
+        @app_commands.describe(enabled="on/off toggle")
+        async def paper_broadcast_slash(interaction: discord.Interaction, enabled: bool):
+            await interaction.response.defer(ephemeral=True)
+            try:
+                if not self.config.is_admin_user(int(interaction.user.id)):
+                    await interaction.followup.send("Not authorized. Admin only.", ephemeral=True)
+                    return
+                paper_flags["broadcast"] = bool(enabled)
+                await interaction.followup.send(f"Paper trade broadcast set to: {'ON' if paper_flags['broadcast'] else 'OFF'}", ephemeral=True)
+            except Exception as e:
+                await interaction.followup.send(f"❌ Error: {e}", ephemeral=True)
+
+        @bot.tree.command(name="paper_simulate", description="Simulate buy-hold with optional fees/slippage")
+        @app_commands.describe(
+            netuids_csv="Comma-separated netuids (e.g., 83,94)",
+            start_unix="Start timestamp (unix)",
+            end_unix="End timestamp (unix)",
+            weights_csv="Optional comma-separated weights (same length)",
+            fee_pct="Fee percent (single or comma-separated per netuid)",
+            slippage_pct="Slippage percent (single or comma-separated per netuid)",
+            checkpoints_csv="Optional comma-separated timeline checkpoints"
+        )
+        async def paper_simulate_slash(
+            interaction: discord.Interaction,
+            netuids_csv: str,
+            start_unix: int,
+            end_unix: int,
+            weights_csv: str = "",
+            fee_pct: str = "0",
+            slippage_pct: str = "0",
+            checkpoints_csv: str = "",
+            wallet_id: int = 0,
+            attach_png: bool = True,
+            attach_csv: bool = False,
+        ):
+            await interaction.response.defer()
+            if not _paper_channel_ok(interaction):
+                await interaction.followup.send("Please use this command in the designated paper-trading channel.")
+                return
+            try:
+                import io as _io
+                def _parse_csv_ints(s: str):
+                    return [int(x.strip()) for x in (s or "").split(',') if x.strip()]
+                def _parse_csv_floats(s: str):
+                    return [float(x.strip()) for x in (s or "").split(',') if x.strip()]
+                netuids = _parse_csv_ints(netuids_csv)
+                weights = _parse_csv_floats(weights_csv) if weights_csv else None
+                # Support single value or list for fee/slippage
+                def _maybe_list(s: str):
+                    arr = _parse_csv_floats(s)
+                    return arr if len(arr) > 1 else (arr[0] if arr else 0.0)
+                fee_val = _maybe_list(fee_pct)
+                slip_val = _maybe_list(slippage_pct)
+                checkpoints = _parse_csv_ints(checkpoints_csv) if checkpoints_csv else None
+                # Default to latest wallet
+                wid = int(wallet_id or 0)
+                if not wid:
+                    look = await _get_json(f"/api/paper/wallets/by-user/{interaction.user.id}")
+                    if not look.get("success"):
+                        await interaction.followup.send("No wallet found. Use /paper_create_wallet first.")
+                        return
+                    wid = int((look.get("wallet") or {}).get("id") or 0)
+                payload: Dict[str, Any] = {
+                    "wallet_id": wid,
+                    "netuids": netuids,
+                    "start_unix": int(start_unix),
+                    "end_unix": int(end_unix),
+                }
+                if weights:
+                    payload["weights"] = weights
+                payload["fee_pct"] = fee_val
+                payload["slippage_pct"] = slip_val
+                if checkpoints:
+                    payload["checkpoints"] = checkpoints
+                res = await _post_json("/api/paper/simulate", payload, timeout=60)
+                if not res.get("success"):
+                    await interaction.followup.send(f"❌ Error: {res.get('error')}")
+                    return
+                end_usd = float(res.get("end_usd") or 0.0)
+                start_usd = float(res.get("start_usd") or 0.0)
+                ret = ((end_usd / start_usd) - 1.0) * 100.0 if start_usd > 0 else 0.0
+                # Build per-netuid returns (top 5)
+                rows = list(res.get("rows") or [])
+                rows.sort(key=lambda r: float(r.get("return_pct") or 0.0), reverse=True)
+                top_rows = rows[:5]
+                net_lines = [f"#{int(r.get('netuid'))}: {float(r.get('return_pct') or 0.0):+.2f}%" for r in top_rows]
+                # Timeline sample (first/mid/last up to 5 points)
+                tl = list(res.get("timeline") or [])
+                tl_sorted = sorted(tl, key=lambda x: int(x.get("ts", 0)))
+                sample_idx = []
+                if tl_sorted:
+                    n = len(tl_sorted)
+                    sample_idx = sorted(set([0, n//4, n//2, (3*n)//4, n-1]))
+                tl_lines = []
+                for i in sample_idx:
+                    r = tl_sorted[i]
+                    tl_lines.append(f"{int(r.get('ts'))}: MTM ${float(r.get('mtm_usd') or 0.0):,.0f} | Liq ${float(r.get('liquidation_usd') or 0.0):,.0f}")
+                desc = f"Start ${start_usd:,.2f} → End ${end_usd:,.2f} ({ret:+.2f}%)"
+                embed, view = self._make_card(
+                    title="Paper Simulation",
+                    description=desc + ("\n\nTop Netuids:\n" + "\n".join(net_lines) if net_lines else "") + ("\n\nTimeline:\n" + "\n".join(tl_lines) if tl_lines else ""),
+                    color=0x7c3aed,
+                )
+                files = []
+                # Optionally fetch and attach PNG plot
+                try:
+                    if attach_png and discord is not None:
+                        png_bytes = await _post_bytes("/api/paper/simulate?format=png", payload, timeout=90)
+                        files.append(discord.File(_io.BytesIO(png_bytes), filename="simulate.png"))
+                        embed.set_image(url="attachment://simulate.png")
+                except Exception:
+                    pass
+                # Optionally attach CSV export
+                try:
+                    if attach_csv and discord is not None:
+                        csv_bytes = await _post_bytes("/api/paper/simulate?format=csv", payload, timeout=60)
+                        files.append(discord.File(_io.BytesIO(csv_bytes), filename="simulate.csv"))
+                except Exception:
+                    pass
+                await self._safe_send_message(interaction, embed, view=view, files=(files if files else None))
+
+                # Optional per-netuid PnL pager with next/prev buttons
+                try:
+                    if rows and discord is not None:
+                        per_page = 5
+                        sorted_rows = sorted(rows, key=lambda r: float(r.get("return_pct") or 0.0), reverse=True)
+
+                        def _page_embed(idx: int):
+                            start = idx * per_page
+                            slice_rows = sorted_rows[start:start + per_page]
+                            lines = []
+                            for r in slice_rows:
+                                nu = int(r.get("netuid"))
+                                ret = float(r.get("return_pct") or 0.0)
+                                rp = float(r.get("realized_pnl_usd") or 0.0)
+                                up = float(r.get("unrealized_pnl_usd") or 0.0)
+                                lines.append(f"#{nu}: {ret:+.2f}%  |  Realized ${rp:+.2f}  |  Unrealized ${up:+.2f}")
+                            title = "Per-Netuid PnL"
+                            desc2 = "\n".join(lines) if lines else "No rows"
+                            emb, vw = self._make_card(title=title, description=desc2, color=0x0ea5e9)
+                            return emb
+
+                        class _PNLPager(discord.ui.View):
+                            def __init__(self):
+                                super().__init__(timeout=180)
+                                self.page = 0
+                                self.count = (len(sorted_rows) + per_page - 1) // per_page
+                                # Disable prev on first page
+                                for child in self.children:
+                                    pass
+
+                            @discord.ui.button(label="Prev", style=discord.ButtonStyle.secondary)
+                            async def prev(self, interaction_btn: discord.Interaction, button: discord.ui.Button):
+                                self.page = max(0, self.page - 1)
+                                await interaction_btn.response.edit_message(embed=_page_embed(self.page), view=self)
+
+                            @discord.ui.button(label="Next", style=discord.ButtonStyle.primary)
+                            async def next(self, interaction_btn: discord.Interaction, button: discord.ui.Button):
+                                self.page = min(self.page + 1, max(0, ((len(sorted_rows) - 1) // per_page)))
+                                await interaction_btn.response.edit_message(embed=_page_embed(self.page), view=self)
+
+                            @discord.ui.button(label="Close", style=discord.ButtonStyle.danger)
+                            async def close(self, interaction_btn: discord.Interaction, button: discord.ui.Button):
+                                for item in self.children:
+                                    item.disabled = True
+                                await interaction_btn.response.edit_message(view=self)
+
+                        pager = _PNLPager()
+                        emb0 = _page_embed(0)
+                        await self._safe_send_message(interaction, emb0, view=pager)
+                except Exception:
+                    pass
+            except Exception as e:
+                await interaction.followup.send(f"❌ Error: {e}")
+
+        @bot.tree.command(name="paper_leaderboard", description="Show top paper wallets by PnL")
+        @app_commands.describe(limit="Max rows to display (default 5)")
+        async def paper_leaderboard_slash(interaction: discord.Interaction, limit: int = 5):
+            await interaction.response.defer()
+            if not _paper_channel_ok(interaction):
+                await interaction.followup.send("Please use this command in the designated paper-trading channel.")
+                return
+            try:
+                res = await _get_json("/api/paper/leaderboard")
+                if not res.get("success"):
+                    await interaction.followup.send(f"❌ Error: {res.get('error')}")
+                    return
+                rows = list(res.get("leaderboard") or [])[: max(1, min(int(limit or 5), 20))]
+                lines = []
+                for i, r in enumerate(rows, start=1):
+                    wid = r.get("wallet_id")
+                    name = r.get("name") or f"Wallet {wid}"
+                    pnl = float(r.get("pnl_usd") or 0.0)
+                    tot = float(r.get("total_value_usd") or 0.0)
+                    lines.append(f"{i}. {name} (#{wid}) — PnL ${pnl:,.2f} / Total ${tot:,.2f}")
+                desc = "\n".join(lines) if lines else "No wallets yet."
+                embed, view = self._make_card(
+                    title="Paper Leaderboard",
+                    description=desc[:1900],
+                    color=0xf59e0b,
+                )
+                await self._safe_send_message(interaction, embed, view=view)
+            except Exception as e:
+                await interaction.followup.send(f"❌ Error: {e}")
 
         # ----------------------
         # Admin-only DM commands

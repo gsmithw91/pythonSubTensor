@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 from typing import Annotated, List, Dict, Any, Optional
+import json
 
 try:
     from typing_extensions import TypedDict
@@ -341,7 +342,18 @@ def build_orchestrator_agent(include_extra_tools: Optional[bool] = None):
         
         # Ensure we have system message first, then user messages
         from langchain_core.messages import SystemMessage
-        system_msg = SystemMessage(content=SYSTEM)
+        # Append routing hints if present to bias the model
+        sys_text = SYSTEM
+        try:
+            routing = (state.get("workflow_context") or {}).get("routing") or {}
+            forced = routing.get("force_agent")
+            if forced:
+                sys_text += ("\nIMPORTANT: A routing hint is present. You MUST route this turn "
+                             f"to agent '{forced}' by invoking execute_agent_command(agent_name='{forced}', ...) "
+                             "with reasonable parameters derived from the user's request.")
+        except Exception:
+            pass
+        system_msg = SystemMessage(content=sys_text)
         messages = [system_msg] + state["messages"]
         resp = model_with_tools.invoke(messages)
         
@@ -388,7 +400,6 @@ def build_orchestrator_agent(include_extra_tools: Optional[bool] = None):
                         continue
                     
                     # Validate tool call args are JSON serializable
-                    import json
                     try:
                         json.dumps(tool_call['args'])
                     except (TypeError, ValueError) as e:
@@ -399,6 +410,45 @@ def build_orchestrator_agent(include_extra_tools: Optional[bool] = None):
                     if orchestrator_logger:
                         orchestrator_logger.info(f"Orchestrator calling tool: {tool_call['name']} with args: {tool_call['args']}")
                     
+                    # Before executing tools, opportunistically inject context to improve reliability
+                    try:
+                        args = tool_call.get('args') or {}
+                        if isinstance(args, dict):
+                            # Attach session/workflow hints when available
+                            wf_id = state.get("active_workflow_id")
+                            sess_id = (state.get("workflow_context") or {}).get("session_id")
+                            if tool_call.get('name') == 'execute_agent_command':
+                                # Ensure parameters exists
+                                params = args.get('parameters') or {}
+                                if wf_id and 'workflow_id' not in params:
+                                    params['workflow_id'] = wf_id
+                                if sess_id and 'session_id' not in params:
+                                    params['session_id'] = sess_id
+                                # If targeting paper_trading_agent, inject user_id from discord/user context
+                                agent_name = args.get('agent_name') or args.get('agent')
+                                if str(agent_name).strip() == 'paper_trading_agent':
+                                    # search for user_id in workflow_context
+                                    wc = state.get('workflow_context') or {}
+                                    user_id = wc.get('user_id')
+                                    if not user_id:
+                                        # Discord-aware context
+                                        try:
+                                            user_id = ((wc.get('discord') or {}).get('capabilities') or {}).get('user_id') or (wc.get('discord') or {}).get('user_id')
+                                        except Exception:
+                                            user_id = None
+                                    if user_id and 'user_id' not in params:
+                                        params['user_id'] = str(user_id)
+                                args['parameters'] = params
+                            elif tool_call.get('name') == 'create_workflow_state_enhanced':
+                                # Ensure session_id is carried to workflow state
+                                if sess_id and 'session_id' not in args:
+                                    args['session_id'] = sess_id
+                            # Save augmented args back to the tool_call structure
+                            tool_call['args'] = args
+                    except Exception as inj_err:
+                        if orchestrator_logger:
+                            orchestrator_logger.debug(f"Context injection skipped: {inj_err}")
+
                     # Track execution history
                     state["execution_history"].append({
                         "timestamp": datetime.now().isoformat(),

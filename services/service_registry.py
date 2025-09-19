@@ -285,6 +285,35 @@ class ServiceRegistry:
             config_keys=["REBALANCE_EXECUTION_CONFIG"],
             api_endpoints=["/api/execution/rebalance/*"]
         ))
+
+        # Automated Trader Service
+        self.register_service(ServiceInfo(
+            name="automated_trading_service",
+            category=ServiceCategory.EXECUTION,
+            module_path="services.execution.automated_trading_service",
+            class_name="AutomatedTradingService",
+            description="Automated strategy execution and arbitrage rotation manager",
+            dependencies=["generic_db_service", "ohlc_db_service"],
+            config_keys=[
+                "AUTO_TRADER_INTERVAL_SECONDS",
+                "AUTO_TRADER_DEFAULT_STRATEGIES",
+                "AUTO_TRADER_DRY_RUN",
+                "AUTO_TRADER_MAX_TAO_PER_CYCLE",
+            ],
+            api_endpoints=["/api/services/automated_trading_service/*"]
+        ))
+
+        # Paper Trading (simulation/testing)
+        self.register_service(ServiceInfo(
+            name="paper_trading_service",
+            category=ServiceCategory.TESTING,
+            module_path="services.paper_trading.paper_trading_service",
+            class_name="PaperTradingService",
+            description="Simulated trading using USD, TAO, and subnet alpha",
+            dependencies=["generic_db_service"],
+            config_keys=[],
+            api_endpoints=["/api/paper/*"]
+        ))
         
         self.register_service(ServiceInfo(
             name="retry_processor",

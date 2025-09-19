@@ -280,6 +280,20 @@ AGENT_REGISTRY = {
         "description": "Centralized data folder management and file operations with comprehensive metadata services"
     }
     ,
+    "paper_trading_agent": {
+        "module": "agents.paper_trading_agent",
+        "build_function": "build_paper_trading_agent",
+        "capabilities": [
+            "paper_wallet_management",
+            "paper_trading",
+            "simulations",
+            "portfolio_view"
+        ],
+        "input_types": ["user_id", "trading_requests", "simulations"],
+        "output_types": ["wallets", "trades", "portfolios", "simulation_results"],
+        "description": "Talk to a paper trading agent that operates per Discord user (user_id required)."
+    }
+    ,
     "logs_agent": {
         "capabilities": ["logs_summary", "startup_issues", "log_search"],
         "input_types": ["patterns", "lookback_minutes", "levels"],
@@ -2789,6 +2803,48 @@ def execute_agent_command(
             else:
                 exec_result = {"success": False, "error": f"Unknown orchestrator command: {command}"}
         else:
+            # Generic fallback: dynamically build the agent (if registered) and run a single-turn LLM/tool invocation
+            try:
+                reg = AGENT_REGISTRY.get(agent_name)
+                if reg and reg.get('module') and reg.get('build_function'):
+                    from importlib import import_module
+                    mod = import_module(reg['module'])
+                    build_fn = getattr(mod, reg['build_function'], None)
+                    if callable(build_fn):
+                        built = build_fn()
+                        if isinstance(built, tuple) and len(built) == 2:
+                            agent_graph, cfg = built
+                        else:
+                            agent_graph, cfg = built, {}
+                        # Construct minimal state; pass selected parameters when useful
+                        state = {"messages": [{"role": "user", "content": _format_agent_command(agent_name, command, parameters) or command}]}
+                        # Inject user_id for paper_trading_agent if provided
+                        try:
+                            if agent_name == 'paper_trading_agent' and parameters and parameters.get('user_id'):
+                                state['user_id'] = str(parameters['user_id'])
+                        except Exception:
+                            pass
+                        result_state = agent_graph.invoke(state, cfg) if cfg else agent_graph.invoke(state)
+                        # Extract assistant content
+                        content = ""
+                        try:
+                            last = result_state.get('messages', [])[-1]
+                            content = getattr(last, 'content', '') if not isinstance(last, dict) else last.get('content','')
+                        except Exception:
+                            content = ""
+                        exec_result = {"success": True, "response": content, "state_keys": list(result_state.keys())}
+                        success_flag = True
+                        formatted = ResponseFormatter.format_orchestrator_response(
+                            operation=f"execute:{agent_name}:{command}",
+                            success=success_flag,
+                            data={"raw_result": exec_result},
+                            message=content[:200] if isinstance(content, str) else "",
+                            workflow_id=parameters.get("workflow_id") if parameters else None
+                        ).to_dict()
+                        return formatted
+            except Exception as e:
+                if orchestrator_logger:
+                    orchestrator_logger.error(f"Generic agent fallback failed for {agent_name}: {e}")
             raw_result = {
                 "success": False,
                 "agent_name": agent_name,

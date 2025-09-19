@@ -25,6 +25,11 @@ export default function OrchestratorChat() {
   const [showToast, setShowToast] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
   const [agentActivity, setAgentActivity] = useState([]); // recent agent events
+  const [activeAgent, setActiveAgent] = useState('orchestrator');
+  const [agentsList, setAgentsList] = useState(['orchestrator']);
+  const [agentSessions, setAgentSessions] = useState({}); // agent_name -> session_id
+  const [forceInOrchestrator, setForceInOrchestrator] = useState(false);
+  const [paperUserId, setPaperUserId] = useState('');
 
   const bottomRef = useRef(null);
   const startedRef = useRef(false);
@@ -46,6 +51,38 @@ export default function OrchestratorChat() {
       }
     })();
   }, []);
+
+  // Load available agents to populate selector
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await orchestratorApi.getAgentInfo({});
+        if (res?.agents && typeof res.agents === 'object') {
+          const names = Object.keys(res.agents || {});
+          setAgentsList(['orchestrator', ...names]);
+        }
+      } catch (_) {
+        // ignore; keep default list
+      }
+    })();
+  }, []);
+
+  // Persist paper user id across sessions
+  useEffect(() => {
+    try {
+      const v = localStorage.getItem('paper_user_id');
+      if (v) setPaperUserId(v);
+    } catch (_) {}
+  }, []);
+  useEffect(() => {
+    try {
+      if (paperUserId && paperUserId.trim()) {
+        localStorage.setItem('paper_user_id', paperUserId.trim());
+      } else {
+        localStorage.removeItem('paper_user_id');
+      }
+    } catch (_) {}
+  }, [paperUserId]);
 
   // Responsive: track window width
   useEffect(() => {
@@ -131,54 +168,85 @@ export default function OrchestratorChat() {
     setLoading(true);
     setError('');
     try {
-      let sid = sessionId;
-      if (!sid) {
-        // Auto-start a session if not yet created
-        try {
-          const res = await orchestratorApi.startOrchestratorChat();
-          if (res && res.success && res.session_id) {
-            sid = res.session_id;
-            setSessionId(sid);
-          } else {
-            throw new Error(res?.error || 'Failed to start chat session');
+      if (activeAgent === 'orchestrator' || forceInOrchestrator) {
+        // Orchestrator chat path
+        let sid = sessionId;
+        if (!sid) {
+          // Auto-start a session if not yet created
+          try {
+            const res = await orchestratorApi.startOrchestratorChat();
+            if (res && res.success && res.session_id) {
+              sid = res.session_id;
+              setSessionId(sid);
+            } else {
+              throw new Error(res?.error || 'Failed to start chat session');
+            }
+          } catch (e) {
+            throw new Error(e.message || 'Failed to start chat session');
           }
-        } catch (e) {
-          throw new Error(e.message || 'Failed to start chat session');
         }
-      }
-      const attemptSend = async (currentSid) => {
-        const res = await orchestratorApi.sendOrchestratorChatMessage({ session_id: currentSid, message: text });
-        if (!res.success) {
-          throw new Error(res.error || 'Chat request failed');
-        }
-        const assistantMsg = { role: 'assistant', content: res.response || '' };
-        setMessages(prev => [...prev, assistantMsg]);
-        setLastToolCalls(Array.isArray(res.tool_calls) ? res.tool_calls : []);
-        const tail = Array.isArray(res.execution_history) ? res.execution_history.slice(-20) : [];
-        setExecHistoryTail(tail);
-      };
-
-      try {
-        await attemptSend(sid);
-      } catch (err) {
-        const msg = String(err?.message || '');
-        const looksLikeInvalidSession = msg.includes('Invalid or expired session_id') || msg.includes('HTTP 404');
-        if (looksLikeInvalidSession) {
-          // Start a fresh session and retry once
-          const started = await orchestratorApi.startOrchestratorChat();
-          if (started && started.success && started.session_id) {
-            setSessionId(started.session_id);
-            // Toast: session refreshed
-            setToastMsg('Session refreshed. Retrying…');
-            setShowToast(true);
-            setTimeout(() => setShowToast(false), 2500);
-            await attemptSend(started.session_id);
+        const attemptSend = async (currentSid) => {
+          const extras = {};
+          if (forceInOrchestrator && activeAgent !== 'orchestrator') {
+            extras.force_agent = activeAgent;
+            if (activeAgent === 'paper_trading_agent' && paperUserId) {
+              extras.user_id = String(paperUserId).trim();
+            }
+          }
+          const res = await orchestratorApi.sendOrchestratorChatMessage({ session_id: currentSid, message: text, ...extras });
+          if (!res.success) {
+            throw new Error(res.error || 'Chat request failed');
+          }
+          const assistantMsg = { role: 'assistant', content: res.response || '' };
+          setMessages(prev => [...prev, assistantMsg]);
+          setLastToolCalls(Array.isArray(res.tool_calls) ? res.tool_calls : []);
+          const tail = Array.isArray(res.execution_history) ? res.execution_history.slice(-20) : [];
+          setExecHistoryTail(tail);
+        };
+        try {
+          await attemptSend(sid);
+        } catch (err) {
+          const msg = String(err?.message || '');
+          const looksLikeInvalidSession = msg.includes('Invalid or expired session_id') || msg.includes('HTTP 404');
+          if (looksLikeInvalidSession) {
+            // Start a fresh session and retry once
+            const started = await orchestratorApi.startOrchestratorChat();
+            if (started && started.success && started.session_id) {
+              setSessionId(started.session_id);
+              // Toast: session refreshed
+              setToastMsg('Session refreshed. Retrying…');
+              setShowToast(true);
+              setTimeout(() => setShowToast(false), 2500);
+              await attemptSend(started.session_id);
+            } else {
+              throw err;
+            }
           } else {
             throw err;
           }
-        } else {
-          throw err;
         }
+      } else {
+        // Agent-specific chat path
+        let sid = agentSessions[activeAgent];
+        if (!sid) {
+          const startArgs = { agent_name: activeAgent };
+          if (activeAgent === 'paper_trading_agent' && paperUserId) {
+            startArgs.user_id = String(paperUserId).trim();
+          }
+          const started = await orchestratorApi.startAgentChat(startArgs);
+          if (!started?.success || !started.session_id) {
+            throw new Error(started?.error || `Failed to start chat for ${activeAgent}`);
+          }
+          sid = started.session_id;
+          setAgentSessions(prev => ({ ...prev, [activeAgent]: sid }));
+        }
+        const res = await orchestratorApi.sendAgentChatMessage({ session_id: sid, message: text });
+        if (!res?.success) {
+          throw new Error(res?.error || 'Chat request failed');
+        }
+        const prefix = activeAgent ? `[${activeAgent}] ` : '';
+        const assistantMsg = { role: 'assistant', content: prefix + (res.response || '') };
+        setMessages(prev => [...prev, assistantMsg]);
       }
     } catch (e) {
       setError(e.message || 'Chat request failed');
@@ -215,7 +283,43 @@ export default function OrchestratorChat() {
         background: '#ffffff'
       }}>
         <div style={{ padding: '8px 12px', background: '#f3f4f6', color: '#111827', fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'space-between', position: 'sticky', top: 0, zIndex: 2 }}>
-          <div>Orchestrator Chat {sessionId ? `· ${sessionId.slice(0, 8)}…` : ''}</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span>Chat:</span>
+            <select value={activeAgent} onChange={async (e) => {
+              const val = e.target.value;
+              setActiveAgent(val);
+              if (val !== 'orchestrator' && !agentSessions[val]) {
+                try {
+                  const started = await orchestratorApi.startAgentChat({ agent_name: val });
+                  if (started?.success && started.session_id) {
+                    setAgentSessions(prev => ({ ...prev, [val]: started.session_id }));
+                  }
+                } catch (_) {}
+              }
+            }} style={{ padding: 4 }}>
+              {agentsList.map((name) => (
+                <option key={name} value={name}>{name}</option>
+              ))}
+            </select>
+            {activeAgent === 'orchestrator' && (
+              <span style={{ color: '#6b7280', fontWeight: 400 }}>
+                {sessionId ? `· ${sessionId.slice(0, 8)}…` : ''}
+              </span>
+            )}
+            {forceInOrchestrator && activeAgent !== 'orchestrator' && (
+              <span style={{
+                background: '#fef3c7',
+                color: '#92400e',
+                border: '1px solid #f59e0b',
+                borderRadius: 9999,
+                padding: '2px 8px',
+                fontSize: 12,
+                marginLeft: 8
+              }}>
+                Forced → {activeAgent}
+              </span>
+            )}
+          </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <button
               onClick={async () => {
@@ -317,6 +421,10 @@ export default function OrchestratorChat() {
             <button onClick={() => setShowDetails(v => !v)} style={{ padding: '4px 8px', border: '1px solid #d1d5db', background: '#fff', borderRadius: 6, color: '#374151' }}>
               {showDetails ? 'Hide Details' : 'Show Details'}
             </button>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#374151' }}>
+              <input type="checkbox" checked={forceInOrchestrator} onChange={(e) => setForceInOrchestrator(e.target.checked)} />
+              Force via orchestrator
+            </label>
           </div>
         </div>
         {showToast && (
@@ -352,6 +460,17 @@ export default function OrchestratorChat() {
         </div>
         <div style={{ display: 'flex', gap: 8, padding: 12, borderTop: '1px solid #e5e7eb', background: '#ffffff', position: 'sticky', bottom: 0, zIndex: 2, boxShadow: '0 -2px 8px rgba(0,0,0,0.04)' }}>
           <div style={{ position: 'relative', flex: 1 }}>
+            {activeAgent === 'paper_trading_agent' && (
+              <div style={{ marginBottom: 8, display: 'flex', gap: 8, alignItems: 'center' }}>
+                <label style={{ color: '#374151' }}>user_id:</label>
+                <input
+                  value={paperUserId}
+                  onChange={(e) => setPaperUserId(e.target.value)}
+                  placeholder="Discord user id (required for paper agent)"
+                  style={{ flex: 1, border: '1px solid #d1d5db', borderRadius: 6, padding: '6px 8px' }}
+                />
+              </div>
+            )}
             <textarea
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -383,6 +502,37 @@ export default function OrchestratorChat() {
           minWidth: isNarrow ? 'auto' : 300,
           overflow: 'hidden'
         }}>
+          <div style={{ border: '1px solid #e5e7eb', borderRadius: 8, overflow: 'hidden', background: '#ffffff' }}>
+            <div style={{ padding: '8px 12px', background: '#f3f4f6', color: '#111827', fontWeight: 600 }}>Selected Agent Status</div>
+            <div style={{ padding: 12, color: '#374151' }}>
+              <div><strong>Agent:</strong> {activeAgent}</div>
+              <div style={{ wordBreak: 'break-all' }}>
+                <strong>Session:</strong> {activeAgent === 'orchestrator' ? (sessionId || '(none)') : (agentSessions[activeAgent] || '(none)')}
+              </div>
+              {activeAgent !== 'orchestrator' && (
+                <div style={{ marginTop: 8, display: 'flex', gap: 8 }}>
+                  <button
+                    onClick={async () => {
+                      try {
+                        const startArgs = { agent_name: activeAgent };
+                        if (activeAgent === 'paper_trading_agent' && paperUserId) {
+                          startArgs.user_id = String(paperUserId).trim();
+                        }
+                        const started = await orchestratorApi.startAgentChat(startArgs);
+                        if (started?.success && started.session_id) {
+                          setAgentSessions(prev => ({ ...prev, [activeAgent]: started.session_id }));
+                        }
+                      } catch (_) {}
+                    }}
+                    style={{ padding: '6px 10px', background: '#2563eb', color: '#fff', border: 'none', borderRadius: 6 }}
+                  >
+                    Start New Session
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
           <div style={{ border: '1px solid #e5e7eb', borderRadius: 8, overflow: 'hidden', background: '#ffffff' }}>
             <div style={{ padding: '8px 12px', background: '#f3f4f6', color: '#111827', fontWeight: 600 }}>Last Tool Calls</div>
             <div style={{ maxHeight: 200, overflowY: 'auto', fontFamily: 'monospace', fontSize: 12, background: '#ffffff', color: '#374151', padding: 12 }}>
