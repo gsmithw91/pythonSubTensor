@@ -14,5 +14,11 @@ data/**
 
 # Virtual environments
 .venv
-.env
-.env.local
+.env*
+!.env.example
+
+# IDE and Cache
+.pytest_cache/
+.uv_cache/
+.vscode/
+.windsurf/
