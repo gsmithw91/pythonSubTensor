@@ -1,0 +1,60 @@
+# Stake Configuration
+# Define validators per subnet and default settings
+
+# Wallet settings
+wallet:
+  name: "STSCryptoVid"
+  hotkey: "TestHotKey"  # Default hotkey for self-staking
+
+# Default staking settings
+defaults:
+  stake_to_self: true  # If true, stakes to own hotkey when no validator specified
+  tolerance: 0.10
+  min_tolerance: 0.01
+  tolerance_step: 0.02
+  max_iterations: 10
+  iteration_delay: 2.0
+  reserve_amount: 0.01
+  partial: true
+  adaptive: true
+
+# Validator mappings per subnet
+# Format: netuid: validator_hotkey
+validators:
+  115:  # SoulX
+    hotkey: "5C8NHZvdPvRyQRHina32PHDGtaJoW65ZYLj8KiCxFiUsn115"
+    name: "SoulX Validator"
+    
+  117:  # BrainPlay
+    hotkey: "5DkD8b5yjiwUwCbxtGTtZhCXjUqUm8jJEDYLh8HB6jSsn117"
+    name: "BrainPlay Validator"
+    
+  118:  # HODL ETF
+    hotkey: "5CPDFYALZ9wbjQ2yUZqtNKzLmzCWiqLtrq2eRpB1fVEsn118"
+    name: "HODL ETF Validator"
+    
+  119:  # Akihabara
+    hotkey: "5CyLb127fBjL75TiW3ngsEpNszDSgo4tD3kR2pgMDXBsn119"
+    name: "Akihabara Validator"
+
+# Alternative: Multiple validators per subnet
+# validators:
+#   119:
+#     - hotkey: "5CyLb127fBjL75TiW3ngsEpNszDSgo4tD3kR2pgMDXBsn119"
+#       name: "Primary Validator"
+#       weight: 0.60
+#     - hotkey: "5CPDFYALZ9wbjQ2yUZqtNKzLmzCWiqLtrq2eRpB1fVEsn118"
+#       name: "Secondary Validator"
+#       weight: 0.40
+
+# Per-subnet custom settings (optional)
+subnet_settings:
+  119:  # Akihabara - more aggressive
+    tolerance: 0.15
+    min_tolerance: 0.02
+    max_iterations: 5
+    
+  115:  # SoulX - more conservative
+    tolerance: 0.05
+    min_tolerance: 0.005
+    max_iterations: 15

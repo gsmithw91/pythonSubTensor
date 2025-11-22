@@ -1,0 +1,64 @@
+wallet:
+  name: STSCryptoVid
+  hotkey: TestHotKey
+defaults:
+  stake_to_self: true
+  tolerance: 0.1
+  min_tolerance: 0.01
+  tolerance_step: 0.02
+  max_iterations: 20
+  iteration_delay: 2.0
+  reserve_amount: 0.01
+  partial: true
+  adaptive: true
+validators:
+  36:
+    hotkey: 5DUmbxsTWuMxefEk36BYX8qNsF18BbUeTgBPuefBN6gSDe8j
+    name: WebAgents-Autopia
+    weight: 1.0
+  41:
+    hotkey: 5GxADSjVkV22Kbi7v4BTFsUzqTavrjkVNmf1zKq6FZLkYJ7H
+    name: SporteTensor
+    weight: 1.0 
+  85:
+    hotkey: 5FR392L6eKrTGwUjQurpxw89YUe7LzKANktDwRKLYYSgwxhb
+    name: Vidaio
+    weight: 1.0
+  93:
+    hotkey: 5C7NqjdoETbvsZPtqVjCQHyRSdAf9yLao6oZqV7BguiJsn93
+    name: BitCast
+    weight: 1.0
+  102:
+    hotkey: 5GjVUTozPuqGvNeUhCoSFYdDmrvBHGSsdAoy9skgNsAsn1o2
+    name: BetterTherapy
+    weight: 1.0
+  110:
+    hotkey: 5GQbmZsNhQeTTN1wAqcwgPW4N6rvHtUPDBpxjrNCFMCFP14k
+    name: Rich Kids Of Tao
+    weight: 1.0
+  115:
+    hotkey: TestHotKey
+    name: SoulX
+    weight: 1.0
+  117:
+    hotkey: 5DkD8b5yjiwUwCbxtGTtZhCXjUqUm8jJEDYLh8HB6jSsn117
+    name: BrainPlay
+    weight: 1.0 
+  118:
+    hotkey: 5CPDFYALZ9wbjQ2yUZqtNKzLmzCWiqLtrq2eRpB1fVEsn118
+    name: HODL ETF
+    weight: 1.0
+  119:
+    hotkey: 5CyLb127fBjL75TiW3ngsEpNszDSgo4tD3kR2pgMDXBsn119
+    name: Akihabara
+    weight: 1.0
+  121:
+    hotkey: 5GBjjwrGtDionGzMFFEFzA872YkhQih71KPDPzncxsSsn121
+    name: sundae_bar
+    weight: 1.0
+  127:
+    hotkey: 5FbbB8UA2cyUfE8fNjirAV2rbFtM4qWxDzyyyBmqMSBtNC5T
+    name: Astrid Intelligence
+    weight: 1.0
+
+subnet_settings: {}
