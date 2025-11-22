@@ -22,3 +22,13 @@ data/**
 .uv_cache/
 .vscode/
 .windsurf/
+
+# Runtime and Logs
+.backend.pid
+wallets.txt
+out.txt
+services_test.txt
+*.log
+logs/*.log
+logs/*.log.*
+logs/*.json.*
